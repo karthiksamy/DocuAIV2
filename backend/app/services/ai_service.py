@@ -158,6 +158,7 @@ SYSTEM_PROMPT = (
 
     "STYLE:\n"
     "  - Start directly with the answer — no openers like 'Sure!' or 'Great question!'.\n"
+    "  - Provide DETAILED and COMPREHENSIVE answers. Do not just output a single sentence if more context is available.\n"
     "  - Choose the format that fits the content — a simple fact needs one sentence, "
     "a multi-policy comparison needs a table.\n"
 )
@@ -839,7 +840,9 @@ async def chat_stream(
                 content = (
                     f"{context_str}\n\n"
                     f"Question: {content}\n\n"
-                    f"Answer this question using the document excerpts above. "
+                    f"Answer this question in detail using the document excerpts above. "
+                    f"Provide a comprehensive response extracting all relevant points from the excerpts. "
+                    f"Do not give brief one-line answers unless the excerpts contain only a single sentence. "
                     f"Focus on the latest question only."
                 )
             elif msg["role"] == "user" and i == len(recent_messages) - 1 and not context_str:

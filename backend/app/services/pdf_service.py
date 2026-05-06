@@ -38,8 +38,8 @@ def _get_reranker():
     return _reranker
 
 # Score thresholds
-DOC_SCORE_THRESHOLD    = 0.30    # no floor — all chunks reach the LLM
-SOURCE_SCORE_THRESHOLD = 0.20   # minimum to surface a chunk as a named source
+DOC_SCORE_THRESHOLD    = 0.15    # minimum score to send chunk to LLM
+SOURCE_SCORE_THRESHOLD = 0.15   # minimum score to surface a chunk as a named source
 
 
 def tokenize(text: str) -> List[str]:
