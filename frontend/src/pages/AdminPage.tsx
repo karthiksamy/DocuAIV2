@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react'
+import { useState, useRef, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from 'react-query'
 import { adminApi, adminDivisionsApi, settingsApi, vllmApi } from '../services/api'
 import {
@@ -914,6 +914,20 @@ function VllmPanel() {
   }
 
   const anyVllm = form.chat_backend === 'vllm' || form.embedding_backend === 'vllm' || form.correction_backend === 'vllm'
+  const availableVllmModels = vllmStatus?.models || []
+  const chatSelectValue = form.vllm_chat_model && availableVllmModels.includes(form.vllm_chat_model)
+    ? form.vllm_chat_model
+    : form.vllm_chat_model ? '__custom' : ''
+  const embeddingSelectValue = form.vllm_embedding_model && availableVllmModels.includes(form.vllm_embedding_model)
+    ? form.vllm_embedding_model
+    : form.vllm_embedding_model ? '__custom' : ''
+
+  useEffect(() => {
+    if (anyVllm) {
+      checkStatus()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [anyVllm])
 
   return (
     <div className="space-y-6">
@@ -1023,16 +1037,55 @@ function VllmPanel() {
                 <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
                   Chat / Correction Model <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>(HuggingFace model ID)</span>
                 </label>
-                <input
-                  value={form.vllm_chat_model}
-                  onChange={e => setForm(f => ({ ...f, vllm_chat_model: e.target.value }))}
-                  placeholder="e.g. mistralai/Mistral-7B-Instruct-v0.3"
-                  className="w-full px-3 py-2 rounded-lg text-sm font-mono"
-                  style={{
-                    background: 'var(--bg-overlay)', color: 'var(--text-primary)',
-                    border: '1px solid var(--border)', outline: 'none',
-                  }}
-                />
+                {availableVllmModels.length > 0 ? (
+                  <>
+                    <select
+                      value={chatSelectValue}
+                      onChange={e => {
+                        const value = e.target.value
+                        if (value === '__custom') {
+                          setForm(f => ({ ...f, vllm_chat_model: '' }))
+                        } else {
+                          setForm(f => ({ ...f, vllm_chat_model: value }))
+                        }
+                      }}
+                      className="w-full px-3 py-2 rounded-lg text-sm"
+                      style={{
+                        background: 'var(--bg-overlay)', color: 'var(--text-primary)',
+                        border: '1px solid var(--border)', outline: 'none',
+                      }}
+                    >
+                      <option value="">Select a loaded vLLM model</option>
+                      {availableVllmModels.map(model => (
+                        <option key={model} value={model}>{model}</option>
+                      ))}
+                      <option value="__custom">Enter custom model ID</option>
+                    </select>
+                    {chatSelectValue === '__custom' && (
+                      <input
+                        value={form.vllm_chat_model}
+                        onChange={e => setForm(f => ({ ...f, vllm_chat_model: e.target.value }))}
+                        placeholder="e.g. mistralai/Mistral-7B-Instruct-v0.3"
+                        className="w-full mt-3 px-3 py-2 rounded-lg text-sm font-mono"
+                        style={{
+                          background: 'var(--bg-overlay)', color: 'var(--text-primary)',
+                          border: '1px solid var(--border)', outline: 'none',
+                        }}
+                      />
+                    )}
+                  </>
+                ) : (
+                  <input
+                    value={form.vllm_chat_model}
+                    onChange={e => setForm(f => ({ ...f, vllm_chat_model: e.target.value }))}
+                    placeholder="e.g. mistralai/Mistral-7B-Instruct-v0.3"
+                    className="w-full px-3 py-2 rounded-lg text-sm font-mono"
+                    style={{
+                      background: 'var(--bg-overlay)', color: 'var(--text-primary)',
+                      border: '1px solid var(--border)', outline: 'none',
+                    }}
+                  />
+                )}
                 <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
                   Must match the model loaded in your vLLM container. Start vLLM with: <code style={{ color: 'var(--accent)' }}>vllm serve &lt;model-id&gt;</code>
                 </p>
@@ -1044,16 +1097,55 @@ function VllmPanel() {
                 <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
                   Embedding Model <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>(HuggingFace model ID)</span>
                 </label>
-                <input
-                  value={form.vllm_embedding_model}
-                  onChange={e => setForm(f => ({ ...f, vllm_embedding_model: e.target.value }))}
-                  placeholder="e.g. BAAI/bge-large-en-v1.5"
-                  className="w-full px-3 py-2 rounded-lg text-sm font-mono"
-                  style={{
-                    background: 'var(--bg-overlay)', color: 'var(--text-primary)',
-                    border: '1px solid var(--border)', outline: 'none',
-                  }}
-                />
+                {availableVllmModels.length > 0 ? (
+                  <>
+                    <select
+                      value={embeddingSelectValue}
+                      onChange={e => {
+                        const value = e.target.value
+                        if (value === '__custom') {
+                          setForm(f => ({ ...f, vllm_embedding_model: '' }))
+                        } else {
+                          setForm(f => ({ ...f, vllm_embedding_model: value }))
+                        }
+                      }}
+                      className="w-full px-3 py-2 rounded-lg text-sm"
+                      style={{
+                        background: 'var(--bg-overlay)', color: 'var(--text-primary)',
+                        border: '1px solid var(--border)', outline: 'none',
+                      }}
+                    >
+                      <option value="">Select a loaded vLLM model</option>
+                      {availableVllmModels.map(model => (
+                        <option key={model} value={model}>{model}</option>
+                      ))}
+                      <option value="__custom">Enter custom model ID</option>
+                    </select>
+                    {embeddingSelectValue === '__custom' && (
+                      <input
+                        value={form.vllm_embedding_model}
+                        onChange={e => setForm(f => ({ ...f, vllm_embedding_model: e.target.value }))}
+                        placeholder="e.g. BAAI/bge-large-en-v1.5"
+                        className="w-full mt-3 px-3 py-2 rounded-lg text-sm font-mono"
+                        style={{
+                          background: 'var(--bg-overlay)', color: 'var(--text-primary)',
+                          border: '1px solid var(--border)', outline: 'none',
+                        }}
+                      />
+                    )}
+                  </>
+                ) : (
+                  <input
+                    value={form.vllm_embedding_model}
+                    onChange={e => setForm(f => ({ ...f, vllm_embedding_model: e.target.value }))}
+                    placeholder="e.g. BAAI/bge-large-en-v1.5"
+                    className="w-full px-3 py-2 rounded-lg text-sm font-mono"
+                    style={{
+                      background: 'var(--bg-overlay)', color: 'var(--text-primary)',
+                      border: '1px solid var(--border)', outline: 'none',
+                    }}
+                  />
+                )}
                 <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
                   vLLM serves embedding via <code style={{ color: 'var(--accent)' }}>/v1/embeddings</code>. The model must support embedding tasks.
                 </p>
