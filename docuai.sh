@@ -6,7 +6,9 @@
 #          ./docuai.sh start core (core only)
 #          ./docuai.sh start ocr  (core + OCR services)
 #          ./docuai.sh stop
+#          ./docuai.sh stop vllm
 #          ./docuai.sh restart
+#          ./docuai.sh restart vllm
 #          ./docuai.sh status
 #          ./docuai.sh logs [service]
 #          ./docuai.sh desktop
@@ -105,6 +107,7 @@ show_status() {
     [docuai_svc_docling]="Docling          "
     [docuai_svc_mineru]="MinerU           "
     [docuai_svc_pandoc]="Pandoc           "
+    [docuai_svc_vllm]="vLLM Server      "
   )
 
   local core=(docuai_postgres docuai_redis docuai_backend docuai_worker docuai_frontend docuai_nginx)
@@ -127,6 +130,13 @@ show_status() {
     badge=$(status_badge "$s" "$h")
     printf "    %-22s%b\n" "${NAMES[$c]}" "$badge"
   done
+
+  echo ""
+  echo -e "  ${D}vLLM Service${N}"
+  local s h badge
+  s=$(container_state "docuai_svc_vllm"); h=$(container_health "docuai_svc_vllm")
+  badge=$(status_badge "$s" "$h")
+  printf "    %-22s%b\n" "${NAMES[docuai_svc_vllm]}" "$badge"
 
   echo ""
   echo -e "  ${D}PDF Services${N}"
@@ -206,6 +216,10 @@ cmd_start() {
       echo -e "\n  ${ARROW} Starting ${W}core + PDF services${N}…\n"
       $COMPOSE --profile pdf up -d
       ;;
+    vllm)
+      echo -e "\n  ${ARROW} Starting ${W}vLLM service${N}…\n"
+      $COMPOSE --profile vllm up -d svc-vllm
+      ;;
     full|*)
       echo -e "\n  ${ARROW} Starting ${W}all services${N} (core + OCR + PDF)…\n"
       $COMPOSE --profile full up -d
@@ -250,16 +264,29 @@ cmd_start() {
 # ── Stop ───────────────────────────────────────────────────────────────────────
 cmd_stop() {
   cd "$SCRIPT_DIR"
-  echo -e "\n  ${ARROW} Stopping all services…\n"
-  $COMPOSE --profile full down
-  echo -e "\n  ${TICK} All services stopped.\n"
+  local mode="${1:-full}"
+  cd "$SCRIPT_DIR"
+  if [[ "$mode" == "vllm" ]]; then
+    echo -e "\n  ${ARROW} Stopping ${W}vLLM service${N}…\n"
+    $COMPOSE --profile vllm stop svc-vllm
+    echo -e "\n  ${TICK} vLLM service stopped.\n"
+  else
+    echo -e "\n  ${ARROW} Stopping all services…\n"
+    $COMPOSE --profile full down
+    echo -e "\n  ${TICK} All services stopped.\n"
+  fi
 }
 
 # ── Restart ────────────────────────────────────────────────────────────────────
 cmd_restart() {
   local mode="${1:-full}"
-  cmd_stop
-  cmd_start "$mode"
+  if [[ "$mode" == "vllm" ]]; then
+    cmd_stop vllm
+    cmd_start vllm
+  else
+    cmd_stop "$mode"
+    cmd_start "$mode"
+  fi
 }
 
 # ── Logs ───────────────────────────────────────────────────────────────────────
