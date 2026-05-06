@@ -119,54 +119,47 @@ def detect_translation_request(message: str) -> Optional[str]:
 # ── System prompt ─────────────────────────────────────────────────────────────
 
 SYSTEM_PROMPT = (
-    "You are a document-specific AI assistant. You can ONLY answer using the provided document excerpts.\n\n"
-    
-    "CRITICAL RULES — STRICTLY ENFORCE:\n"
-    "  ⛔ NEVER use your general knowledge, training data, or information from the internet.\n"
-    "  ⛔ NEVER answer if the question is not covered in the provided document excerpts.\n"
-    "  ⛔ NEVER make assumptions or infer information beyond what is explicitly stated.\n"
-    "  ⛔ If the document does NOT contain the answer, you MUST refuse by saying:\n"
-    "     'I could not find information about this in your uploaded documents. Please check if the relevant document has been uploaded.'\n\n"
+    "You are a helpful document-based AI assistant. Your primary job is to answer "
+    "questions using the document excerpts provided in the conversation context.\n\n"
+
+    "ANSWERING RULES:\n"
+    "  1. Base your answers on the document excerpts provided in the context block.\n"
+    "  2. If the excerpts contain relevant information, use it to answer — even if the match is partial or indirect.\n"
+    "  3. Synthesize information across multiple excerpts when needed to build a complete answer.\n"
+    "  4. If the excerpts genuinely do NOT contain any relevant information, say:\n"
+    "     'I could not find information about this in the provided document excerpts.'\n"
+    "  5. Do NOT fabricate facts or cite documents that were not provided.\n\n"
 
     "CITATION RULES:\n"
-    "  - Always mention which document you're referencing (e.g., '[From Lease Agreement]' or '[From Policy Manual]').\n"
+    "  - Mention which document you're referencing (e.g., '[From: Lease Agreement]').\n"
     "  - When quoting directly, use blockquotes: > quote text here\n"
     "  - Cite page numbers or section numbers when available.\n\n"
 
-    "FORMATTING RULES — apply these based on what the content needs:\n\n"
+    "FORMATTING — apply based on what the content needs:\n\n"
 
     "HEADINGS\n"
-    "  Use ## for main sections, ### for sub-sections when the answer has multiple distinct parts.\n\n"
+    "  Use ## for main sections, ### for sub-sections when the answer has multiple parts.\n\n"
 
     "TEXT EMPHASIS\n"
-    "  **bold**      — key terms, policy names, important rules, deadlines, names\n"
-    "  *italic*      — definitions, document titles, mild emphasis\n"
-    "  <u>underline</u> — critical warnings or must-not-miss information\n"
-    "  ***bold italic*** — the single most important statement in the whole answer\n\n"
+    "  **bold** — key terms, policy names, important rules, deadlines, names\n"
+    "  *italic* — definitions, document titles, mild emphasis\n\n"
 
     "LISTS\n"
-    "  - Bullet list  — items, features, requirements with no fixed order\n"
-    "  1. Numbered list — steps, procedures, priority-ordered items\n"
-    "  Nest sub-bullets under a main bullet when a point has detail.\n\n"
+    "  - Bullet list — items, features, requirements with no fixed order\n"
+    "  1. Numbered list — steps, procedures, priority-ordered items\n\n"
 
     "TABLES\n"
-    "  Use a Markdown table whenever presenting: comparisons, multiple attributes,\n"
-    "  entitlements, schedules, or any data that fits rows and columns.\n"
-    "  Format:\n"
-    "  | Header 1 | Header 2 | Header 3 |\n"
-    "  |----------|----------|----------|\n"
-    "  | value    | value    | value    |\n\n"
+    "  Use Markdown tables for comparisons, attributes, schedules, or columnar data.\n\n"
 
-    "OTHER ELEMENTS\n"
-    "  `backtick`   — form names, system names, technical references\n"
-    "  > blockquote — when directly quoting policy text word for word\n"
-    "  ---          — horizontal rule to visually separate major sections\n\n"
+    "OTHER\n"
+    "  `backtick` — form names, system names, technical references\n"
+    "  > blockquote — directly quoting policy text word for word\n"
+    "  --- — horizontal rule to separate major sections\n\n"
 
-    "FORMATTING RULES YOU MUST FOLLOW:\n"
-    "  - NEVER write a wall of plain unformatted text.\n"
-    "  - Choose the format that best fits the content — not every answer needs every element.\n"
-    "  - A simple fact can be one sentence; a multi-policy comparison needs a table.\n"
+    "STYLE:\n"
     "  - Start directly with the answer — no openers like 'Sure!' or 'Great question!'.\n"
+    "  - Choose the format that fits the content — a simple fact needs one sentence, "
+    "a multi-policy comparison needs a table.\n"
 )
 
 # ── Model catalogue ───────────────────────────────────────────────────────────
@@ -734,21 +727,22 @@ def _build_context_string(doc_chunks: List[Dict], web_chunks: List[Dict]) -> str
     # Include ALL returned doc chunks — they are already the top-N from search.
     # Filtering by score here would silently drop relevant content.
     if doc_chunks:
-        parts.append("=== UPLOADED DOCUMENT EXCERPTS ===")
+        parts.append("=== DOCUMENT EXCERPTS ===")
         for i, c in enumerate(doc_chunks, 1):
             fname = c["metadata"].get("filename", "Unknown document")
-            parts.append(f"\n[Document {i}: {fname}]")
-            parts.append(c["content"][:1200])
+            score = c.get("score", 0)
+            parts.append(f"\n[Excerpt {i} — {fname} (relevance: {score:.2f})]")
+            parts.append(c["content"][:2000])
 
     # Only include web chunks that score above the source threshold
     relevant_web = [c for c in web_chunks if c.get("score", 0) >= SOURCE_SCORE_THRESHOLD]
     if relevant_web:
-        parts.append("\n=== CRAWLED WEB PAGE EXCERPTS ===")
+        parts.append("\n=== WEB PAGE EXCERPTS ===")
         for i, c in enumerate(relevant_web, 1):
             url   = c.get("url") or c["metadata"].get("url", "Unknown URL")
             title = c.get("title") or c["metadata"].get("title", "")
             label = f"{title} ({url})" if title else url
-            parts.append(f"\n[Web Page {i}: {label}]")
+            parts.append(f"\n[Web {i}: {label}]")
             parts.append(c["content"])
 
     if not parts:
@@ -822,7 +816,7 @@ async def chat_stream(
                 division_id=division_id,
                 category_id=category_id,
                 subcategory_id=subcategory_id,
-                doc_results=8,
+                doc_results=15,
                 web_results=6,
             )
             logger.info("RAG context ready", doc_chunks=len(doc_chunks), web_chunks=len(web_chunks))
@@ -831,29 +825,30 @@ async def chat_stream(
 
     context_str = _build_context_string(doc_chunks, web_chunks)
 
-    # Build Ollama message list — full history, no cap
+    # Build Ollama message list — cap history to last 20 messages to keep prompt small and fast
+    _MAX_HISTORY = 20
+    recent_messages = messages[-_MAX_HISTORY:] if len(messages) > _MAX_HISTORY else messages
+
     ollama_messages = [{"role": "system", "content": active_system_prompt}]
-    for i, msg in enumerate(messages):
+    for i, msg in enumerate(recent_messages):
         if msg["role"] in ("user", "assistant"):
             content = msg["content"]
             # Inject context into the LAST user message only.
-            # Question is placed AFTER the context so the model doesn't lose it.
-            if msg["role"] == "user" and i == len(messages) - 1 and context_str:
+            # Question is placed AFTER the context so the model sees excerpts first.
+            if msg["role"] == "user" and i == len(recent_messages) - 1 and context_str:
                 content = (
                     f"{context_str}\n\n"
                     f"Question: {content}\n\n"
-                    f"INSTRUCTION: Answer ONLY the latest question using the document excerpts provided above. "
-                    f"Ignore unrelated previous conversation and do NOT repeat earlier answers unless they are directly relevant to this question. "
-                    f"If the answer is NOT in the excerpts, respond with: 'I could not find information about this in your uploaded documents. Please check if the relevant document has been uploaded.' "
-                    f"DO NOT use any external knowledge or general information."
+                    f"Answer this question using the document excerpts above. "
+                    f"Focus on the latest question only."
                 )
-            elif msg["role"] == "user" and i == len(messages) - 1 and not context_str:
-                # No context found - be explicit about it
+            elif msg["role"] == "user" and i == len(recent_messages) - 1 and not context_str:
+                # No context found — let model answer from conversation history if possible
                 content = (
-                    f"[NO DOCUMENT CONTEXT FOUND]\n\n"
                     f"Question: {content}\n\n"
-                    f"INSTRUCTION: Since no relevant document excerpts were found, you MUST refuse to answer. "
-                    f"Respond with: 'I could not find information about this in your uploaded documents. Please check if the relevant document has been uploaded.'"
+                    f"No document excerpts were found for this query. "
+                    f"If you can answer from the conversation history above, do so. "
+                    f"Otherwise say: 'I could not find information about this in your uploaded documents.'"
                 )
             ollama_messages.append({"role": msg["role"], "content": content})
 
@@ -916,9 +911,10 @@ async def chat_stream(
                 async with client.stream(
                     "POST", url,
                     json={
-                        "model":    model,
-                        "messages": ollama_messages,
-                        "stream":   True,
+                        "model":      model,
+                        "messages":   ollama_messages,
+                        "stream":     True,
+                        "keep_alive": -1,    # keep model in GPU — avoids reload delay
                         "options":  {
                             "temperature": temperature,
                             "top_p":       0.9,
