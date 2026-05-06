@@ -128,8 +128,9 @@ Upload (any file type)
 | Backend | FastAPI (Python 3.10) + SQLAlchemy async |
 | Database | PostgreSQL 16 (`pgvector/pgvector:pg16`) |
 | Vector Store | pgvector — stored inside PostgreSQL |
-| AI / LLM | Ollama — llama3.2, mistral, deepseek-r1, qwen2.5, etc. |
-| Embeddings | nomic-embed-text via Ollama (768-dim vectors) |
+| AI / LLM (primary) | Ollama — llama3.2, mistral, deepseek-r1, qwen2.5, etc. |
+| AI / LLM (optional) | vLLM — high-throughput GPU server, any HuggingFace model |
+| Embeddings | nomic-embed-text via Ollama **or** any HF model via vLLM |
 | Cache / Queue | Redis 7 |
 | OCR — Default | Surya (predictor API, layout-aware, 90+ languages) |
 | OCR — Lightweight | Tesseract (automatic fallback when primary returns empty) |
