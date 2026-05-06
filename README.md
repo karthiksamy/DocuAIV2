@@ -129,8 +129,8 @@ Upload (any file type)
 | Database | PostgreSQL 16 (`pgvector/pgvector:pg16`) |
 | Vector Store | pgvector — stored inside PostgreSQL |
 | AI / LLM (primary) | Ollama — llama3.2, mistral, deepseek-r1, qwen2.5, etc. |
-| AI / LLM (optional) | vLLM — high-throughput GPU server, any HuggingFace model |
-| Embeddings | nomic-embed-text via Ollama **or** any HF model via vLLM |
+| AI / LLM (optional) | vLLM (high-throughput GPU server) or AnythingLLM (Generic OpenAI API) |
+| Embeddings | nomic-embed-text via Ollama, or any model via vLLM / AnythingLLM |
 | Cache / Queue | Redis 7 |
 | OCR — Default | Surya (predictor API, layout-aware, 90+ languages) |
 | OCR — Lightweight | Tesseract (automatic fallback when primary returns empty) |
@@ -419,6 +419,16 @@ Each OCR engine runs as a separate lightweight FastAPI container. The Celery wor
 ---
 
 ## Features
+
+### Multimodal Vision-Language Chat
+
+- Attach images directly in the chat interface for visual analysis and contextual Q&A alongside your documents.
+- Backend seamlessly handles image payloads for Vision-Language Models (VLM) like Qwen-VL.
+
+### High-Performance Reindexing & RAG Pipeline
+
+- **Memory-Safe GPU Reindexing**: Uses Celery task isolation, manual garbage collection, and aggressive caching to prevent VRAM exhaustion and OOM crashes during heavy document indexing.
+- **Accurate Retrieval**: Fine-tuned cross-encoder reranking (`ms-marco-MiniLM-L-6-v2`) and expanded embedding sizes ensure high-quality, relevant context injection for RAG interactions.
 
 ### OCR Engine Selection
 
@@ -741,7 +751,7 @@ cp data/postgres.enc /backup/postgres-$(date +%Y%m%d).enc
 
 ## Security
 
-See [SECURITY.md](SECURITY.md) for the full security posture and hardening checklist.
+See [SECURITY.md](SECURITY.md) for the full security posture and hardening checklist. Includes secure user authentication to prevent plain-text password transmission over the network.
 
 **Minimum steps before production deployment:**
 
