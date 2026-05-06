@@ -293,6 +293,9 @@ services:
       --port 8000
       --dtype auto
       --max-model-len ${VLLM_MAX_MODEL_LEN:-8192}
+      -dtype float16
+      --max-model-len 1024
+      --gpu-memory-utilization 0.5
     ports:
       - "8010:8000"
     deploy:

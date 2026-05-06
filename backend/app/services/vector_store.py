@@ -278,19 +278,55 @@ def upsert_chunks(
     metadatas: List[Dict],
 ) -> None:
     """
-    Embed chunks with Ollama then upsert into PostgreSQL.
+    Embed chunks then upsert into PostgreSQL.
     ON CONFLICT updates existing rows — safe to call repeatedly.
-    Embedding is batched at 32 texts/call; DB inserts at 50 rows/call.
+
+    Performance:
+    - Embedding uses async concurrent batching (128 texts/batch, 4 parallel)
+    - Falls back to serial embedding if async loop unavailable
+    - DB inserts at 200 rows/call to reduce round-trips
     """
+    import time as _time
+
     if not chunks:
         return
 
     logger.info("Embedding chunks", table=table, count=len(chunks))
 
-    # Embed in batches of 32 (Ollama limit)
-    all_embeddings: List[List[float]] = []
-    for i in range(0, len(chunks), 32):
-        all_embeddings.extend(embed_texts(chunks[i: i + 32]))
+    # ── Embed (prefer concurrent async path) ──────────────────────────
+    t0 = _time.perf_counter()
+    try:
+        import asyncio
+        from app.services.embedding import embed_texts_concurrent
+
+        try:
+            loop = asyncio.get_event_loop()
+            if loop.is_closed():
+                raise RuntimeError
+        except RuntimeError:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+
+        all_embeddings = loop.run_until_complete(embed_texts_concurrent(chunks))
+    except Exception as e:
+        logger.warning(
+            "Concurrent embedding failed, falling back to serial",
+            error=str(e),
+        )
+        # Serial fallback with larger batch size
+        from app.services.embedding import EMBED_BATCH_SIZE
+        all_embeddings: List[List[float]] = []
+        for i in range(0, len(chunks), EMBED_BATCH_SIZE):
+            all_embeddings.extend(embed_texts(chunks[i: i + EMBED_BATCH_SIZE]))
+
+    embed_elapsed = _time.perf_counter() - t0
+    logger.info(
+        "Embedding complete",
+        table=table,
+        count=len(chunks),
+        elapsed=f"{embed_elapsed:.2f}s",
+        texts_per_sec=f"{len(chunks) / max(embed_elapsed, 0.001):.1f}",
+    )
 
     if len(all_embeddings) != len(chunks):
         raise ValueError(
@@ -318,6 +354,8 @@ def upsert_chunks(
         for i in range(len(chunks))
     ]
 
+    # ── DB upsert ─────────────────────────────────────────────────────
+    t1 = _time.perf_counter()
     with _db() as conn:
         with conn.cursor() as cur:
             psycopg2.extras.execute_values(
@@ -336,10 +374,18 @@ def upsert_chunks(
                 """,
                 rows,
                 template="(%s, %s, %s::vector, %s::jsonb, %s, %s, %s)",
-                page_size=50,
+                page_size=200,
             )
+    db_elapsed = _time.perf_counter() - t1
 
-    logger.info("Upsert complete", table=table, rows=len(rows))
+    logger.info(
+        "Upsert complete",
+        table=table,
+        rows=len(rows),
+        embed_time=f"{embed_elapsed:.2f}s",
+        db_time=f"{db_elapsed:.2f}s",
+        total_time=f"{embed_elapsed + db_elapsed:.2f}s",
+    )
 
 
 def update_chunk_content(
