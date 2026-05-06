@@ -1,0 +1,316 @@
+#version: "3.9"
+
+# ── Shared environment ────────────────────────────────────────────────────────
+x-app-env: &app-env
+  HF_HOME: /app/models/huggingface
+  POSTGRES_HOST: db
+  POSTGRES_PORT: "5432"
+  POSTGRES_USER: ${POSTGRES_USER:-docuai}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-docuai_secret}
+  POSTGRES_DB: ${POSTGRES_DB:-docuai}
+  OLLAMA_HOST: ${OLLAMA_HOST:-http://host.docker.internal:11434}
+  OLLAMA_EMBED_HOST: ${OLLAMA_EMBED_HOST:-}
+  # vLLM — OpenAI-compatible GPU inference server (optional, start with --profile vllm)
+  VLLM_HOST: ${VLLM_HOST:-http://svc-vllm:8000}
+  HF_TOKEN: ${HF_TOKEN:-}
+  SECRET_KEY: ${SECRET_KEY:-DGDE@#$23$}
+  ALGORITHM: HS256
+  ACCESS_TOKEN_EXPIRE_MINUTES: "60"
+  REFRESH_TOKEN_EXPIRE_DAYS: "7"
+  UPLOAD_DIR: /app/uploads
+  DEFAULT_MODEL: ${DEFAULT_MODEL:-llama3.2}
+  EMBEDDING_MODEL: ${EMBEDDING_MODEL:-nomic-embed-text}
+  MAX_UPLOAD_SIZE_MB: ${MAX_UPLOAD_SIZE_MB:-100}
+  INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-change-this-internal-token}
+  # OCR vision engine for printed pages: docling (default) | qwen_vl | mistral
+  VISION_OCR_ENGINE: ${VISION_OCR_ENGINE:-docling}
+  # Qwen-VL: Ollama model name (pull with: ollama pull qwen2.5vl:7b)
+  QWEN_VL_MODEL: ${QWEN_VL_MODEL:-qwen2.5vl:7b}
+  # Mistral OCR: API key + model overrides (leave blank to disable)
+  MISTRAL_API_KEY: ${MISTRAL_API_KEY:-}
+  MISTRAL_OCR_MODEL: ${MISTRAL_OCR_MODEL:-mistral-ocr-latest}
+  MISTRAL_VISION_MODEL: ${MISTRAL_VISION_MODEL:-pixtral-12b-2409}
+  # ── OCR microservice URLs (leave blank to disable a service) ─────────────────
+  EASYOCR_SERVICE_URL:   ${EASYOCR_SERVICE_URL:-http://svc-easyocr:8000}
+  TESSERACT_SERVICE_URL: ${TESSERACT_SERVICE_URL:-http://svc-tesseract:8000}
+  SURYA_SERVICE_URL:     ${SURYA_SERVICE_URL:-http://svc-surya:8000}
+  DOCTR_SERVICE_URL:     ${DOCTR_SERVICE_URL:-http://svc-doctr:8000}
+  MINERU_SERVICE_URL:    ${MINERU_SERVICE_URL:-http://svc-mineru:8000}
+  DOCLING_SERVICE_URL:   ${DOCLING_SERVICE_URL:-http://svc-docling:8000}
+  PANDOC_SERVICE_URL:    ${PANDOC_SERVICE_URL:-http://svc-pandoc:8000}
+
+# Shared GPU resource block reused by all GPU OCR services
+x-gpu: &gpu
+  deploy:
+    resources:
+      reservations:
+        devices:
+          - driver: nvidia
+            count: 1
+            capabilities: [gpu]
+
+x-app-volumes: &app-volumes
+  - ./backend:/app
+  - ./data/uploads:/app/uploads
+  - ./data/huggingface:/app/models/huggingface
+  - ./data/models:/models
+
+x-app-hosts: &app-hosts
+  - "host.docker.internal:host-gateway"
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    pull_policy: if_not_present        # ← never re-pull if already on disk
+    container_name: docuai_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-docuai}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-docuai_secret}
+      POSTGRES_DB: ${POSTGRES_DB:-docuai}
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+      - ./docker/init.sql:/docker-entrypoint-initdb.d/init.sql
+    ports:
+      - "5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-docuai}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    pull_policy: if_not_present        # ← never re-pull if already on disk
+    container_name: docuai_redis
+    restart: unless-stopped
+    ports:
+      - "6380:6379"
+    volumes:
+      - ./data/redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── API server (FastAPI) — CPU only ──────────────────────────────────────────
+  backend:
+    image: docuai-backend:latest
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.cpu
+      args:
+        BUILDKIT_INLINE_CACHE: "1"     # embeds cache metadata in the image
+      cache_from:
+        - docuai-backend:latest        # reuse layers from the last built image
+    container_name: docuai_backend
+    restart: unless-stopped
+    extra_hosts: *app-hosts
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      <<: *app-env
+      REDIS_URL: redis://redis:6379
+    volumes: *app-volumes
+
+  # ── Celery worker (OCR + ML) — GPU, builds FROM docuai-worker-base ───────────
+  # Build with: bash build.sh  (or bash build.sh --base for first run)
+  # The image is built by build.sh using plain docker build so it can resolve
+  # the local docuai-worker-base image without the buildx docker-container driver.
+  worker:
+    image: docuai-worker:latest
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.gpu
+      args:
+        BUILDKIT_INLINE_CACHE: "1"     # embeds cache metadata in the image
+      cache_from:
+        - docuai-worker:latest        # reuse layers from the last built image
+    container_name: docuai_worker
+    restart: unless-stopped
+    extra_hosts: *app-hosts   
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy     # worker also needs redis to pick up tasks
+    environment:
+      NVIDIA_VISIBLE_DEVICES: all
+      REDIS_URL: redis://redis:6379
+      <<: *app-env
+    volumes: *app-volumes
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  frontend:
+    image: docuai-frontend:latest
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        BUILDKIT_INLINE_CACHE: "1"
+      cache_from:
+        - docuai-frontend:latest
+    pull_policy: if_not_present
+    container_name: docuai_frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+
+  nginx:
+    image: nginx:alpine
+    pull_policy: if_not_present        # ← never re-pull if already on disk
+    container_name: docuai_nginx
+    restart: unless-stopped
+    depends_on:
+      - backend
+      - frontend
+    environment:
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-change-this-internal-token}
+    volumes:
+      - ./nginx/nginx.conf.template:/etc/nginx/nginx.conf.template:ro
+    # envsubst replaces only ${INTERNAL_API_TOKEN}; all other nginx $vars are left intact
+    command: >
+      /bin/sh -c "envsubst '$$INTERNAL_API_TOKEN' < /etc/nginx/nginx.conf.template > /etc/nginx/nginx.conf
+      && nginx -g 'daemon off;'"
+    ports:
+      - "80:80"
+
+  # ── OCR microservices ──────────────────────────────────────────────────────
+  # Start with profiles: docker compose --profile ocr up
+  # GPU services need NVIDIA driver ≥ 550 (CUDA 12.4).
+  # Remove <<: *gpu from a service to run it CPU-only (slower).
+
+  svc-easyocr:
+    image: docuai-svc-easyocr:latest
+    build:
+      context: ./services/easyocr
+    container_name: docuai_svc_easyocr
+    restart: unless-stopped
+    <<: *gpu
+    environment:
+      EASYOCR_LANGS: ${EASYOCR_LANGS:-en}
+      EASYOCR_GPU: "true"
+    volumes:
+      - svc_models_easyocr:/root/.EasyOCR
+    extra_hosts: *app-hosts
+    profiles: [ocr, full]
+
+  svc-tesseract:
+    image: docuai-svc-tesseract:latest
+    build:
+      context: ./services/tesseract
+    container_name: docuai_svc_tesseract
+    restart: unless-stopped
+    environment:
+      TESSERACT_LANG: ${TESSERACT_LANG:-eng}
+    extra_hosts: *app-hosts
+    profiles: [ocr, full]
+
+  svc-surya:
+    image: docuai-svc-surya:latest
+    build:
+      context: ./services/surya
+    container_name: docuai_svc_surya
+    restart: unless-stopped
+    <<: *gpu
+    volumes:
+      - svc_models_surya:/root/.cache/huggingface
+    extra_hosts: *app-hosts
+    profiles: [ocr, full]
+
+  svc-doctr:
+    image: docuai-svc-doctr:latest
+    build:
+      context: ./services/doctr
+    container_name: docuai_svc_doctr
+    restart: unless-stopped
+    <<: *gpu
+    volumes:
+      - svc_models_doctr:/root/.cache
+    extra_hosts: *app-hosts
+    profiles: [ocr, full]
+
+  svc-mineru:
+    image: docuai-svc-mineru:latest
+    build:
+      context: ./services/mineru
+    container_name: docuai_svc_mineru
+    restart: unless-stopped
+    <<: *gpu
+    volumes:
+      - svc_models_mineru:/app/models
+    extra_hosts: *app-hosts
+    profiles: [pdf, full]
+
+  svc-docling:
+    image: docuai-svc-docling:latest
+    build:
+      context: ./services/docling
+    container_name: docuai_svc_docling
+    restart: unless-stopped
+    volumes:
+      - svc_models_docling:/app/models
+    extra_hosts: *app-hosts
+    profiles: [pdf, full]
+
+  svc-pandoc:
+    image: docuai-svc-pandoc:latest
+    build:
+      context: ./services/pandoc
+    container_name: docuai_svc_pandoc
+    restart: unless-stopped
+    extra_hosts: *app-hosts
+    profiles: [full]
+
+  # ── vLLM — OpenAI-compatible GPU inference server ────────────────────────────
+  # Requires NVIDIA GPU (driver ≥ 525, CUDA 12.1+).
+  # Start with: docker compose --profile vllm up -d
+  # Set VLLM_MODEL in .env to choose which HuggingFace model to serve.
+  # Set HF_TOKEN in .env for gated models (Llama 3, Mistral, etc.).
+  svc-vllm:
+    image: vllm/vllm-openai:latest
+    container_name: docuai_svc_vllm
+    restart: unless-stopped
+    ipc: host
+    environment:
+      HUGGING_FACE_HUB_TOKEN: ${HF_TOKEN:-}
+      HF_HOME: /root/.cache/huggingface
+    volumes:
+      - svc_models_vllm:/root/.cache/huggingface
+    command: >
+      --model ${VLLM_MODEL:-mistralai/Mistral-7B-Instruct-v0.3}
+      --host 0.0.0.0
+      --port 8000
+      --dtype auto
+      --max-model-len ${VLLM_MAX_MODEL_LEN:-8192}
+    ports:
+      - "8010:8000"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    profiles: [vllm, full]
+
+volumes:
+  postgres_data:
+  ollama_data:
+  pdf_uploads:
+  svc_models_easyocr:
+  svc_models_surya:
+  svc_models_doctr:
+  svc_models_mineru:
+  svc_models_docling:
+  svc_models_vllm:

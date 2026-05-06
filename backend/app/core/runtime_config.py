@@ -1,0 +1,175 @@
+"""
+runtime_config.py
+-----------------
+Runtime AI configuration sourced from the app_settings DB row.
+Falls back to .env values when DB columns are NULL.
+
+Both FastAPI (async) and Celery workers (sync) read from this module.
+A 30-second in-memory cache avoids hammering the DB on every embed call.
+Call `invalidate()` after saving new settings to force an immediate reload.
+"""
+import os as _os
+import time
+import psycopg2
+import psycopg2.extras
+import structlog
+
+from app.core.config import settings as env_cfg
+
+logger = structlog.get_logger()
+
+# Embedding dimensions for known models
+KNOWN_EMBED_DIMS: dict[str, int] = {
+    "nomic-embed-text":                                    768,
+    "nomic-embed-text:latest":                             768,
+    "mxbai-embed-large":                                   1024,
+    "mxbai-embed-large:latest":                            1024,
+    "all-minilm":                                          384,
+    "all-minilm:latest":                                   384,
+    "hf.co/nomic-ai/nomic-embed-text-v1.5-GGUF:Q4_0":    768,
+    "hf.co/mixedbread-ai/mxbai-embed-large-v1-GGUF:Q4_0": 1024,
+}
+
+
+def _sync_conn():
+    return psycopg2.connect(
+        host=env_cfg.POSTGRES_HOST,
+        port=env_cfg.POSTGRES_PORT,
+        dbname=env_cfg.POSTGRES_DB,
+        user=env_cfg.POSTGRES_USER,
+        password=env_cfg.POSTGRES_PASSWORD,
+    )
+
+
+class _RuntimeConfig:
+    _cache: dict | None = None
+    _cache_ts: float = 0.0
+    TTL = 30.0  # seconds
+
+    def _load(self) -> dict:
+        try:
+            conn = _sync_conn()
+            with conn:
+                with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                    cur.execute(
+                        "SELECT default_model, embedding_model, chunk_size, chunk_overlap, "
+                        "embed_dim, chunking_strategy, ocr_engine, llm_context_size, system_prompt, "
+                        "llm_correction_enabled, "
+                        "chat_backend, embedding_backend, correction_backend, "
+                        "vllm_host, vllm_chat_model, vllm_embedding_model "
+                        "FROM app_settings WHERE id = 1"
+                    )
+                    row = cur.fetchone()
+            conn.close()
+            if row:
+                return dict(row)
+        except Exception as e:
+            logger.warning("runtime_config: DB read failed, using env defaults", error=str(e))
+        return {}
+
+    def _get(self) -> dict:
+        now = time.monotonic()
+        if self._cache is None or (now - self._cache_ts) > self.TTL:
+            self._cache = self._load()
+            self._cache_ts = now
+        return self._cache  # type: ignore[return-value]
+
+    def invalidate(self):
+        self._cache = None
+
+    @property
+    def default_model(self) -> str:
+        v = self._get().get("default_model")
+        return v or env_cfg.DEFAULT_MODEL
+
+    @property
+    def llm_correction_enabled(self) -> bool:
+        """Whether Stage 4 LLM OCR correction is enabled (admin toggle)."""
+        v = self._get().get("llm_correction_enabled")
+        if v is None:
+            return False
+        return bool(v)
+
+    @property
+    def embedding_model(self) -> str:
+        v = self._get().get("embedding_model")
+        return v or env_cfg.EMBEDDING_MODEL
+
+    @property
+    def chunk_size(self) -> int:
+        v = self._get().get("chunk_size")
+        return int(v) if v else 1000
+
+    @property
+    def chunk_overlap(self) -> int:
+        v = self._get().get("chunk_overlap")
+        return int(v) if v else 200
+
+    @property
+    def embed_dim(self) -> int:
+        v = self._get().get("embed_dim")
+        return int(v) if v else 768
+
+    def dim_for_model(self, model_name: str) -> int:
+        if not model_name:
+            return 768
+        base = model_name.split(":")[0]
+        return KNOWN_EMBED_DIMS.get(model_name) or KNOWN_EMBED_DIMS.get(base) or 768
+
+    @property
+    def chunking_strategy(self) -> str:
+        v = self._get().get("chunking_strategy")
+        return v or "recursive"
+
+    @property
+    def ocr_engine(self) -> str:
+        v = self._get().get("ocr_engine")
+        return v or _os.getenv("OCR_ENGINE", "surya")
+
+    @property
+    def llm_context_size(self) -> int:
+        v = self._get().get("llm_context_size")
+        return int(v) if v else 8192
+
+    @property
+    def system_prompt(self) -> str | None:
+        return self._get().get("system_prompt") or None
+
+    @property
+    def chat_backend(self) -> str:
+        """Which backend handles chat: 'ollama' | 'vllm'"""
+        return self._get().get("chat_backend") or "ollama"
+
+    @property
+    def embedding_backend(self) -> str:
+        """Which backend handles embeddings: 'ollama' | 'vllm'"""
+        return self._get().get("embedding_backend") or "ollama"
+
+    @property
+    def correction_backend(self) -> str:
+        """Which backend handles LLM OCR correction: 'ollama' | 'vllm'"""
+        return self._get().get("correction_backend") or "ollama"
+
+    @property
+    def vllm_host(self) -> str:
+        v = self._get().get("vllm_host")
+        return (v or "").strip() or env_cfg.VLLM_HOST
+
+    @property
+    def vllm_chat_model(self) -> str:
+        return self._get().get("vllm_chat_model") or ""
+
+    @property
+    def vllm_embedding_model(self) -> str:
+        return self._get().get("vllm_embedding_model") or ""
+
+    def chunk_settings_for_model(self, model_name: str | None = None) -> tuple[int, int]:
+        name = (model_name or self.default_model or "").lower()
+        if any(tag in name for tag in ['70b', '14b', 'phi-4', 'command', 'nemo', 'deepseek', 'qwen2.5', 'qwen3.5']):
+            return 1600, 320
+        if any(tag in name for tag in ['8b', '12b', 'phi3', 'phi-3', 'mistral', 'gemma', 'llama3.1', 'codellama', 'llama3.2']):
+            return 1200, 240
+        return 1000, 200
+
+
+runtime_cfg = _RuntimeConfig()

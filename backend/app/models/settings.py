@@ -1,0 +1,36 @@
+from sqlalchemy import Column, Integer, String, Text, DateTime, Boolean
+from sqlalchemy.sql import func
+from app.core.database import Base
+
+
+class AppSettings(Base):
+    __tablename__ = "app_settings"
+
+    id = Column(Integer, primary_key=True, default=1)
+    app_name = Column(String(100), nullable=False, default="DocuAI")
+    tagline = Column(String(255), nullable=True, default="Your documents, intelligently understood.")
+    logo_url = Column(String(500), nullable=True)
+    favicon_url = Column(String(500), nullable=True)
+    primary_color = Column(String(20), nullable=False, default="#7C6AF5")
+    support_email = Column(String(255), nullable=True)
+    password_expiry_days = Column(Integer, nullable=False, default=90)  # 0 = disabled
+    # AI configuration
+    default_model = Column(String(200), nullable=True)          # None → use .env DEFAULT_MODEL
+    embedding_model = Column(String(200), nullable=True)        # None → use .env EMBEDDING_MODEL
+    chunk_size = Column(Integer, nullable=False, default=1000)
+    chunk_overlap = Column(Integer, nullable=False, default=200)
+    embed_dim = Column(Integer, nullable=False, default=768)    # dimension of current embedding model
+    chunking_strategy = Column(String(20), nullable=False, default="recursive")  # fixed, recursive, sentence
+    ocr_engine = Column(String(50), nullable=False, default="easyocr")           # admin-selectable OCR engine
+    llm_context_size = Column(Integer, nullable=False, default=8192)             # Ollama num_ctx (context window)
+    system_prompt = Column(Text, nullable=True)                                  # None → use hardcoded default
+    llm_correction_enabled = Column(Boolean, nullable=False, default=False)      # Stage 4 OCR correction toggle
+    # Per-function backend selection: "ollama" | "vllm"
+    chat_backend = Column(String(20), nullable=False, default="ollama")
+    embedding_backend = Column(String(20), nullable=False, default="ollama")
+    correction_backend = Column(String(20), nullable=False, default="ollama")
+    # vLLM server configuration
+    vllm_host = Column(String(500), nullable=True)                               # None → use .env VLLM_HOST
+    vllm_chat_model = Column(String(200), nullable=True)                         # HuggingFace model ID for chat
+    vllm_embedding_model = Column(String(200), nullable=True)                    # HuggingFace model ID for embeddings
+    updated_at = Column(DateTime(timezone=True), onupdate=func.now())

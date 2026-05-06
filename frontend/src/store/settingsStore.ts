@@ -1,0 +1,47 @@
+import { create } from 'zustand'
+import { persist } from 'zustand/middleware'
+import type { AppSettings } from '../types'
+
+const DEFAULTS: AppSettings = {
+  app_name: 'DocuAI',
+  tagline: 'Your documents, intelligently understood.',
+  logo_url: null,
+  favicon_url: null,
+  primary_color: '#7C6AF5',
+  support_email: null,
+  password_expiry_days: 90,
+  default_model: 'llama3.2',
+  embedding_model: 'nomic-embed-text',
+  chunk_size: 1000,
+  chunk_overlap: 200,
+  embed_dim: 768,
+  chunking_strategy: 'recursive',
+  ocr_engine: 'easyocr',
+  llm_correction_enabled: false,
+  chat_backend: 'ollama' as const,
+  embedding_backend: 'ollama' as const,
+  correction_backend: 'ollama' as const,
+  vllm_host: null,
+  vllm_chat_model: null,
+  vllm_embedding_model: null,
+}
+
+interface SettingsState {
+  settings: AppSettings
+  loaded: boolean
+  setSettings: (s: AppSettings) => void
+}
+
+export const useSettingsStore = create<SettingsState>()(
+  persist(
+    (set) => ({
+      settings: DEFAULTS,
+      loaded: false,
+      setSettings: (s) => set({ settings: s, loaded: true }),
+    }),
+    {
+      name: 'docuai-app-settings',
+      partialize: (state) => ({ settings: state.settings }),
+    }
+  )
+)

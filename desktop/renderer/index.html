@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DocuAI Uploader</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+
+  <!-- Custom title bar -->
+  <div class="titlebar">
+    <div class="titlebar-drag">
+      <span class="app-icon">◈</span>
+      <span class="app-title">DocuAI Uploader</span>
+    </div>
+    <div class="titlebar-controls">
+      <button class="tb-btn" onclick="window.api.minimize()">&#8211;</button>
+      <button class="tb-btn" onclick="window.api.maximize()">&#9633;</button>
+      <button class="tb-btn close" onclick="window.api.close()">&#10005;</button>
+    </div>
+  </div>
+
+  <!-- ── Login screen ──────────────────────────────────────────────────────── -->
+  <div id="screen-login" class="screen">
+    <div class="login-card">
+      <div class="brand">
+        <span class="brand-icon">◈</span>
+        <h1>DocuAI Uploader</h1>
+        <p class="subtitle">Sign in to upload documents</p>
+      </div>
+
+      <div class="form-group">
+        <label>Server URL</label>
+        <input id="in-server" type="text" value="http://localhost" placeholder="http://localhost" />
+      </div>
+      <div class="form-group">
+        <label>Username</label>
+        <input id="in-user" type="text" placeholder="username" autocomplete="username" />
+      </div>
+      <div class="form-group">
+        <label>Password</label>
+        <input id="in-pass" type="password" placeholder="password" autocomplete="current-password" />
+      </div>
+
+      <div id="login-error" class="error-msg hidden"></div>
+      <button id="btn-login" class="btn-primary" onclick="doLogin()">Sign In</button>
+    </div>
+  </div>
+
+  <!-- ── Upload screen ─────────────────────────────────────────────────────── -->
+  <div id="screen-upload" class="screen hidden">
+
+    <!-- User bar -->
+    <div class="user-bar">
+      <span class="user-name">◈ DocuAI</span>
+      <span id="lbl-user" class="user-chip"></span>
+      <div style="flex:1"></div>
+      <span id="lbl-summary" class="summary-text"></span>
+      <button class="btn-ghost" onclick="doLogout()">Logout</button>
+    </div>
+
+    <div class="upload-body">
+
+      <!-- ── Left: staging ──────────────────────────────────────────────── -->
+      <div class="panel-left">
+
+        <!-- Drop zone -->
+        <div class="drop-zone" id="drop-zone" onclick="browseFiles()"
+             ondragover="onDragOver(event)" ondrop="onDrop(event)" ondragleave="onDragLeave(event)">
+          <div class="drop-icon">📂</div>
+          <div class="drop-text">Drop files here or <span class="drop-link">browse</span></div>
+          <div class="drop-hint">PDF · DOCX · XLSX · images &amp; more</div>
+        </div>
+
+        <!-- Staged file list -->
+        <div class="staged-list" id="staged-list">
+          <div class="staged-empty" id="staged-empty">No files selected yet.</div>
+        </div>
+
+        <!-- Action buttons -->
+        <div class="stage-actions">
+          <button class="btn-secondary" onclick="browseFiles()">+ Add Files</button>
+          <button class="btn-ghost" id="btn-clear-staged" onclick="clearStaged()" style="display:none">Clear All</button>
+        </div>
+      </div>
+
+      <!-- ── Right: metadata ────────────────────────────────────────────── -->
+      <div class="panel-right">
+        <div class="meta-title">Document Details</div>
+
+        <div class="form-group">
+          <label>Division</label>
+          <select id="sel-division" onchange="onDivisionChange()">
+            <option value="">Select division…</option>
+          </select>
+        </div>
+
+        <div class="form-group">
+          <label>Category</label>
+          <select id="sel-category" disabled onchange="onCategoryChange()">
+            <option value="">Select category…</option>
+          </select>
+        </div>
+
+        <div class="form-group" id="grp-subcategory" style="display:none">
+          <label>Sub-category <span class="opt">(optional)</span></label>
+          <select id="sel-subcategory">
+            <option value="">Select sub-category…</option>
+          </select>
+        </div>
+
+        <div class="form-group">
+          <label>Document Type</label>
+          <select id="sel-doctype">
+            <option value="">Auto-detect</option>
+            <option value="policy">Policy</option>
+            <option value="lease">Lease</option>
+            <option value="contract">Contract</option>
+            <option value="invoice">Invoice</option>
+            <option value="other">Other</option>
+          </select>
+        </div>
+
+        <div class="meta-note">
+          Tags are entered per file in the list on the left.
+        </div>
+
+        <div style="flex:1"></div>
+
+        <button id="btn-upload" class="btn-upload" onclick="startUpload()" disabled>
+          Upload Files
+        </button>
+      </div>
+    </div>
+
+    <!-- ── Progress queue ─────────────────────────────────────────────────── -->
+    <div class="queue-section" id="queue-section" style="display:none">
+      <div class="queue-header">
+        <span>Upload Progress</span>
+        <button class="btn-ghost-sm" onclick="clearDone()">Clear Done</button>
+      </div>
+      <div class="queue" id="queue"></div>
+    </div>
+
+    <div class="footer-note">
+      After upload, indexing continues in the background — you may close this window.
+    </div>
+  </div>
+
+  <!-- ── Session expiry warning modal ─────────────────────────────────────── -->
+  <div id="session-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div id="session-icon" class="modal-icon">⏱</div>
+      <h2 id="session-title" class="modal-title">Session Expiring Soon</h2>
+      <p class="modal-body">
+        Your session expires in <strong id="session-countdown">5:00</strong>
+      </p>
+      <div id="session-ext-note" class="modal-note hidden"></div>
+      <div class="modal-timer-wrap">
+        <div class="modal-timer-bar" id="session-timer-bar" style="width:100%"></div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn-ghost" onclick="forceLogout()">Log out</button>
+        <button id="btn-extend" class="btn-primary" onclick="extendSession()">
+          Extend +15 min
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

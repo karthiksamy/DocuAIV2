@@ -1,0 +1,460 @@
+import re
+import json
+import base64
+from typing import List, Optional, AsyncGenerator
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import StreamingResponse
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
+from pydantic import BaseModel
+from datetime import datetime
+
+
+from app.core.database import get_db
+from app.core.security import get_current_user
+from app.core.config import settings
+from app.core.runtime_config import runtime_cfg
+from app.models.user import User
+from app.models.document import Document, ChatSession, ChatMessage
+from app.services.ai_service import chat_stream, get_model_names
+from app.services.doc_generator import generate_document, EXPORT_FORMATS
+
+router = APIRouter()
+
+# ── Export intent detection ───────────────────────────────────────────────────
+
+FORMAT_KEYWORDS: dict[str, list[str]] = {
+    "pptx": ["ppt", "pptx", "powerpoint", "presentation", "slides", "slide deck",
+             "slide show", "make slides", "create slides", "prepare slides"],
+    "docx": ["word", "docx", ".doc", "word document", "word doc", "ms word",
+             "report in word", "prepare report", "create report", "draft report",
+             "write report", "prepare document", "create document"],
+    "xlsx": ["excel", "xlsx", "spreadsheet", "sheet", "xls",
+             "excel report", "excel file", "excel format"],
+    "pdf":  ["pdf", "pdf file", "pdf report", "pdf document",
+             "portable document", "save as pdf", "export pdf"],
+}
+
+GENERATE_VERBS = [
+    "generate", "create", "make", "prepare", "produce", "build",
+    "draft", "write", "give me", "export", "download", "convert",
+    "i need", "i want", "can you make", "can you create", "can you prepare",
+]
+
+# System prompt injected when user wants a document generated
+GENERATION_SYSTEM_PROMPT = """
+You are generating content that will be DIRECTLY converted into a {format_label}.
+Structure your response using markdown:
+- Use # for the main title
+- Use ## for section headings  
+- Use ### for sub-sections
+- Use - for bullet points
+- Use | col1 | col2 | for tables
+- Use **bold** for important terms
+- Be thorough and professional — this will be a real document
+
+Generate well-structured, complete content now:
+"""
+
+
+def detect_export_format(message: str) -> Optional[str]:
+    """Return format key if user is asking to generate a document."""
+    lower = message.lower()
+    for fmt, keywords in FORMAT_KEYWORDS.items():
+        if any(kw in lower for kw in keywords):
+            return fmt
+    return None
+
+
+def detect_export_intent(message: str) -> bool:
+    """Return True if user message contains a generation verb."""
+    lower = message.lower()
+    return any(verb in lower for verb in GENERATE_VERBS)
+
+
+def should_generate_document(message: str) -> Optional[str]:
+    """
+    Returns the export format key if the user wants a document generated,
+    None otherwise.
+    """
+    fmt = detect_export_format(message)
+    if fmt and detect_export_intent(message):
+        return fmt
+    return None
+
+
+def extract_title_from_message(message: str) -> str:
+    """
+    Extract a document title from the user's message.
+    e.g. "prepare a PPT about lease termination policy" → "Lease Termination Policy"
+    """
+    lower = message.lower()
+    # Remove format keywords and verbs to get the topic
+    cleaned = message
+    for verb in GENERATE_VERBS:
+        cleaned = re.sub(rf'\b{verb}\b', '', cleaned, flags=re.IGNORECASE)
+    for keywords in FORMAT_KEYWORDS.values():
+        for kw in keywords:
+            cleaned = re.sub(rf'\b{re.escape(kw)}\b', '', cleaned, flags=re.IGNORECASE)
+    # Remove filler words
+    for filler in ["a ", "an ", "the ", "on ", "about ", "for ", "regarding ",
+                   "related to ", "based on ", " me ", " me a ", " me an "]:
+        cleaned = cleaned.replace(filler, " ").replace(filler.title(), " ")
+    # Capitalise remaining topic words
+    title = " ".join(w.capitalize() for w in cleaned.split() if w.strip())
+    return title.strip()[:80] or "Document"
+
+
+# ── Pydantic schemas ──────────────────────────────────────────────────────────
+
+class ChatRequest(BaseModel):
+    session_id: Optional[int] = None
+    document_id: Optional[int] = None
+    division_id: Optional[int] = None
+    category_id: Optional[int] = None
+    subcategory_id: Optional[int] = None
+    message: str
+    model: Optional[str] = None
+
+
+class SessionResponse(BaseModel):
+    id: int
+    title: str | None
+    document_id: int | None
+    division_id: int | None = None
+    category_id: int | None = None
+    model_used: str | None
+    created_at: datetime
+    message_count: int = 0
+
+    class Config:
+        from_attributes = True
+
+
+class MessageResponse(BaseModel):
+    id: int
+    session_id: int
+    role: str
+    content: str
+    sources: list
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+# ── Routes ────────────────────────────────────────────────────────────────────
+
+@router.get("/models")
+async def list_models(current_user: User = Depends(get_current_user)):
+    model_names = await get_model_names()
+    return {"models": model_names, "default": runtime_cfg.default_model}
+
+
+@router.get("/sessions", response_model=List[SessionResponse])
+async def list_sessions(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    result = await db.execute(
+        select(ChatSession)
+        .where(
+            ChatSession.user_id == current_user.id,
+            ChatSession.is_active == True,
+            ChatSession.is_archived == False,
+        )
+        .order_by(ChatSession.updated_at.desc())
+        .limit(50)
+    )
+    return result.scalars().all()
+
+
+@router.get("/sessions/archived", response_model=List[SessionResponse])
+async def list_archived_sessions(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    result = await db.execute(
+        select(ChatSession)
+        .where(
+            ChatSession.user_id == current_user.id,
+            ChatSession.is_active == True,
+            ChatSession.is_archived == True,
+        )
+        .order_by(ChatSession.updated_at.desc())
+        .limit(100)
+    )
+    return result.scalars().all()
+
+
+@router.post("/sessions", response_model=SessionResponse, status_code=201)
+async def create_session(
+    document_id: Optional[int] = None,
+    title: Optional[str] = None,
+    model: Optional[str] = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    session = ChatSession(
+        user_id=current_user.id,
+        document_id=document_id,
+        title=title or "New Chat",
+        model_used=model or runtime_cfg.default_model,
+    )
+    db.add(session)
+    await db.commit()
+    await db.refresh(session)
+    return session
+
+
+@router.get("/sessions/{session_id}/messages", response_model=List[MessageResponse])
+async def get_messages(
+    session_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    result = await db.execute(
+        select(ChatSession).where(
+            ChatSession.id == session_id,
+            ChatSession.user_id == current_user.id,
+        )
+    )
+    if not result.scalar_one_or_none():
+        raise HTTPException(404, "Session not found")
+
+    result = await db.execute(
+        select(ChatMessage)
+        .where(ChatMessage.session_id == session_id)
+        .order_by(ChatMessage.created_at.asc())
+    )
+    return result.scalars().all()
+
+
+@router.delete("/sessions/{session_id}", status_code=204)
+async def delete_session(
+    session_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    result = await db.execute(
+        select(ChatSession).where(
+            ChatSession.id == session_id,
+            ChatSession.user_id == current_user.id,
+        )
+    )
+    session = result.scalar_one_or_none()
+    if not session:
+        raise HTTPException(404, "Session not found")
+    session.is_active = False
+    await db.commit()
+
+
+@router.patch("/sessions/{session_id}/archive", status_code=200)
+async def archive_session(
+    session_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    result = await db.execute(
+        select(ChatSession).where(
+            ChatSession.id == session_id,
+            ChatSession.user_id == current_user.id,
+        )
+    )
+    session = result.scalar_one_or_none()
+    if not session:
+        raise HTTPException(404, "Session not found")
+    session.is_archived = True
+    await db.commit()
+    return {"message": "Session archived"}
+
+
+@router.patch("/sessions/{session_id}/unarchive", status_code=200)
+async def unarchive_session(
+    session_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    result = await db.execute(
+        select(ChatSession).where(
+            ChatSession.id == session_id,
+            ChatSession.user_id == current_user.id,
+        )
+    )
+    session = result.scalar_one_or_none()
+    if not session:
+        raise HTTPException(404, "Session not found")
+    session.is_archived = False
+    await db.commit()
+    return {"message": "Session unarchived"}
+
+
+@router.post("/stream")
+async def stream_chat(
+    request: ChatRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    model = request.model or runtime_cfg.default_model
+
+    # ── Detect document generation intent BEFORE doing anything ───────────────
+    export_fmt = should_generate_document(request.message)
+    doc_title  = extract_title_from_message(request.message) if export_fmt else ""
+
+    # ── Get or create session ─────────────────────────────────────────────────
+    if request.session_id:
+        result = await db.execute(
+            select(ChatSession).where(
+                ChatSession.id == request.session_id,
+                ChatSession.user_id == current_user.id,
+            )
+        )
+        session = result.scalar_one_or_none()
+        if not session:
+            raise HTTPException(404, "Session not found")
+    else:
+        session = ChatSession(
+            user_id=current_user.id,
+            document_id=request.document_id,
+            division_id=request.division_id,
+            category_id=request.category_id,
+            subcategory_id=request.subcategory_id,
+            title=request.message[:60],
+            model_used=model,
+        )
+        db.add(session)
+        await db.commit()
+        await db.refresh(session)
+
+    # ── Get conversation history ───────────────────────────────────────────────
+    result = await db.execute(
+        select(ChatMessage)
+        .where(ChatMessage.session_id == session.id)
+        .order_by(ChatMessage.created_at.desc())
+        .limit(20)
+    )
+    history = list(result.scalars().all())
+    history.reverse()
+
+    # Build messages with optional generation system prompt injected
+    messages = [{"role": m.role, "content": m.content} for m in history]
+
+    user_content = request.message
+    if export_fmt:
+        fmt_meta = EXPORT_FORMATS.get(export_fmt, {})
+        fmt_label = fmt_meta.get("label", export_fmt.upper())
+        generation_hint = GENERATION_SYSTEM_PROMPT.format(format_label=fmt_label)
+        user_content = f"{generation_hint}\n\nUser request: {request.message}"
+
+    messages.append({"role": "user", "content": user_content})
+
+    # Save original user message (not the injected one)
+    user_msg = ChatMessage(
+        session_id=session.id,
+        role="user",
+        content=request.message,
+        sources=[],
+    )
+    db.add(user_msg)
+    await db.commit()
+
+    # ── SSE event generator ───────────────────────────────────────────────────
+    async def event_generator() -> AsyncGenerator[str, None]:
+        full_response = ""
+        sources       = []
+        response_time = 0
+
+        # 1. Send session_id first so client can update URL
+        yield f"data: {json.dumps({'type': 'session_id', 'session_id': session.id})}\n\n"
+
+        # 2. If export detected, tell the frontend immediately so it can show a spinner
+        if export_fmt:
+            yield f"data: {json.dumps({'type': 'generating_document', 'format': export_fmt, 'title': doc_title})}\n\n"
+
+        # 3. Stream AI tokens
+        async for chunk in chat_stream(
+            messages=messages,
+            model=model,
+            document_id=request.document_id or session.document_id,
+            owner_id=current_user.id,
+            division_id=request.division_id or session.division_id,
+            category_id=request.category_id or session.category_id,
+            subcategory_id=request.subcategory_id or session.subcategory_id,
+        ):
+            try:
+                data = json.loads(chunk)
+                if data["type"] == "token":
+                    full_response += data["content"]
+                    # Only stream tokens to UI if NOT generating a doc
+                    # (no point showing markdown that will be hidden)
+                    if not export_fmt:
+                        yield f"data: {chunk}\n\n"
+                elif data["type"] == "done":
+                    sources       = data.get("sources", [])
+                    response_time = data.get("response_time_ms", 0)
+                elif data["type"] == "error":
+                    yield f"data: {chunk}\n\n"
+                    return
+            except Exception:
+                pass
+
+        # 4. If export requested — generate the file and send as base64
+        if export_fmt and full_response.strip():
+            try:
+                yield f"data: {json.dumps({'type': 'building_file', 'format': export_fmt})}\n\n"
+
+                file_bytes, mime_type, filename = generate_document(
+                    content=full_response,
+                    fmt=export_fmt,
+                    title=doc_title,
+                )
+                b64 = base64.b64encode(file_bytes).decode("utf-8")
+
+                yield f"data: {json.dumps({'type': 'file_ready', 'format': export_fmt, 'filename': filename, 'mime': mime_type, 'data': b64, 'size': len(file_bytes)})}\n\n"
+
+                # Show a friendly summary message in chat instead of raw markdown
+                summary = (
+                    f"✅ **{filename}** has been generated and downloaded automatically.\n\n"
+                    f"**Format:** {EXPORT_FORMATS[export_fmt]['label']}  \n"
+                    f"**Title:** {doc_title}  \n"
+                    f"**Size:** {round(len(file_bytes)/1024, 1)} KB\n\n"
+                    f"The file has been saved to your downloads folder."
+                )
+                # Stream the summary so it appears in chat
+                for word in summary.split(" "):
+                    yield f"data: {json.dumps({'type': 'token', 'content': word + ' '})}\n\n"
+                full_response = summary
+
+            except Exception as e:
+                error_msg = f"Sorry, I could not generate the {export_fmt.upper()} file: {str(e)}"
+                yield f"data: {json.dumps({'type': 'token', 'content': error_msg})}\n\n"
+                full_response = error_msg
+
+        # 5. Done signal
+        yield f"data: {json.dumps({'type': 'done', 'sources': sources, 'response_time_ms': response_time, 'export_format': export_fmt})}\n\n"
+
+        # 6. Save assistant message to DB
+        from app.core.database import AsyncSessionLocal
+        async with AsyncSessionLocal() as save_db:
+            assistant_msg = ChatMessage(
+                session_id=session.id,
+                role="assistant",
+                content=full_response,
+                sources=sources,
+                response_time_ms=response_time,
+            )
+            save_db.add(assistant_msg)
+            if len(history) == 0:
+                result2 = await save_db.execute(
+                    select(ChatSession).where(ChatSession.id == session.id)
+                )
+                s = result2.scalar_one_or_none()
+                if s:
+                    s.title = request.message[:60]
+            await save_db.commit()
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

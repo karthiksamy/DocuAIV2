@@ -1,0 +1,93 @@
+import { useEffect } from 'react'
+import { Routes, Route, Navigate } from 'react-router-dom'
+import { useAuthStore } from './store/authStore'
+import { useSettingsStore } from './store/settingsStore'
+import { settingsApi } from './services/api'
+import LoginPage from './pages/LoginPage'
+import DashboardPage from './pages/DashboardPage'
+import DocumentsPage from './pages/DocumentsPage'
+import ChatPage from './pages/ChatPage'
+import AdminPage from './pages/AdminPage'
+import ModelsPage from './pages/ModelsPage'
+import WebSourcesPage from './pages/WebSourcesPage'
+import ChangePasswordPage from './pages/ChangePasswordPage'
+import SetupWizardPage from './pages/SetupWizardPage'
+import AppLayout from './components/layout/AppLayout'
+import SessionTimeoutManager from './components/SessionTimeoutManager'
+
+function PrivateRoute({ children }: { children: React.ReactNode }) {
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated)
+  return isAuthenticated ? <>{children}</> : <Navigate to="/login" replace />
+}
+
+function AdminRoute({ children }: { children: React.ReactNode }) {
+  const user = useAuthStore((s) => s.user)
+  if (!user) return <Navigate to="/login" replace />
+  if (user.role !== 'admin') return <Navigate to="/dashboard" replace />
+  return <>{children}</>
+}
+
+export default function App() {
+  const { setSettings } = useSettingsStore()
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated)
+
+  // Load app branding on startup (public endpoint — no auth needed)
+  useEffect(() => {
+    settingsApi.get()
+      .then(res => setSettings(res.data))
+      .catch(() => {/* keep defaults */})
+  }, [])
+
+  return (
+    <>
+      {/* Global session timeout manager — renders a modal when session is about to expire */}
+      {isAuthenticated && <SessionTimeoutManager />}
+
+      <Routes>
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="/register" element={<Navigate to="/login" replace />} />
+
+        {/* First-time admin model setup wizard */}
+        <Route path="/setup" element={
+          <PrivateRoute>
+            <AdminRoute>
+              <SetupWizardPage />
+            </AdminRoute>
+          </PrivateRoute>
+        } />
+
+        {/* Forced/voluntary password change — requires valid JWT */}
+        <Route path="/change-password" element={
+          <PrivateRoute>
+            <ChangePasswordPage />
+          </PrivateRoute>
+        } />
+
+        <Route
+          path="/"
+          element={
+            <PrivateRoute>
+              <AppLayout />
+            </PrivateRoute>
+          }
+        >
+          <Route index element={<Navigate to="/dashboard" replace />} />
+          <Route path="dashboard" element={<DashboardPage />} />
+          <Route path="documents" element={<DocumentsPage />} />
+          <Route path="/web-sources" element={<WebSourcesPage />} />
+          <Route path="chat" element={<ChatPage />} />
+          <Route path="chat/:sessionId" element={<ChatPage />} />
+          <Route path="models" element={<ModelsPage />} />
+          <Route
+            path="admin"
+            element={
+              <AdminRoute>
+                <AdminPage />
+              </AdminRoute>
+            }
+          />
+        </Route>
+      </Routes>
+    </>
+  )
+}

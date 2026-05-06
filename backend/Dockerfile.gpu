@@ -1,0 +1,96 @@
+# syntax=docker/dockerfile:1.4
+# ── Worker image — builds FROM base, only ML pins + app code change ───────────
+# Base image (Dockerfile.gpu.base) must be built first:
+#   docker build -f Dockerfile.gpu.base -t docuai-worker-base:latest .
+#
+# What lives where:
+#   Base image  — torch 2.6.0+cu124, numpy/scipy/scikit-learn, huggingface_hub
+#   This image  — LlamaIndex, sentence-transformers, docling, transformers + app code
+#   OCR engines — each runs as an independent microservice container (svc-*)
+#   Layout      — handled by Docling microservice (replaces YOLOv8)
+#
+# Torch protection strategy:
+#   docling / sentence-transformers / llama-index all declare torch as a dep.
+#   pip would silently pull a CPU build if torch isn't already present.
+#   The base image pre-installs the CUDA torch; the re-pin step below re-locks
+#   it after requirements.gpu.txt may have resolved a CPU variant.
+
+FROM docuai-worker-base:latest
+
+# Pass --build-arg HF_TOKEN=<your_token> to download gated HuggingFace models
+ARG HF_TOKEN=""
+ENV HUGGING_FACE_HUB_TOKEN=${HF_TOKEN}
+
+ENV PIP_NO_CACHE_DIR=0
+ENV PIP_CACHE_DIR=/root/.cache/pip
+
+WORKDIR /app
+
+# ── ML / AI packages ──────────────────────────────────────────────────────────
+COPY requirements.gpu.txt /app/
+RUN --mount=type=cache,target=/root/.cache/pip,id=docuai-pip,sharing=locked \
+    pip install -r /app/requirements.gpu.txt
+
+# Re-pin torch to the CUDA 12.4 wheel — requirements.gpu.txt packages
+# (docling, sentence-transformers) may have pulled in a CPU-only build.
+RUN --mount=type=cache,target=/root/.cache/pip,id=docuai-pip,sharing=locked \
+    pip install \
+        torch==2.6.0+cu124 \
+        torchvision==0.21.0+cu124 \
+        --index-url https://download.pytorch.org/whl/cu124 \
+        --no-deps \
+        --force-reinstall
+
+# ── Fix NCCL resolution: torch/lib must precede CUDA's lib64 ─────────────────
+RUN echo "/usr/local/lib/python3.10/dist-packages/torch/lib" \
+        > /etc/ld.so.conf.d/torch.conf && ldconfig
+ENV LD_LIBRARY_PATH=/usr/local/lib/python3.10/dist-packages/torch/lib:/usr/local/cuda/lib64
+
+# ── Purge build tools, install gosu for the entrypoint ───────────────────────
+# apt lists were wiped in the base image — must update before installing.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gosu \
+    && apt-get purge -y --auto-remove \
+        build-essential \
+        ninja-build \
+        python3.10-dev \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+
+# ── Runtime ENVs — after all pip steps so changing these doesn't bust cache ───
+ENV HF_HOME=/app/models/huggingface
+
+# ── Pre-download HuggingFace models ──────────────────────────────────────────
+RUN mkdir -p /app/models/huggingface && \
+    (python -c "from sentence_transformers import CrossEncoder; CrossEncoder('mixedbread-ai/mxbai-rerank-base-v1')" \
+    && echo "CrossEncoder model cached at build time") \
+    || echo "CrossEncoder pre-cache skipped — will download on first use"
+
+# ── App code — always last so code changes only invalidate this layer ─────────
+COPY . /app
+RUN mkdir -p /app/uploads
+
+# ── Non-root user (created here; entrypoint drops to it at runtime) ───────────
+RUN useradd -m -u 1000 appuser && chown -R appuser:appuser /app
+
+# ── Entrypoint — written inline to guarantee LF line endings everywhere ────────
+RUN printf '#!/bin/sh\n\
+set -e\n\
+fix_dir() {\n\
+    mkdir -p "$1"\n\
+    chown -R appuser:appuser "$1" 2>/dev/null || chmod -R 777 "$1"\n\
+}\n\
+fix_dir "/app/models"\n\
+fix_dir "${HF_HOME:-/app/models/huggingface}"\n\
+fix_dir "${UPLOAD_DIR:-/app/uploads}"\n\
+fix_dir "/models"\n\
+if command -v gosu >/dev/null 2>&1; then\n\
+    exec gosu appuser "$@"\n\
+else\n\
+    exec su -s /bin/sh appuser -c '"'"'exec "$0" "$@"'"'"' -- "$@"\n\
+fi\n\
+' > /entrypoint.sh && chmod +x /entrypoint.sh
+
+ENV OLLAMA_NUM_GPU=0
+ENTRYPOINT ["/entrypoint.sh"]
+CMD ["celery", "-A", "app.worker", "worker", "--loglevel=info", "--concurrency=1", "--pool=solo"]

@@ -1,0 +1,23 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# constraints.gpu.txt — versions that must NOT change during ML package installs
+#
+# Used in Dockerfile.gpu as:
+#   pip install -r requirements.gpu.txt -c constraints.gpu.txt
+#
+# How this works:
+#   pip constraint files tell the resolver "if you need this package, it must
+#   satisfy this version — don't try to install a different one."
+#   When docling / transformers / sentence-transformers declare torch as a
+#   dependency, pip sees torch==2.1.2+cu121 already installed and satisfying
+#   the constraint, so it leaves it alone.  No --force-reinstall needed.
+# ─────────────────────────────────────────────────────────────────────────────
+
+# ── CUDA torch — must never be replaced by a CPU build ───────────────────────
+torch==2.1.2+cu121
+torchvision==0.16.2+cu121
+
+# ── numpy / scipy / scikit-learn / opencv — kraken + docling compatibility ───
+numpy~=1.26.4
+scipy~=1.10.0
+scikit-learn~=1.2.1
+opencv-python<4.10.0

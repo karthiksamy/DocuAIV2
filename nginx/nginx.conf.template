@@ -1,0 +1,95 @@
+events {
+    worker_connections 1024;
+}
+
+http {
+    upstream backend {
+        server backend:8000;
+    }
+
+    upstream frontend {
+        server frontend:80;
+    }
+
+    # ── Rate limiting zones ───────────────────────────────────────────────────
+    # Limit login attempts to 5 per minute per IP to prevent brute force
+    limit_req_zone $binary_remote_addr zone=login_zone:10m rate=5r/m;
+    # General API limit: 60 requests per minute per IP
+    limit_req_zone $binary_remote_addr zone=api_zone:20m rate=60r/m;
+
+    server {
+        listen 80;
+        server_name localhost;
+        client_max_body_size 200M;
+
+        # ── Security headers ─────────────────────────────────────────────────
+        add_header X-Content-Type-Options    "nosniff"       always;
+        add_header X-Frame-Options           "DENY"          always;
+        add_header X-XSS-Protection          "1; mode=block" always;
+        add_header Referrer-Policy           "strict-origin" always;
+
+        # ── Frontend ─────────────────────────────────────────────────────────
+        location / {
+            proxy_pass http://frontend;
+            proxy_set_header Host              $host;
+            proxy_set_header X-Real-IP         $remote_addr;
+        }
+
+        # ── Login endpoint — strict rate limit ───────────────────────────────
+        location = /api/auth/login {
+            limit_req zone=login_zone burst=3 nodelay;
+            limit_req_status 429;
+
+            # Strip any forged internal token from the incoming request
+            proxy_set_header X-Internal-Token "";
+            # Stamp with our internal secret — backend will validate this
+            proxy_set_header X-Internal-Token "${INTERNAL_API_TOKEN}";
+
+            proxy_pass http://backend;
+            proxy_set_header Host              $host;
+            proxy_set_header X-Real-IP         $remote_addr;
+            proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        }
+
+        # ── All other API routes ──────────────────────────────────────────────
+        location /api/ {
+            limit_req zone=api_zone burst=20 nodelay;
+            limit_req_status 429;
+
+            # Strip any forged internal token from the incoming request
+            proxy_set_header X-Internal-Token "";
+            # Stamp with our internal secret — backend will validate this
+            proxy_set_header X-Internal-Token "${INTERNAL_API_TOKEN}";
+
+            proxy_pass http://backend;
+            proxy_set_header Host              $host;
+            proxy_set_header X-Real-IP         $remote_addr;
+            proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+
+            # SSE support (streaming chat)
+            proxy_buffering             off;
+            proxy_cache                 off;
+            proxy_read_timeout          300s;
+            proxy_set_header Connection '';
+            chunked_transfer_encoding   on;
+        }
+
+        # ── Static uploads ────────────────────────────────────────────────────
+        location /uploads/ {
+            # Strip forged token here too
+            proxy_set_header X-Internal-Token "";
+            proxy_set_header X-Internal-Token "${INTERNAL_API_TOKEN}";
+
+            proxy_pass http://backend;
+            proxy_set_header Host $host;
+        }
+
+        # ── Rate limit exceeded response ──────────────────────────────────────
+        error_page 429 /429.json;
+        location = /429.json {
+            internal;
+            default_type application/json;
+            return 429 '{"detail":"Too many requests. Please wait and try again."}';
+        }
+    }
+}

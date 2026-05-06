@@ -1,0 +1,294 @@
+import os
+import uuid
+from datetime import datetime, timezone
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
+from pydantic import BaseModel, EmailStr
+from typing import Optional
+
+from app.core.database import get_db
+from app.core.security import get_current_admin
+from app.core.config import settings as app_config
+from app.core.runtime_config import runtime_cfg
+from app.models.settings import AppSettings
+from app.models.user import User
+from app.worker import reindex_all_documents
+
+router = APIRouter()
+
+LOGO_DIR = os.path.join(app_config.UPLOAD_DIR, "branding")
+ALLOWED_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".svg", ".webp", ".ico"}
+
+
+VALID_STRATEGIES = {"fixed", "recursive", "sentence"}
+VALID_OCR_ENGINES = {
+    "easyocr", "tesseract", "trocr", "surya", "got_ocr",
+    "doctr", "docling", "qwen_vl", "mistral",
+}
+
+
+class AppSettingsResponse(BaseModel):
+    app_name: str
+    tagline: Optional[str]
+    logo_url: Optional[str]
+    favicon_url: Optional[str]
+    primary_color: str
+    support_email: Optional[str]
+    password_expiry_days: int
+    default_model: str
+    embedding_model: str
+    chunk_size: int
+    chunk_overlap: int
+    embed_dim: int
+    chunking_strategy: str = "recursive"
+    ocr_engine: str = "easyocr"
+    llm_context_size: int = 8192
+    system_prompt: Optional[str] = None
+    llm_correction_enabled: bool = False
+    # vLLM backend selection
+    chat_backend: str = "ollama"
+    embedding_backend: str = "ollama"
+    correction_backend: str = "ollama"
+    vllm_host: Optional[str] = None
+    vllm_chat_model: Optional[str] = None
+    vllm_embedding_model: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+
+class UpdateSettingsRequest(BaseModel):
+    app_name: Optional[str] = None
+    tagline: Optional[str] = None
+    primary_color: Optional[str] = None
+    support_email: Optional[EmailStr] = None
+    password_expiry_days: Optional[int] = None
+    default_model: Optional[str] = None
+    embedding_model: Optional[str] = None
+    chunk_size: Optional[int] = None
+    chunk_overlap: Optional[int] = None
+    chunking_strategy: Optional[str] = None
+    ocr_engine: Optional[str] = None
+    llm_context_size: Optional[int] = None
+    system_prompt: Optional[str] = None
+    llm_correction_enabled: Optional[bool] = None
+    # vLLM backend selection
+    chat_backend: Optional[str] = None
+    embedding_backend: Optional[str] = None
+    correction_backend: Optional[str] = None
+    vllm_host: Optional[str] = None
+    vllm_chat_model: Optional[str] = None
+    vllm_embedding_model: Optional[str] = None
+
+
+async def _get_or_create_settings(db: AsyncSession) -> AppSettings:
+    result = await db.execute(select(AppSettings).where(AppSettings.id == 1))
+    s = result.scalar_one_or_none()
+    if not s:
+        s = AppSettings(id=1)
+        db.add(s)
+        await db.commit()
+        await db.refresh(s)
+    return s
+
+
+def _format_settings_response(s: AppSettings) -> dict:
+    return {
+        "app_name": s.app_name,
+        "tagline": s.tagline,
+        "logo_url": s.logo_url,
+        "favicon_url": s.favicon_url,
+        "primary_color": s.primary_color,
+        "support_email": s.support_email,
+        "password_expiry_days": s.password_expiry_days,
+        "default_model": runtime_cfg.default_model,
+        "embedding_model": runtime_cfg.embedding_model,
+        "chunk_size": runtime_cfg.chunk_size,
+        "chunk_overlap": runtime_cfg.chunk_overlap,
+        "embed_dim": runtime_cfg.embed_dim,
+        "chunking_strategy": runtime_cfg.chunking_strategy,
+        "ocr_engine": runtime_cfg.ocr_engine,
+        "llm_context_size": runtime_cfg.llm_context_size,
+        "system_prompt":          runtime_cfg.system_prompt,
+        "llm_correction_enabled": runtime_cfg.llm_correction_enabled,
+        "chat_backend":           runtime_cfg.chat_backend,
+        "embedding_backend":      runtime_cfg.embedding_backend,
+        "correction_backend":     runtime_cfg.correction_backend,
+        "vllm_host":              s.vllm_host,
+        "vllm_chat_model":        runtime_cfg.vllm_chat_model or None,
+        "vllm_embedding_model":   runtime_cfg.vllm_embedding_model or None,
+    }
+
+
+@router.get("", response_model=AppSettingsResponse)
+async def get_settings(db: AsyncSession = Depends(get_db)):
+    s = await _get_or_create_settings(db)
+    return _format_settings_response(s)
+
+
+@router.put("", response_model=AppSettingsResponse)
+async def update_settings(
+    data: UpdateSettingsRequest,
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(get_current_admin),
+):
+    s = await _get_or_create_settings(db)
+
+    if data.app_name is not None:
+        if not data.app_name.strip():
+            raise HTTPException(400, "App name cannot be empty")
+        s.app_name = data.app_name.strip()
+    if data.tagline is not None:
+        s.tagline = data.tagline.strip() or None
+    if data.primary_color is not None:
+        if not data.primary_color.startswith("#") or len(data.primary_color) not in (4, 7):
+            raise HTTPException(400, "primary_color must be a valid hex color (e.g. #7C6AF5)")
+        s.primary_color = data.primary_color
+    if data.support_email is not None:
+        s.support_email = str(data.support_email) if data.support_email else None
+    if data.password_expiry_days is not None:
+        if data.password_expiry_days < 0:
+            raise HTTPException(400, "password_expiry_days must be 0 (disabled) or a positive number")
+        s.password_expiry_days = data.password_expiry_days
+
+    if data.default_model is not None:
+        new_default = data.default_model.strip() or None
+        if new_default != (s.default_model or app_config.DEFAULT_MODEL):
+            s.default_model = new_default
+            s.chunk_size, s.chunk_overlap = runtime_cfg.chunk_settings_for_model(new_default)
+        elif new_default is None:
+            s.default_model = None
+            s.chunk_size, s.chunk_overlap = runtime_cfg.chunk_settings_for_model(app_config.DEFAULT_MODEL)
+
+    if data.embedding_model is not None:
+        new_embedding = data.embedding_model.strip() or None
+        if new_embedding != (s.embedding_model or app_config.EMBEDDING_MODEL):
+            s.embedding_model = new_embedding
+            s.embed_dim = runtime_cfg.dim_for_model(new_embedding or app_config.EMBEDDING_MODEL)
+        elif new_embedding is None:
+            s.embedding_model = None
+            s.embed_dim = runtime_cfg.dim_for_model(app_config.EMBEDDING_MODEL)
+
+    if data.chunk_size is not None:
+        if data.chunk_size < 100 or data.chunk_size > 8000:
+            raise HTTPException(400, "chunk_size must be between 100 and 8000")
+        s.chunk_size = data.chunk_size
+    if data.chunk_overlap is not None:
+        if data.chunk_overlap < 0 or data.chunk_overlap > 2000:
+            raise HTTPException(400, "chunk_overlap must be between 0 and 2000")
+        s.chunk_overlap = data.chunk_overlap
+    if data.chunking_strategy is not None:
+        if data.chunking_strategy not in VALID_STRATEGIES:
+            raise HTTPException(400, f"chunking_strategy must be one of: {', '.join(VALID_STRATEGIES)}")
+        s.chunking_strategy = data.chunking_strategy
+    if data.ocr_engine is not None:
+        if data.ocr_engine not in VALID_OCR_ENGINES:
+            raise HTTPException(400, f"ocr_engine must be one of: {', '.join(sorted(VALID_OCR_ENGINES))}")
+        s.ocr_engine = data.ocr_engine
+    if data.llm_context_size is not None:
+        if data.llm_context_size < 512 or data.llm_context_size > 131072:
+            raise HTTPException(400, "llm_context_size must be between 512 and 131072")
+        s.llm_context_size = data.llm_context_size
+    if data.system_prompt is not None:
+        s.system_prompt = data.system_prompt.strip() or None
+    if data.llm_correction_enabled is not None:
+        s.llm_correction_enabled = data.llm_correction_enabled
+
+    VALID_BACKENDS = {"ollama", "vllm"}
+    if data.chat_backend is not None:
+        if data.chat_backend not in VALID_BACKENDS:
+            raise HTTPException(400, "chat_backend must be 'ollama' or 'vllm'")
+        s.chat_backend = data.chat_backend
+    if data.embedding_backend is not None:
+        if data.embedding_backend not in VALID_BACKENDS:
+            raise HTTPException(400, "embedding_backend must be 'ollama' or 'vllm'")
+        s.embedding_backend = data.embedding_backend
+    if data.correction_backend is not None:
+        if data.correction_backend not in VALID_BACKENDS:
+            raise HTTPException(400, "correction_backend must be 'ollama' or 'vllm'")
+        s.correction_backend = data.correction_backend
+    if data.vllm_host is not None:
+        s.vllm_host = data.vllm_host.strip() or None
+    if data.vllm_chat_model is not None:
+        s.vllm_chat_model = data.vllm_chat_model.strip() or None
+    if data.vllm_embedding_model is not None:
+        s.vllm_embedding_model = data.vllm_embedding_model.strip() or None
+
+    s.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+    await db.refresh(s)
+
+    runtime_cfg.invalidate()
+
+    needs_reindex = (
+        data.default_model is not None or
+        data.embedding_model is not None or
+        data.chunk_size is not None or
+        data.chunk_overlap is not None
+    )
+    if needs_reindex:
+        reindex_all_documents.delay(
+            new_embedding_model=(s.embedding_model or app_config.EMBEDDING_MODEL) if data.embedding_model is not None else None,
+            new_embed_dim=s.embed_dim if data.embedding_model is not None else None,
+            new_chunk_size=s.chunk_size if (data.default_model is not None or data.chunk_size is not None or data.chunk_overlap is not None) else None,
+            new_chunk_overlap=s.chunk_overlap if (data.default_model is not None or data.chunk_size is not None or data.chunk_overlap is not None) else None,
+        )
+
+    return _format_settings_response(s)
+
+
+@router.post("/logo", response_model=AppSettingsResponse)
+async def upload_logo(
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(get_current_admin),
+):
+    ext = os.path.splitext(file.filename or "")[1].lower()
+    if ext not in ALLOWED_IMAGE_EXTS:
+        raise HTTPException(400, f"Unsupported image type. Allowed: {', '.join(ALLOWED_IMAGE_EXTS)}")
+
+    content = await file.read()
+    if len(content) > 2 * 1024 * 1024:
+        raise HTTPException(400, "Logo must be under 2 MB")
+
+    os.makedirs(LOGO_DIR, exist_ok=True)
+    fname = f"logo_{uuid.uuid4().hex}{ext}"
+    fpath = os.path.join(LOGO_DIR, fname)
+    with open(fpath, "wb") as f:
+        f.write(content)
+
+    s = await _get_or_create_settings(db)
+    s.logo_url = f"/uploads/branding/{fname}"
+    s.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+    await db.refresh(s)
+    return _format_settings_response(s)
+
+
+@router.post("/favicon", response_model=AppSettingsResponse)
+async def upload_favicon(
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(get_current_admin),
+):
+    ext = os.path.splitext(file.filename or "")[1].lower()
+    if ext not in ALLOWED_IMAGE_EXTS:
+        raise HTTPException(400, f"Unsupported image type. Allowed: {', '.join(ALLOWED_IMAGE_EXTS)}")
+
+    content = await file.read()
+    if len(content) > 1 * 1024 * 1024:
+        raise HTTPException(400, "Favicon must be under 1 MB")
+
+    os.makedirs(LOGO_DIR, exist_ok=True)
+    fname = f"favicon_{uuid.uuid4().hex}{ext}"
+    fpath = os.path.join(LOGO_DIR, fname)
+    with open(fpath, "wb") as f:
+        f.write(content)
+
+    s = await _get_or_create_settings(db)
+    s.favicon_url = f"/uploads/branding/{fname}"
+    s.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+    await db.refresh(s)
+    return _format_settings_response(s)

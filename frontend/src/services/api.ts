@@ -1,0 +1,280 @@
+import axios from 'axios'
+import { useAuthStore } from '../store/authStore'
+
+const BASE_URL = import.meta.env.VITE_API_URL || ''
+
+export const api = axios.create({
+  baseURL: `${BASE_URL}`,
+  headers: { 'Content-Type': 'application/json' },
+})
+
+// Attach token
+api.interceptors.request.use((config) => {
+  const token = useAuthStore.getState().accessToken
+  if (token) config.headers.Authorization = `Bearer ${token}`
+  return config
+})
+
+// Handle 401
+api.interceptors.response.use(
+  (res) => res,
+  (err) => {
+    if (err.response?.status === 401) {
+      useAuthStore.getState().logout()
+      window.location.href = '/login'
+    }
+    return Promise.reject(err)
+  }
+)
+
+// Auth
+export const authApi = {
+  login: (username: string, password: string) => {
+    const form = new FormData()
+    form.append('username', username)
+    form.append('password', password)
+    return api.post('/auth/login', form, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    })
+  },
+  me: () => api.get('/auth/me'),
+  logout: () => api.post('/auth/logout'),
+  extendSession: () => api.post('/auth/extend-session'),
+}
+
+// Documents
+export const documentsApi = {
+  list: (params?: { doc_type?: string; division_id?: number; category_id?: number; subcategory_id?: number; search?: string; skip?: number; limit?: number }) =>
+    api.get('/documents/', { params }),
+  get: (id: number) => api.get(`/documents/${id}`),
+  stats: () => api.get('/documents/stats'),
+  upload: (formData: FormData) =>
+    api.post('/documents/upload', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    }),
+  delete: (id: number) => api.delete(`/documents/${id}`),
+  reindex: (id: number) => api.post(`/documents/${id}/reindex`),
+  chunks: (id: number, page = 1, limit = 20) =>
+    api.get(`/documents/${id}/chunks`, { params: { page, limit } }),
+  updateChunk: (docId: number, chunkId: string, content: string) =>
+    api.put(`/documents/${docId}/chunks/${chunkId}`, { content }),
+}
+
+// Divisions & Categories
+export const divisionsApi = {
+  list: () => api.get('/divisions/'),
+  categories: (divisionId: number) => api.get(`/divisions/${divisionId}/categories`),
+  allCategories: () => api.get('/divisions/categories/all'),
+  subcategories: (categoryId: number) => api.get(`/divisions/categories/${categoryId}/subcategories`),
+}
+
+export const adminDivisionsApi = {
+  listDivisions: () => api.get('/admin/divisions'),
+  createDivision: (data: { name: string; description?: string; color?: string; icon?: string }) =>
+    api.post('/admin/divisions', data),
+  updateDivision: (id: number, data: any) => api.patch(`/admin/divisions/${id}`, data),
+  deleteDivision: (id: number) => api.delete(`/admin/divisions/${id}`),
+  listCategories: (divisionId: number) => api.get(`/admin/divisions/${divisionId}/categories`),
+  createCategory: (divisionId: number, data: { name: string; description?: string; color?: string }) =>
+    api.post(`/admin/divisions/${divisionId}/categories`, data),
+  updateCategory: (id: number, data: any) => api.patch(`/admin/categories/${id}`, data),
+  deleteCategory: (id: number) => api.delete(`/admin/categories/${id}`),
+  listSubCategories: (categoryId: number) => api.get(`/admin/categories/${categoryId}/subcategories`),
+  createSubCategory: (categoryId: number, data: { name: string; description?: string; color?: string }) =>
+    api.post(`/admin/categories/${categoryId}/subcategories`, data),
+  updateSubCategory: (id: number, data: any) => api.patch(`/admin/subcategories/${id}`, data),
+  deleteSubCategory: (id: number) => api.delete(`/admin/subcategories/${id}`),
+}
+
+// Chat
+export const chatApi = {
+  models: () => api.get('/chat/models'),
+  sessions: () => api.get('/chat/sessions'),
+  archivedSessions: () => api.get('/chat/sessions/archived'),
+  createSession: (data?: { document_id?: number; title?: string; model?: string }) =>
+    api.post('/chat/sessions', null, { params: data }),
+  deleteSession: (id: number) => api.delete(`/chat/sessions/${id}`),
+  archiveSession: (id: number) => api.patch(`/chat/sessions/${id}/archive`),
+  unarchiveSession: (id: number) => api.patch(`/chat/sessions/${id}/unarchive`),
+  messages: (sessionId: number) => api.get(`/chat/sessions/${sessionId}/messages`),
+}
+
+
+// Export / Document Generation
+export const exportApi = {
+  formats: () => api.get('/export/formats'),
+  detect: (prompt: string) => api.post('/export/detect', { prompt }),
+  generate: (content: string, format: string, title?: string) =>
+    api.post('/export/generate', { content, format, title }, { responseType: 'blob' }),
+}
+
+// vLLM status
+export const vllmApi = {
+  status: () => api.get('/models/vllm/status'),
+}
+
+// Models
+export const modelsApi = {
+  installed: () => api.get('/models/installed'),
+  recommended: (category?: string, hub?: string) =>
+    api.get('/models/recommended', { params: { ...(category ? { category } : {}), ...(hub ? { hub } : {}) } }),
+  hubOllama: (params?: { query?: string; page?: number; limit?: number }) =>
+    api.get('/models/hub/ollama', { params }),
+  hubHuggingFace: (params?: { query?: string; page?: number; limit?: number }) =>
+    api.get('/models/hub/huggingface', { params }),
+  getDefaults: (modelName: string) =>
+    api.get(`/models/defaults/${encodeURIComponent(modelName)}`),
+  delete: (name: string) => api.delete(`/models/delete/${encodeURIComponent(name)}`),
+}
+
+// App Settings
+export const settingsApi = {
+  get: () => api.get('/settings'),
+  update: (data: {
+    app_name?: string
+    tagline?: string
+    primary_color?: string
+    support_email?: string
+    password_expiry_days?: number
+    default_model?: string
+    embedding_model?: string
+    chunk_size?: number
+    chunk_overlap?: number
+    chunking_strategy?: string
+    ocr_engine?: string
+    llm_context_size?: number
+    system_prompt?: string
+    llm_correction_enabled?: boolean
+    chat_backend?: 'ollama' | 'vllm'
+    embedding_backend?: 'ollama' | 'vllm'
+    correction_backend?: 'ollama' | 'vllm'
+    vllm_host?: string | null
+    vllm_chat_model?: string | null
+    vllm_embedding_model?: string | null
+  }) => api.put('/settings', data),
+  uploadLogo: (file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return api.post('/settings/logo', fd, { headers: { 'Content-Type': 'multipart/form-data' } })
+  },
+  uploadFavicon: (file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return api.post('/settings/favicon', fd, { headers: { 'Content-Type': 'multipart/form-data' } })
+  },
+}
+
+// User self-service
+export const userApi = {
+  changePassword: (current_password: string, new_password: string) =>
+    api.post('/users/me/change-password', { current_password, new_password }),
+}
+
+// Admin
+export const adminApi = {
+  stats: () => api.get('/admin/stats'),
+  users: () => api.get('/admin/users'),
+  createUser: (data: { email: string; username: string; full_name: string; password: string; role: string }) =>
+    api.post('/admin/users', data),
+  updateUser: (id: number, data: { role?: string; is_active?: boolean; full_name?: string; email?: string; username?: string }) =>
+    api.patch(`/admin/users/${id}`, data),
+  resetPassword: (id: number, new_password: string) =>
+    api.post(`/admin/users/${id}/reset-password`, { new_password }),
+  forceLogout: (id: number) => api.post(`/admin/users/${id}/force-logout`),
+  unblockUser: (id: number) => api.post(`/admin/users/${id}/unblock`),
+  deleteUser: (id: number) =>
+    api.delete(`/admin/users/${id}`),
+}
+
+export const webSourcesApi = {
+  list: () => api.get('/web-sources'),
+  stats: () => api.get('/web-sources/stats'),
+  get: (id: number) => api.get(`/web-sources/${id}`),
+  pages: (id: number) => api.get(`/web-sources/${id}/pages`),
+  add: (data: any) => api.post('/web-sources/', data),
+  recrawl: (id: number) => api.post(`/web-sources/${id}/recrawl`),
+  delete: (id: number) => api.delete(`/web-sources/${id}`),
+}
+
+
+// Streaming chat
+export const streamChat = async (
+  payload: { session_id?: number; document_id?: number; division_id?: number; category_id?: number; subcategory_id?: number; message: string; model?: string },
+  onToken: (token: string) => void,
+  onDone: (data: { sources: any[]; session_id?: number; response_time_ms: number }) => void,
+  onError: (err: string) => void
+): Promise<AbortController> => {
+  const token = useAuthStore.getState().accessToken
+  const baseUrl = import.meta.env.VITE_API_URL || ''
+  const abortController = new AbortController()
+
+  const response = await fetch(`${baseUrl}/chat/stream`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(payload),
+    signal: abortController.signal,
+  })
+
+  if (!response.ok) {
+    onError(`Request failed: ${response.statusText}`)
+    return abortController
+  }
+
+  const reader = response.body!.getReader()
+  const decoder = new TextDecoder()
+  let sessionId: number | undefined
+  let sources: any[] = []
+  let responseTimeMs = 0
+  let buffer = ''
+  let doneFired = false
+
+  const processLine = (line: string) => {
+    if (!line.startsWith('data: ')) return
+    try {
+      const data = JSON.parse(line.slice(6))
+      if (data.type === 'session_id') {
+        sessionId = data.session_id
+      } else if (data.type === 'token') {
+        onToken(data.content)
+      } else if (data.type === 'done') {
+        sources = data.sources || []
+        responseTimeMs = data.response_time_ms || 0
+        doneFired = true
+        onDone({ sources, session_id: sessionId, response_time_ms: responseTimeMs })
+      } else if (data.type === 'error') {
+        onError(data.content)
+      }
+    } catch {
+      // ignore parse errors on incomplete chunks
+    }
+  }
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split('\n')
+      buffer = lines.pop() ?? ''
+      for (const line of lines) processLine(line)
+    }
+
+    // flush any remaining buffer after stream closes
+    if (buffer) processLine(buffer)
+
+    // safety net: if server closed without a done event, still signal completion
+    if (!doneFired) onDone({ sources, session_id: sessionId, response_time_ms: responseTimeMs })
+  } catch (err: any) {
+    if (err.name === 'AbortError') {
+      // Stream was aborted by user
+    } else {
+      throw err
+    }
+  }
+
+  return abortController
+}

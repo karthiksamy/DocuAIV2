@@ -1,0 +1,1309 @@
+import { useState, useEffect } from 'react'
+import { useQuery, useQueryClient } from 'react-query'
+import {
+  Bot, Download, Trash2, CheckCircle2, Loader2, Search,
+  Zap, Scale, Brain, Layers, Star, RefreshCw,
+  ChevronDown, ChevronUp, Info, X, AlertTriangle,
+  HardDrive, Package, Database, Code2, Eye, Cpu, AlertCircle, CheckCircle,
+} from 'lucide-react'
+import { api, settingsApi, vllmApi } from '../services/api'
+import { useAuthStore } from '../store/authStore'
+import { useSettingsStore } from '../store/settingsStore'
+import toast from 'react-hot-toast'
+import clsx from 'clsx'
+
+// ─── Types ────────────────────────────────────────────────────────────────────
+interface ModelMeta {
+  name: string
+  display_name: string
+  description: string
+  size_gb: number
+  category: string
+  tags: string[]
+  recommended_for: string[]
+  context_length: number | null
+  parameter_size?: string
+  quantization?: string
+  family?: string
+  modified_at?: string
+  hub?: string
+  hf_repo?: string
+  installed: boolean
+}
+
+interface PullState {
+  [key: string]: {
+    pulling: boolean
+    percent: number
+    status: string
+    error?: string
+    done?: boolean
+  }
+}
+
+type HubTab = 'ollama' | 'huggingface' | 'installed' | 'vllm'
+
+// ─── Hub config ───────────────────────────────────────────────────────────────
+const HUB_CONFIG: Record<HubTab, {
+  label: string
+  icon: any
+  color: string
+  accent: string
+  description: string
+  badge?: string
+}> = {
+  ollama: {
+    label: 'Ollama Hub',
+    icon: Package,
+    color: '#34d399',
+    accent: 'rgba(52,211,153,0.12)',
+    description: 'Official models from ollama.com/library — curated and optimized for local inference.',
+    badge: 'ollama.com',
+  },
+  huggingface: {
+    label: 'HuggingFace',
+    icon: Database,
+    color: '#f59e0b',
+    accent: 'rgba(245,158,11,0.12)',
+    description: 'Popular GGUF models from HuggingFace pulled directly via Ollama.',
+    badge: 'hf.co',
+  },
+  installed: {
+    label: 'Installed',
+    icon: HardDrive,
+    color: '#a78bfa',
+    accent: 'rgba(167,139,250,0.12)',
+    description: 'Models currently downloaded and ready for use.',
+  },
+  vllm: {
+    label: 'vLLM Server',
+    icon: Cpu,
+    color: '#6366f1',
+    accent: 'rgba(99,102,241,0.12)',
+    description: 'High-throughput GPU inference using HuggingFace models via the vLLM OpenAI-compatible API.',
+    badge: 'GPU',
+  },
+}
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+const CATEGORY_META: Record<string, { label: string; icon: any; color: string }> = {
+  fast:      { label: 'Fast',      icon: Zap,    color: '#fbbf24' },
+  balanced:  { label: 'Balanced',  icon: Scale,  color: '#34d399' },
+  powerful:  { label: 'Powerful',  icon: Brain,  color: '#a89af8' },
+  reasoning: { label: 'Reasoning', icon: Brain,  color: '#f472b6' },
+  code:      { label: 'Code',      icon: Code2,  color: '#38bdf8' },
+  vision:    { label: 'Vision',    icon: Eye,    color: '#fb923c' },
+  embedding: { label: 'Embedding', icon: Layers, color: '#60a5fa' },
+  other:     { label: 'Other',     icon: Bot,    color: '#9ca3af' },
+}
+
+function formatSize(gb: number) {
+  if (gb < 1) return `${Math.round(gb * 1000)} MB`
+  return `${gb.toFixed(1)} GB`
+}
+
+function CategoryBadge({ category }: { category: string }) {
+  const meta = CATEGORY_META[category] || CATEGORY_META.other
+  const Icon = meta.icon
+  return (
+    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium"
+      style={{ background: `${meta.color}18`, color: meta.color }}>
+      <Icon size={10} /> {meta.label}
+    </span>
+  )
+}
+
+// ─── Pull Progress Bar ────────────────────────────────────────────────────────
+function PullProgress({ state }: { state: { percent: number; status: string; error?: string; done?: boolean } }) {
+  return (
+    <div className="mt-2 space-y-1">
+      <div className="flex items-center justify-between text-xs" style={{ color: 'var(--text-muted)' }}>
+        <span className="truncate">{state.status || 'Connecting…'}</span>
+        <span>{state.percent > 0 ? `${state.percent}%` : ''}</span>
+      </div>
+      <div className="h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--bg-overlay)' }}>
+        <div
+          className="h-full rounded-full transition-all duration-300"
+          style={{
+            width: state.done ? '100%' : `${Math.max(state.percent, 2)}%`,
+            background: state.error ? 'var(--danger)' : state.done ? 'var(--success)' : 'var(--accent)',
+          }}
+        />
+      </div>
+      {state.error && (
+        <p className="text-xs" style={{ color: 'var(--danger)' }}>
+          <AlertTriangle size={10} className="inline mr-1" />{state.error}
+        </p>
+      )}
+    </div>
+  )
+}
+
+// ─── Helpers: family grouping ─────────────────────────────────────────────────
+function getFamilyKey(model: ModelMeta): string {
+  return model.name.split(':')[0]
+}
+
+function getVariantLabel(model: ModelMeta): string {
+  const tag = model.name.split(':')[1]
+  if (tag) return tag.toUpperCase()
+  const m = model.display_name.match(/\(([^)]+)\)/)
+  if (m) return m[1]
+  return model.parameter_size || 'Default'
+}
+
+function getFamilyDisplayName(model: ModelMeta): string {
+  return model.display_name.replace(/\s*\([^)]+\)\s*$/, '').trim()
+}
+
+interface ModelFamily {
+  key: string
+  displayName: string
+  description: string
+  category: string
+  context_length: number | null
+  recommended_for: string[]
+  tags: string[]
+  variants: ModelMeta[]
+}
+
+function groupIntoFamilies(models: ModelMeta[]): ModelFamily[] {
+  const map = new Map<string, ModelFamily>()
+  for (const m of models) {
+    const key = getFamilyKey(m)
+    if (!map.has(key)) {
+      map.set(key, {
+        key,
+        displayName: getFamilyDisplayName(m),
+        description: m.description,
+        category: m.category,
+        context_length: m.context_length,
+        recommended_for: m.recommended_for ?? [],
+        tags: m.tags ?? [],
+        variants: [],
+      })
+    }
+    map.get(key)!.variants.push(m)
+  }
+  return Array.from(map.values())
+}
+
+// ─── Individual Model Card (used on the Installed tab) ───────────────────────
+function ModelCard({
+  model,
+  pullState,
+  onPull,
+  onDelete,
+  isAdmin,
+}: {
+  model: ModelMeta
+  pullState?: { pulling?: boolean; done?: boolean; percent?: number; status?: string; error?: string }
+  onPull: (name: string) => void
+  onDelete: (name: string) => void
+  isAdmin: boolean
+}) {
+  const isPulling = pullState?.pulling && !pullState?.done
+  const catMeta = CATEGORY_META[model.category] || CATEGORY_META.other
+  const CatIcon = catMeta.icon
+
+  return (
+    <div className="rounded-xl p-4 border transition-all"
+      style={{
+        background: 'var(--bg-elevated)',
+        borderColor: model.installed ? 'rgba(52,211,153,0.2)' : 'var(--border)',
+      }}>
+      <div className="flex items-start gap-3">
+        <div className="w-9 h-9 rounded-xl flex items-center justify-center flex-shrink-0 mt-0.5"
+          style={{ background: `${catMeta.color}18` }}>
+          <CatIcon size={17} style={{ color: catMeta.color }} />
+        </div>
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="font-semibold text-sm font-mono" style={{ color: 'var(--text-primary)' }}>{model.name}</span>
+            <CategoryBadge category={model.category} />
+            {model.installed && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium"
+                style={{ background: 'rgba(52,211,153,0.12)', color: 'var(--success)' }}>
+                <CheckCircle2 size={9} /> Installed
+              </span>
+            )}
+          </div>
+          <p className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>{model.description}</p>
+          <div className="flex flex-wrap gap-1 mt-2">
+            {model.context_length && (
+              <span className="text-xs px-1.5 py-0.5 rounded"
+                style={{ background: 'var(--bg-overlay)', color: 'var(--text-muted)', border: '1px solid var(--border)' }}>
+                {model.context_length >= 1000 ? `${Math.round(model.context_length / 1000)}K ctx` : `${model.context_length} ctx`}
+              </span>
+            )}
+            {(model.recommended_for ?? []).slice(0, 3).map(tag => (
+              <span key={tag} className="text-xs px-1.5 py-0.5 rounded"
+                style={{ background: 'rgba(124,106,245,0.08)', color: 'var(--accent)', border: '1px solid rgba(124,106,245,0.15)' }}>
+                {tag}
+              </span>
+            ))}
+          </div>
+        </div>
+        <div className="flex flex-col items-end gap-1.5 flex-shrink-0">
+          <span className="text-xs px-2 py-1 rounded-lg"
+            style={{ background: 'var(--bg-overlay)', color: 'var(--text-muted)' }}>
+            {formatSize(model.size_gb)}
+          </span>
+          {!model.installed && !isPulling && (
+            <button onClick={() => onPull(model.name)}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium"
+              style={{ background: 'var(--accent)', color: '#fff' }}>
+              <Download size={12} /> Pull
+            </button>
+          )}
+          {isPulling && (
+            <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs"
+              style={{ background: 'var(--bg-overlay)', color: 'var(--text-muted)' }}>
+              <Loader2 size={12} className="animate-spin" /> Pulling…
+            </div>
+          )}
+          {model.installed && !isPulling && isAdmin && (
+            <button onClick={() => onDelete(model.name)}
+              className="p-1.5 rounded-lg transition-all hover:bg-red-500/10 hover:text-red-400"
+              style={{ color: 'var(--text-muted)' }} title="Delete">
+              <Trash2 size={14} />
+            </button>
+          )}
+        </div>
+      </div>
+      {isPulling && pullState && <PullProgress state={pullState as any} />}
+      {pullState?.done && !pullState?.error && (
+        <div className="mt-2 flex items-center gap-1.5 text-xs" style={{ color: 'var(--success)' }}>
+          <CheckCircle2 size={12} /> Downloaded successfully
+        </div>
+      )}
+    </div>
+  )
+}
+
+// ─── Family Card ──────────────────────────────────────────────────────────────
+function FamilyCard({
+  family,
+  pullStates,
+  onPull,
+  onDelete,
+  isAdmin,
+  hubColor,
+}: {
+  family: ModelFamily
+  pullStates: PullState
+  onPull: (name: string) => void
+  onDelete: (name: string) => void
+  isAdmin: boolean
+  hubColor: string
+}) {
+  const [selectedIdx, setSelectedIdx] = useState(0)
+  const selected = family.variants[Math.min(selectedIdx, family.variants.length - 1)]
+  const ps = pullStates[selected.name]
+  const isPulling = ps?.pulling && !ps?.done
+  const anyInstalled = family.variants.some(v => v.installed)
+  const catMeta = CATEGORY_META[family.category] || CATEGORY_META.other
+  const CatIcon = catMeta.icon
+
+  return (
+    <div className="rounded-xl p-4 border transition-all"
+      style={{
+        background: 'var(--bg-elevated)',
+        borderColor: anyInstalled ? 'rgba(52,211,153,0.2)' : 'var(--border)',
+      }}>
+      <div className="flex items-start gap-3">
+        {/* Category icon */}
+        <div className="w-9 h-9 rounded-xl flex items-center justify-center flex-shrink-0 mt-0.5"
+          style={{ background: `${catMeta.color}18` }}>
+          <CatIcon size={17} style={{ color: catMeta.color }} />
+        </div>
+
+        <div className="flex-1 min-w-0">
+          {/* Title row */}
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="font-semibold text-sm" style={{ color: 'var(--text-primary)' }}>
+              {family.displayName}
+            </span>
+            <CategoryBadge category={family.category} />
+            {anyInstalled && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium"
+                style={{ background: 'rgba(52,211,153,0.12)', color: 'var(--success)' }}>
+                <CheckCircle2 size={9} /> Installed
+              </span>
+            )}
+            {family.tags?.includes('default') && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium"
+                style={{ background: 'rgba(124,106,245,0.12)', color: 'var(--accent)' }}>
+                <Star size={9} /> Default
+              </span>
+            )}
+          </div>
+
+          {/* Description */}
+          <p className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>
+            {selected.description}
+          </p>
+
+          {/* Variant size selector */}
+          {family.variants.length > 1 && (
+            <div className="flex flex-wrap gap-1.5 mt-2.5">
+              {family.variants.map((v, i) => {
+                const label = getVariantLabel(v)
+                const vInstalled = v.installed
+                const vPulling = pullStates[v.name]?.pulling && !pullStates[v.name]?.done
+                return (
+                  <button key={v.name} onClick={() => setSelectedIdx(i)}
+                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition-all"
+                    style={selectedIdx === i
+                      ? { background: hubColor + '22', color: hubColor, border: `1px solid ${hubColor}50` }
+                      : { background: 'var(--bg-overlay)', color: 'var(--text-secondary)', border: '1px solid var(--border)' }
+                    }>
+                    {vInstalled && <CheckCircle2 size={9} style={{ color: 'var(--success)' }} />}
+                    {vPulling && <Loader2 size={9} className="animate-spin" />}
+                    {label}
+                    <span className="opacity-60 ml-0.5">{formatSize(v.size_gb)}</span>
+                  </button>
+                )
+              })}
+            </div>
+          )}
+
+          {/* Single variant: show size pill inline */}
+          {family.variants.length === 1 && (
+            <div className="flex flex-wrap gap-1 mt-2">
+              {family.context_length && (
+                <span className="text-xs px-1.5 py-0.5 rounded"
+                  style={{ background: 'var(--bg-overlay)', color: 'var(--text-muted)', border: '1px solid var(--border)' }}>
+                  {family.context_length >= 1000 ? `${Math.round(family.context_length / 1000)}K ctx` : `${family.context_length} ctx`}
+                </span>
+              )}
+              {(family.recommended_for).slice(0, 3).map(tag => (
+                <span key={tag} className="text-xs px-1.5 py-0.5 rounded"
+                  style={{ background: 'rgba(124,106,245,0.08)', color: 'var(--accent)', border: '1px solid rgba(124,106,245,0.15)' }}>
+                  {tag}
+                </span>
+              ))}
+            </div>
+          )}
+
+          {/* Selected model id */}
+          <p className="text-xs mt-1.5 font-mono" style={{ color: 'var(--text-muted)' }}>
+            {selected.name}
+          </p>
+        </div>
+
+        {/* Actions */}
+        <div className="flex flex-col items-end gap-1.5 flex-shrink-0">
+          <span className="text-xs px-2 py-1 rounded-lg"
+            style={{ background: 'var(--bg-overlay)', color: 'var(--text-muted)' }}>
+            {formatSize(selected.size_gb)}
+          </span>
+
+          {!selected.installed && !isPulling && (
+            <button onClick={() => onPull(selected.name)}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all"
+              style={{ background: hubColor, color: '#000', opacity: 0.9 }}>
+              <Download size={12} /> Pull
+            </button>
+          )}
+
+          {isPulling && (
+            <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs"
+              style={{ background: 'var(--bg-overlay)', color: 'var(--text-muted)' }}>
+              <Loader2 size={12} className="animate-spin" /> Pulling…
+            </div>
+          )}
+
+          {selected.installed && !isPulling && isAdmin && (
+            <button onClick={() => onDelete(selected.name)}
+              className="p-1.5 rounded-lg transition-all hover:bg-red-500/10 hover:text-red-400"
+              style={{ color: 'var(--text-muted)' }} title="Delete">
+              <Trash2 size={14} />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Pull progress for selected */}
+      {isPulling && ps && <PullProgress state={ps} />}
+      {ps?.done && !ps?.error && (
+        <div className="mt-2 flex items-center gap-1.5 text-xs" style={{ color: 'var(--success)' }}>
+          <CheckCircle2 size={12} /> Downloaded successfully
+        </div>
+      )}
+    </div>
+  )
+}
+
+// ─── Custom Pull Modal ────────────────────────────────────────────────────────
+function CustomPullModal({ onPull, onClose }: { onPull: (name: string) => void; onClose: () => void; activeHub: HubTab }) {
+  const [value, setValue] = useState('')
+  const [debouncedQuery, setDebouncedQuery] = useState('')
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedQuery(value.trim()), 400)
+    return () => clearTimeout(t)
+  }, [value])
+
+  const { data: ollamaResults = [], isFetching: ollamaFetching } = useQuery(
+    ['pull-search-ollama', debouncedQuery],
+    () => api.get('/models/hub/ollama', { params: { query: debouncedQuery, limit: 6 } }).then(r => r.data.models as ModelMeta[]),
+    { enabled: debouncedQuery.length >= 2, keepPreviousData: true, staleTime: 30000 }
+  )
+
+  const { data: hfResults = [], isFetching: hfFetching } = useQuery(
+    ['pull-search-hf', debouncedQuery],
+    () => api.get('/models/hub/huggingface', { params: { query: debouncedQuery, limit: 6 } }).then(r => r.data.models as ModelMeta[]),
+    { enabled: debouncedQuery.length >= 2, keepPreviousData: true, staleTime: 30000 }
+  )
+
+  const isSearching = (ollamaFetching || hfFetching) && debouncedQuery.length >= 2
+  const hasResults = debouncedQuery.length >= 2 && (ollamaResults.length > 0 || hfResults.length > 0)
+  const noResults = debouncedQuery.length >= 2 && !isSearching && ollamaResults.length === 0 && hfResults.length === 0
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      style={{ background: 'rgba(0,0,0,0.7)' }}
+      onClick={e => e.target === e.currentTarget && onClose()}>
+      <div className="w-full max-w-lg rounded-2xl elevated animate-slide-up">
+        <div className="flex items-center justify-between px-6 py-4 border-b"
+          style={{ borderColor: 'var(--border-subtle)' }}>
+          <h3 className="font-semibold" style={{ fontFamily: 'Syne, sans-serif', color: 'var(--text-primary)' }}>
+            Pull a Model
+          </h3>
+          <button onClick={onClose} style={{ color: 'var(--text-muted)' }}><X size={16} /></button>
+        </div>
+
+        <div className="p-6 space-y-4">
+          {/* Search / name input */}
+          <div className="relative">
+            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+              style={{ color: 'var(--text-muted)' }} />
+            {isSearching && (
+              <Loader2 size={14} className="absolute right-3 top-1/2 -translate-y-1/2 animate-spin"
+                style={{ color: 'var(--text-muted)' }} />
+            )}
+            <input
+              className="input-field font-mono text-sm pl-9 pr-9"
+              placeholder="Search or type a model name (e.g. llama3.2, hf.co/user/model)"
+              value={value}
+              onChange={e => setValue(e.target.value)}
+              onKeyDown={e => e.key === 'Enter' && value.trim() && (onPull(value.trim()), onClose())}
+              autoFocus
+            />
+          </div>
+
+          {/* Live search results */}
+          {hasResults && (
+            <div className="rounded-xl overflow-hidden border" style={{ borderColor: 'var(--border)', maxHeight: '280px', overflowY: 'auto' }}>
+              {ollamaResults.length > 0 && (
+                <>
+                  <div className="px-3 py-1.5 text-xs font-semibold flex items-center gap-1.5 sticky top-0"
+                    style={{ background: 'var(--bg-overlay)', color: '#34d399', zIndex: 1 }}>
+                    <Package size={10} /> Ollama Hub
+                  </div>
+                  {ollamaResults.map(m => (
+                    <button key={m.name}
+                      className="w-full flex items-center gap-3 px-3 py-2.5 text-left transition-colors border-b"
+                      style={{ borderColor: 'var(--border-subtle)' }}
+                      onMouseEnter={e => (e.currentTarget.style.background = 'rgba(255,255,255,0.04)')}
+                      onMouseLeave={e => (e.currentTarget.style.background = '')}
+                      onClick={() => setValue(m.name)}>
+                      <div className="flex-1 min-w-0">
+                        <p className="text-xs font-mono font-medium truncate" style={{ color: 'var(--text-primary)' }}>{m.name}</p>
+                        {m.description && <p className="text-xs truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>{m.description}</p>}
+                      </div>
+                      {m.size_gb > 0 && <span className="text-xs flex-shrink-0" style={{ color: 'var(--text-muted)' }}>{formatSize(m.size_gb)}</span>}
+                    </button>
+                  ))}
+                </>
+              )}
+              {hfResults.length > 0 && (
+                <>
+                  <div className="px-3 py-1.5 text-xs font-semibold flex items-center gap-1.5 sticky top-0"
+                    style={{ background: 'var(--bg-overlay)', color: '#f59e0b', zIndex: 1 }}>
+                    <Database size={10} /> HuggingFace
+                  </div>
+                  {hfResults.map(m => (
+                    <button key={m.name}
+                      className="w-full flex items-center gap-3 px-3 py-2.5 text-left transition-colors border-b last:border-0"
+                      style={{ borderColor: 'var(--border-subtle)' }}
+                      onMouseEnter={e => (e.currentTarget.style.background = 'rgba(255,255,255,0.04)')}
+                      onMouseLeave={e => (e.currentTarget.style.background = '')}
+                      onClick={() => setValue(m.name)}>
+                      <div className="flex-1 min-w-0">
+                        <p className="text-xs font-mono font-medium truncate" style={{ color: 'var(--text-primary)' }}>{m.name}</p>
+                        {m.description && <p className="text-xs truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>{m.description}</p>}
+                      </div>
+                      {m.size_gb > 0 && <span className="text-xs flex-shrink-0" style={{ color: 'var(--text-muted)' }}>{formatSize(m.size_gb)}</span>}
+                    </button>
+                  ))}
+                </>
+              )}
+            </div>
+          )}
+
+          {noResults && (
+            <p className="text-xs text-center py-2" style={{ color: 'var(--text-muted)' }}>
+              No models found — you can still pull by typing the full model name above
+            </p>
+          )}
+
+          {/* Static examples when not searching */}
+          {debouncedQuery.length < 2 && (
+            <div className="text-xs space-y-3 p-3 rounded-lg" style={{ background: 'var(--bg-overlay)' }}>
+              <p className="font-medium" style={{ color: 'var(--text-secondary)' }}>Quick examples:</p>
+              <div>
+                <p className="mb-1 flex items-center gap-1" style={{ color: '#34d399' }}>
+                  <Package size={9} /> Ollama
+                </p>
+                {['llama3.2', 'codellama:13b', 'mistral:7b'].map(ex => (
+                  <div key={ex} className="cursor-pointer font-mono hover:text-white transition-colors pl-4 py-0.5 truncate"
+                    style={{ color: 'var(--text-muted)' }} onClick={() => setValue(ex)}>{ex}</div>
+                ))}
+              </div>
+              <div>
+                <p className="mb-1 flex items-center gap-1" style={{ color: '#f59e0b' }}>
+                  <Database size={9} /> HuggingFace
+                </p>
+                {[
+                  'hf.co/bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M',
+                  'hf.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF:Q4_K_M',
+                ].map(ex => (
+                  <div key={ex} className="cursor-pointer font-mono hover:text-white transition-colors pl-4 py-0.5 truncate"
+                    style={{ color: 'var(--text-muted)' }} onClick={() => setValue(ex)}>{ex}</div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="flex justify-end gap-2 px-6 py-4 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+          <button onClick={onClose} className="btn-ghost text-sm">Cancel</button>
+          <button
+            onClick={() => { if (value.trim()) { onPull(value.trim()); onClose() } }}
+            disabled={!value.trim()}
+            className="btn-primary flex items-center gap-2 text-sm">
+            <Download size={14} /> Pull Model
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ─── Main Page ────────────────────────────────────────────────────────────────
+export default function ModelsPage() {
+  const [activeHub, setActiveHub] = useState<HubTab>('ollama')
+  const [search, setSearch] = useState('')
+  const [categoryFilter, setCategoryFilter] = useState('all')
+  const [showCustom, setShowCustom] = useState(false)
+  const [pullStates, setPullStates] = useState<PullState>({})
+  const [savingModelConfig, setSavingModelConfig] = useState(false)
+  const [vllmStatus, setVllmStatus] = useState<{ running: boolean; models: string[]; host: string; error?: string } | null>(null)
+  const [checkingVllm, setCheckingVllm] = useState(false)
+  const user = useAuthStore(s => s.user)
+  const token = useAuthStore(s => s.accessToken)
+  const { settings, setSettings } = useSettingsStore()
+  const qc = useQueryClient()
+  const BASE_URL = (import.meta.env.VITE_API_URL as string) || ''
+
+  const { data: installed = [], refetch: refetchInstalled, isLoading: loadingInstalled } =
+    useQuery(['models-installed'], () => api.get('/models/installed').then(r => r.data.models as ModelMeta[]))
+
+  const { data: ollamaModels = [], isLoading: loadingOllama } =
+    useQuery(['models-recommended', 'ollama'], () =>
+      api.get('/models/recommended?hub=ollama').then(r => r.data.models as ModelMeta[]))
+
+  const { data: hfModels = [], isLoading: loadingHF } =
+    useQuery(['models-recommended', 'huggingface'], () =>
+      api.get('/models/recommended?hub=huggingface').then(r => r.data.models as ModelMeta[]))
+
+  const installedList = installed as ModelMeta[]
+  const installedNames = new Set(installedList.map(m => m.name))
+  const installedBase = new Set(installedList.map(m => m.name.split(':')[0]))
+
+  const markInstalled = (models: ModelMeta[]) =>
+    models.map(m => ({
+      ...m,
+      installed: installedNames.has(m.name) || installedBase.has(m.name.split(':')[0]),
+    }))
+
+  const chatModels = installedList.filter(m => m.category !== 'embedding')
+  const embeddingModels = installedList.filter(m => m.category === 'embedding')
+
+  const currentDefaultModel = settings.default_model || ''
+  const currentEmbeddingModel = settings.embedding_model || ''
+
+  const defaultModelOptions = [...chatModels]
+  if (currentDefaultModel && !defaultModelOptions.some(m => m.name === currentDefaultModel)) {
+    defaultModelOptions.unshift({
+      name: currentDefaultModel,
+      display_name: currentDefaultModel,
+      description: 'Current runtime model',
+      size_gb: 0,
+      category: 'other',
+      tags: [],
+      recommended_for: [],
+      context_length: null,
+      installed: false,
+    })
+  }
+
+  const embeddingModelOptions = [...embeddingModels]
+  if (currentEmbeddingModel && !embeddingModelOptions.some(m => m.name === currentEmbeddingModel)) {
+    embeddingModelOptions.unshift({
+      name: currentEmbeddingModel,
+      display_name: currentEmbeddingModel,
+      description: 'Current embedding model',
+      size_gb: 0,
+      category: 'embedding',
+      tags: [],
+      recommended_for: [],
+      context_length: null,
+      installed: false,
+    })
+  }
+
+  type ModelConfig = {
+    default_model: string
+    embedding_model: string
+    chunk_size: number
+    chunk_overlap: number
+    chunking_strategy: string
+    llm_context_size: number
+    system_prompt: string
+  }
+
+  const [modelConfig, setModelConfig] = useState<ModelConfig>({
+    default_model: currentDefaultModel,
+    embedding_model: currentEmbeddingModel,
+    chunk_size: settings.chunk_size || 1000,
+    chunk_overlap: settings.chunk_overlap || 200,
+    chunking_strategy: (settings as any).chunking_strategy || 'recursive',
+    llm_context_size: (settings as any).llm_context_size || 8192,
+    system_prompt: (settings as any).system_prompt || '',
+  })
+
+  useEffect(() => {
+    setModelConfig({
+      default_model: settings.default_model || chatModels[0]?.name || '',
+      embedding_model: settings.embedding_model || embeddingModels[0]?.name || '',
+      chunk_size: settings.chunk_size || 1000,
+      chunk_overlap: settings.chunk_overlap || 200,
+      chunking_strategy: (settings as any).chunking_strategy || 'recursive',
+      llm_context_size: (settings as any).llm_context_size || 8192,
+      system_prompt: (settings as any).system_prompt || '',
+    })
+  }, [settings, installedList.length])
+
+  // Auto-fill chunk params when default model changes
+  const handleDefaultModelChange = async (modelName: string) => {
+    setModelConfig({ ...modelConfig, default_model: modelName })
+    if (!modelName) return
+    try {
+      const res = await api.get(`/models/defaults/${encodeURIComponent(modelName)}`)
+      setModelConfig({
+        ...modelConfig,
+        default_model: modelName,
+        chunk_size: res.data.chunk_size,
+        chunk_overlap: res.data.chunk_overlap,
+        chunking_strategy: res.data.chunking_strategy,
+      })
+    } catch { /* keep current */ }
+  }
+
+  const sourceMap: Record<HubTab, ModelMeta[]> = {
+    ollama: markInstalled(ollamaModels).filter(m => !m.installed),
+    huggingface: markInstalled(hfModels).filter(m => !m.installed),
+    installed: installedList,
+    vllm: [],
+  }
+
+  const activeModels: ModelMeta[] = activeHub === 'vllm' ? [] : sourceMap[activeHub as Exclude<HubTab, 'vllm'>]
+  const filtered = activeModels.filter((m: ModelMeta) => {
+    const matchCat = categoryFilter === 'all' || m.category === categoryFilter
+    const q = search.toLowerCase()
+    const matchSearch = !q ||
+      m.name.toLowerCase().includes(q) ||
+      m.display_name.toLowerCase().includes(q) ||
+      m.description.toLowerCase().includes(q)
+    return matchCat && matchSearch
+  })
+
+  const isLoading = activeHub === 'ollama' ? loadingOllama
+    : activeHub === 'huggingface' ? loadingHF
+    : activeHub === 'vllm' ? false
+    : loadingInstalled
+
+  const handlePull = async (modelName: string) => {
+    setPullStates(prev => ({
+      ...prev,
+      [modelName]: { pulling: true, percent: 0, status: 'Starting…' },
+    }))
+
+    try {
+      const response = await fetch(`${BASE_URL}/models/pull?model_name=${encodeURIComponent(modelName)}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      })
+
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+
+      const reader = response.body!.getReader()
+      const decoder = new TextDecoder()
+
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        const text = decoder.decode(value)
+        for (const line of text.split('\n')) {
+          if (!line.startsWith('data: ')) continue
+          try {
+            const data = JSON.parse(line.slice(6))
+            if (data.type === 'progress') {
+              setPullStates(prev => ({
+                ...prev,
+                [modelName]: { pulling: !data.done, percent: data.percent || 0, status: data.status || '', done: data.done },
+              }))
+              if (data.done) {
+                toast.success(`${modelName} installed!`)
+                refetchInstalled()
+                qc.invalidateQueries(['models-recommended'])
+              }
+            } else if (data.type === 'error') {
+              setPullStates(prev => ({
+                ...prev,
+                [modelName]: { pulling: false, percent: 0, status: 'Error', error: data.message },
+              }))
+              toast.error(`Failed: ${data.message}`)
+            }
+          } catch { /* skip */ }
+        }
+      }
+    } catch (err: any) {
+      setPullStates(prev => ({
+        ...prev,
+        [modelName]: { pulling: false, percent: 0, status: 'Error', error: err.message },
+      }))
+      toast.error(`Failed to pull ${modelName}`)
+    }
+  }
+
+  const handleDelete = async (modelName: string) => {
+    if (!confirm(`Delete "${modelName}"? It will need to be re-downloaded.`)) return
+    try {
+      await api.delete(`/models/delete/${encodeURIComponent(modelName)}`)
+      toast.success(`${modelName} deleted`)
+      refetchInstalled()
+      qc.invalidateQueries(['models-recommended'])
+    } catch {
+      toast.error('Failed to delete model')
+    }
+  }
+
+  const totalSizeGb = installedList.reduce((s, m) => s + (m.size_gb || 0), 0)
+  const hubCfg = HUB_CONFIG[activeHub]
+
+  const checkVllmStatus = async () => {
+    setCheckingVllm(true)
+    try {
+      const res = await vllmApi.status()
+      setVllmStatus(res.data)
+    } catch {
+      setVllmStatus({ running: false, models: [], host: settings.vllm_host || '', error: 'Request failed' })
+    } finally {
+      setCheckingVllm(false)
+    }
+  }
+
+  return (
+    <div className="p-6 max-w-5xl mx-auto space-y-6 animate-fade-in">
+      {showCustom && <CustomPullModal onPull={handlePull} onClose={() => setShowCustom(false)} activeHub={activeHub} />}
+
+      {/* Header */}
+      <div className="flex items-start justify-between flex-wrap gap-4">
+        <div>
+          <p className="text-xs uppercase tracking-[0.2em] mb-2" style={{ color: 'var(--accent)' }}>
+            Open Source Hub
+          </p>
+          <h1 className="text-2xl font-bold" style={{ fontFamily: 'Syne, sans-serif', color: 'var(--text-primary)' }}>
+            Model Manager
+          </h1>
+          <p className="text-sm mt-1" style={{ color: 'var(--text-secondary)' }}>
+            {installedList.length} model{installedList.length !== 1 ? 's' : ''} installed · {totalSizeGb.toFixed(1)} GB used
+          </p>
+        </div>
+        <div className="flex gap-2">
+          <button onClick={() => refetchInstalled()} className="btn-ghost flex items-center gap-1.5 text-sm">
+            <RefreshCw size={14} /> Refresh
+          </button>
+          <button onClick={() => setShowCustom(true)} className="btn-primary flex items-center gap-1.5 text-sm">
+            <Download size={14} /> Pull Custom
+          </button>
+        </div>
+      </div>
+
+      {/* Active configuration summary — read-only for all users */}
+      <div className="rounded-xl p-5 border" style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border)' }}>
+        <p className="text-sm font-semibold mb-4" style={{ color: 'var(--text-primary)' }}>Active configuration</p>
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-6 gap-y-3">
+          {[
+            { label: 'Chat model',       value: settings.default_model   || '—' },
+            { label: 'Embedding model',  value: settings.embedding_model || '—' },
+            { label: 'Chunk size',       value: settings.chunk_size      ?? '—' },
+            { label: 'Chunk overlap',    value: settings.chunk_overlap   ?? '—' },
+            { label: 'Chunk strategy',   value: (settings as any).chunking_strategy || 'recursive' },
+            { label: 'Context size',     value: (settings as any).llm_context_size  || 8192 },
+          ].map(({ label, value }) => (
+            <div key={label}>
+              <p className="text-xs mb-0.5" style={{ color: 'var(--text-muted)' }}>{label}</p>
+              <p className="text-sm font-medium truncate" style={{ color: 'var(--text-primary)' }}>{String(value)}</p>
+            </div>
+          ))}
+        </div>
+        {(settings as any).system_prompt && (
+          <div className="mt-3 pt-3 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+            <p className="text-xs mb-1" style={{ color: 'var(--text-muted)' }}>System prompt</p>
+            <p className="text-xs font-mono leading-relaxed" style={{
+              color: 'var(--text-secondary)',
+              display: '-webkit-box',
+              WebkitLineClamp: 3,
+              WebkitBoxOrient: 'vertical',
+              overflow: 'hidden',
+            }}>
+              {(settings as any).system_prompt}
+            </p>
+          </div>
+        )}
+        {!(settings as any).system_prompt && (
+          <div className="mt-3 pt-3 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+            <p className="text-xs mb-1" style={{ color: 'var(--text-muted)' }}>System prompt</p>
+            <p className="text-xs italic" style={{ color: 'var(--text-muted)' }}>Using built-in default</p>
+          </div>
+        )}
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-[1.4fr_0.9fr]">
+        <div className="rounded-xl p-5 border" style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border)' }}>
+          <div className="flex items-center justify-between mb-4 gap-3">
+            <div>
+              <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>Runtime model configuration</p>
+              <p className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>
+                Choose the default chat model and embedding model used by the system. Saving updates chunking and triggers reindexing.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid gap-4">
+            <div>
+              <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                Default chat model
+              </label>
+              <select className="input-field w-full text-sm"
+                value={modelConfig.default_model}
+                onChange={e => handleDefaultModelChange(e.target.value)}>
+                <option value="">Select a chat model</option>
+                {defaultModelOptions.map(model => (
+                  <option key={model.name} value={model.name}>{model.display_name} ({model.name})</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                Embedding model
+              </label>
+              <select className="input-field w-full text-sm"
+                value={modelConfig.embedding_model}
+                onChange={e => setModelConfig(c => ({ ...c, embedding_model: e.target.value }))}>
+                <option value="">Select an embedding model</option>
+                {embeddingModelOptions.map(model => (
+                  <option key={model.name} value={model.name}>{model.display_name} ({model.name})</option>
+                ))}
+              </select>
+            </div>
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                  Chunk size (tokens)
+                </label>
+                <input
+                  type="number" min={100} max={8000} step={100}
+                  className="input-field text-sm"
+                  value={modelConfig.chunk_size}
+                  onChange={(e: any) => setModelConfig({ ...modelConfig, chunk_size: parseInt(e.target.value) || 1000 })}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                  Chunk overlap
+                </label>
+                <input
+                  type="number" min={0} max={2000} step={50}
+                  className="input-field text-sm"
+                  value={modelConfig.chunk_overlap}
+                  onChange={(e: any) => setModelConfig({ ...modelConfig, chunk_overlap: parseInt(e.target.value) || 200 })}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                  Context size (tokens)
+                </label>
+                <input
+                  type="number" min={512} max={131072} step={512}
+                  className="input-field text-sm"
+                  value={modelConfig.llm_context_size}
+                  onChange={(e: any) => setModelConfig({ ...modelConfig, llm_context_size: parseInt(e.target.value) || 8192 })}
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                System prompt
+              </label>
+              <textarea
+                rows={6}
+                className="input-field text-sm w-full font-mono resize-y"
+                placeholder="Leave blank to use the built-in default system prompt…"
+                value={modelConfig.system_prompt}
+                onChange={(e: any) => setModelConfig({ ...modelConfig, system_prompt: e.target.value })}
+                style={{ minHeight: '120px' }}
+              />
+              <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
+                Overrides the built-in prompt for all chats. Clear to restore the default.
+              </p>
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                Chunking strategy
+              </label>
+              <div className="grid grid-cols-3 gap-2">
+                {([
+                  { value: 'fixed', label: 'Fixed', desc: 'Equal-size splits' },
+                  { value: 'recursive', label: 'Recursive', desc: 'Semantic splits' },
+                  { value: 'sentence', label: 'Sentence', desc: 'Sentence-aware' },
+                ] as const).map(({ value, label, desc }) => (
+                  <button key={value} type="button"
+                    onClick={() => setModelConfig({ ...modelConfig, chunking_strategy: value })}
+                    className="rounded-lg p-2.5 text-left transition-all border"
+                    style={modelConfig.chunking_strategy === value
+                      ? { background: 'rgba(124,106,245,0.12)', borderColor: 'var(--accent)', color: 'var(--text-primary)' }
+                      : { background: 'var(--bg-overlay)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }
+                    }>
+                    <p className="text-xs font-semibold">{label}</p>
+                    <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>{desc}</p>
+                  </button>
+                ))}
+              </div>
+            </div>
+            <button
+              onClick={async () => {
+                setSavingModelConfig(true)
+                try {
+                  const res = await settingsApi.update({
+                    default_model: modelConfig.default_model,
+                    embedding_model: modelConfig.embedding_model,
+                    chunk_size: modelConfig.chunk_size,
+                    chunk_overlap: modelConfig.chunk_overlap,
+                    chunking_strategy: modelConfig.chunking_strategy,
+                    llm_context_size: modelConfig.llm_context_size,
+                    system_prompt: modelConfig.system_prompt || undefined,
+                  })
+                  setSettings(res.data)
+                  toast.success('Model settings updated. Reindexing has been queued.')
+                } catch (err: any) {
+                  toast.error(err.response?.data?.detail || 'Failed to update model settings')
+                } finally {
+                  setSavingModelConfig(false)
+                }
+              }}
+              className="btn-primary w-full"
+              disabled={savingModelConfig || !modelConfig.default_model || !modelConfig.embedding_model}
+            >
+              {savingModelConfig ? 'Saving…' : 'Save runtime settings'}
+            </button>
+          </div>
+        </div>
+
+        <div className="rounded-xl p-5 border" style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border)' }}>
+          <p className="text-sm font-semibold mb-3" style={{ color: 'var(--text-primary)' }}>Installed models</p>
+          <p className="text-xs mb-4" style={{ color: 'var(--text-secondary)' }}>
+            Installed models are hidden from the Open Source Hub tabs to avoid duplicate pulls.
+          </p>
+          <div className="space-y-2">
+            {installedList.slice(0, 6).map(m => (
+              <div key={m.name} className="rounded-xl p-3" style={{ background: 'var(--bg-overlay)' }}>
+                <p className="text-sm font-medium" style={{ color: 'var(--text-primary)' }}>{m.display_name}</p>
+                <p className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>{m.name}</p>
+              </div>
+            ))}
+            {installedList.length > 6 && (
+              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>And {installedList.length - 6} more installed models</p>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Hub Tabs */}
+      <div className="flex gap-1 p-1 rounded-xl" style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)' }}>
+        {(Object.entries(HUB_CONFIG) as [HubTab, typeof HUB_CONFIG[HubTab]][]).map(([key, cfg]) => {
+          const Icon = cfg.icon
+          const count = key === 'vllm' ? null : sourceMap[key as Exclude<HubTab, 'vllm'>].length
+          const isActive = activeHub === key
+          return (
+            <button
+              key={key}
+              onClick={() => { setActiveHub(key); setCategoryFilter('all'); setSearch('') }}
+              className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium transition-all"
+              style={isActive
+                ? { background: cfg.accent, color: cfg.color, border: `1px solid ${cfg.color}40` }
+                : { color: 'var(--text-muted)' }}
+            >
+              <Icon size={15} />
+              <span>{cfg.label}</span>
+              <span className="text-xs px-1.5 py-0.5 rounded-md"
+                style={{
+                  background: isActive ? `${cfg.color}20` : 'var(--bg-overlay)',
+                  color: isActive ? cfg.color : 'var(--text-muted)',
+                }}>
+                {count !== null ? count : 'GPU'}
+              </span>
+            </button>
+          )
+        })}
+      </div>
+
+      {/* Hub description + badge */}
+      <div className="flex items-center gap-3 px-4 py-3 rounded-xl"
+        style={{ background: hubCfg.accent, border: `1px solid ${hubCfg.color}30` }}>
+        {(() => { const Icon = hubCfg.icon; return <Icon size={16} style={{ color: hubCfg.color, flexShrink: 0 }} /> })()}
+        <p className="text-xs flex-1" style={{ color: 'var(--text-secondary)' }}>{hubCfg.description}</p>
+        {hubCfg.badge && (
+          <span className="text-xs px-2 py-1 rounded-lg font-mono flex-shrink-0"
+            style={{ background: `${hubCfg.color}20`, color: hubCfg.color }}>
+            {hubCfg.badge}
+          </span>
+        )}
+      </div>
+
+      {/* vLLM Server Panel — shown only on vLLM tab */}
+      {activeHub === 'vllm' && (
+        <div className="space-y-4">
+          {/* Server status card */}
+          <div className="rounded-xl p-6 elevated" style={{ border: '1px solid rgba(99,102,241,0.3)' }}>
+            <div className="flex items-start justify-between gap-4 mb-4">
+              <div>
+                <h3 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>vLLM Server Status</h3>
+                <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                  Server URL: <code style={{ color: 'var(--accent)' }}>{settings.vllm_host || 'http://host.docker.internal:8000'}</code>
+                </p>
+              </div>
+              <button
+                onClick={checkVllmStatus}
+                disabled={checkingVllm}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold flex-shrink-0"
+                style={{ background: 'var(--bg-overlay)', color: 'var(--text-secondary)', border: '1px solid var(--border)' }}
+              >
+                {checkingVllm ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
+                Check Status
+              </button>
+            </div>
+
+            {vllmStatus ? (
+              <div className="rounded-lg p-3 flex items-start gap-3"
+                style={{
+                  background: vllmStatus.running
+                    ? 'color-mix(in srgb, var(--success) 10%, transparent)'
+                    : 'color-mix(in srgb, var(--danger) 10%, transparent)',
+                  border: `1px solid ${vllmStatus.running ? 'color-mix(in srgb, var(--success) 30%, transparent)' : 'color-mix(in srgb, var(--danger) 30%, transparent)'}`,
+                }}>
+                {vllmStatus.running
+                  ? <CheckCircle size={14} className="flex-shrink-0 mt-0.5" style={{ color: 'var(--success)' }} />
+                  : <AlertCircle size={14} className="flex-shrink-0 mt-0.5" style={{ color: 'var(--danger)' }} />
+                }
+                <div>
+                  <p className="text-xs font-semibold" style={{ color: vllmStatus.running ? 'var(--success)' : 'var(--danger)' }}>
+                    {vllmStatus.running ? 'Server is online' : 'Server is unreachable'}
+                  </p>
+                  {vllmStatus.running && vllmStatus.models.length > 0 && (
+                    <p className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>
+                      Loaded: {vllmStatus.models.join(', ')}
+                    </p>
+                  )}
+                  {!vllmStatus.running && vllmStatus.error && (
+                    <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>{vllmStatus.error}</p>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-lg p-3 text-xs" style={{ background: 'var(--bg-overlay)', color: 'var(--text-muted)', border: '1px solid var(--border-subtle)' }}>
+                Click "Check Status" to ping the vLLM server.
+              </div>
+            )}
+          </div>
+
+          {/* Configured models */}
+          <div className="rounded-xl p-6 elevated" style={{ border: '1px solid var(--border-subtle)' }}>
+            <h3 className="text-sm font-semibold mb-3" style={{ color: 'var(--text-primary)' }}>Configured Models</h3>
+            <div className="space-y-3">
+              {[
+                { label: 'Chat / Correction Model', value: settings.vllm_chat_model, used: settings.chat_backend === 'vllm' || settings.correction_backend === 'vllm' },
+                { label: 'Embedding Model', value: settings.vllm_embedding_model, used: settings.embedding_backend === 'vllm' },
+              ].map(({ label, value, used }) => (
+                <div key={label} className="flex items-center justify-between gap-4 p-3 rounded-lg"
+                  style={{ background: 'var(--bg-overlay)', border: '1px solid var(--border-subtle)' }}>
+                  <div>
+                    <p className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>{label}</p>
+                    <p className="text-xs font-mono mt-0.5" style={{ color: value ? 'var(--text-primary)' : 'var(--text-muted)' }}>
+                      {value || 'Not configured'}
+                    </p>
+                  </div>
+                  <span className="text-xs px-2 py-0.5 rounded-full flex-shrink-0"
+                    style={used
+                      ? { background: 'color-mix(in srgb, #6366f1 15%, transparent)', color: '#6366f1' }
+                      : { background: 'var(--bg-surface)', color: 'var(--text-muted)', border: '1px solid var(--border-subtle)' }
+                    }>
+                    {used ? 'Active' : 'Not used'}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* How to change model */}
+          <div className="rounded-xl p-5" style={{ background: 'var(--bg-overlay)', border: '1px solid var(--border-subtle)' }}>
+            <p className="text-xs font-semibold mb-2" style={{ color: 'var(--text-secondary)' }}>How to load a model into vLLM</p>
+            <ol className="text-xs space-y-2" style={{ color: 'var(--text-muted)' }}>
+              <li><span className="text-accent font-semibold" style={{ color: 'var(--accent)' }}>1.</span> Set the model in <strong>Admin → AI Backends</strong> (vllm_chat_model / vllm_embedding_model).</li>
+              <li><span style={{ color: 'var(--accent)' }}>2.</span> Update <code style={{ color: 'var(--accent)' }}>VLLM_MODEL=your/model-id</code> in your <code>.env</code> file.</li>
+              <li><span style={{ color: 'var(--accent)' }}>3.</span> Restart the vLLM container: <code style={{ color: 'var(--accent)' }}>docker compose --profile vllm restart vllm</code></li>
+              <li><span style={{ color: 'var(--accent)' }}>4.</span> vLLM downloads the model from HuggingFace automatically on startup. Set <code style={{ color: 'var(--accent)' }}>HF_TOKEN</code> in <code>.env</code> for gated models.</li>
+            </ol>
+          </div>
+
+          {/* Backend assignment summary */}
+          <div className="rounded-xl p-5 elevated" style={{ border: '1px solid var(--border-subtle)' }}>
+            <p className="text-xs font-semibold mb-3" style={{ color: 'var(--text-secondary)' }}>Current Backend Assignment</p>
+            <div className="grid grid-cols-3 gap-3">
+              {[
+                { label: 'Chat', value: settings.chat_backend },
+                { label: 'Embedding', value: settings.embedding_backend },
+                { label: 'Correction', value: settings.correction_backend },
+              ].map(({ label, value }) => (
+                <div key={label} className="text-center p-3 rounded-lg" style={{ background: 'var(--bg-overlay)' }}>
+                  <p className="text-xs mb-1" style={{ color: 'var(--text-muted)' }}>{label}</p>
+                  <span className="text-xs font-bold px-2 py-0.5 rounded-full"
+                    style={value === 'vllm'
+                      ? { background: 'rgba(99,102,241,0.15)', color: '#6366f1' }
+                      : { background: 'color-mix(in srgb, var(--accent) 15%, transparent)', color: 'var(--accent)' }
+                    }>
+                    {value === 'vllm' ? 'vLLM' : 'Ollama'}
+                  </span>
+                </div>
+              ))}
+            </div>
+            <p className="text-xs mt-3" style={{ color: 'var(--text-muted)' }}>
+              Change assignments in <strong>Admin → AI Backends</strong>.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Installed strip (shown on non-installed tabs) */}
+      {activeHub !== 'installed' && activeHub !== 'vllm' && installedList.length > 0 && (
+        <div className="rounded-xl p-4 border" style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border)' }}>
+          <p className="text-xs font-semibold mb-2" style={{ color: 'var(--text-muted)' }}>INSTALLED</p>
+          <div className="flex flex-wrap gap-2">
+            {installedList.map(m => (
+              <div key={m.name} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg"
+                style={{ background: 'var(--bg-overlay)', border: '1px solid rgba(52,211,153,0.2)' }}>
+                <CheckCircle2 size={11} style={{ color: 'var(--success)' }} />
+                <span className="text-xs font-medium font-mono" style={{ color: 'var(--text-primary)' }}>{m.name}</span>
+                <span className="text-xs" style={{ color: 'var(--text-muted)' }}>{formatSize(m.size_gb)}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Filters + Model grid — hidden on vLLM tab */}
+      {activeHub !== 'vllm' && (
+        <>
+          <div className="flex flex-wrap gap-3">
+            <div className="relative flex-1 min-w-48">
+              <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--text-muted)' }} />
+              <input className="input-field pl-9 text-sm" placeholder="Search models…"
+                value={search} onChange={e => setSearch(e.target.value)} />
+            </div>
+            <div className="flex gap-1.5 flex-wrap">
+              {(['all', 'fast', 'balanced', 'powerful', 'reasoning', 'code', 'vision', 'embedding'] as const).map(cat => (
+                <button key={cat} onClick={() => setCategoryFilter(cat)}
+                  className="px-3 py-1.5 rounded-lg text-xs font-medium transition-all capitalize"
+                  style={categoryFilter === cat
+                    ? { background: hubCfg.color, color: '#000' }
+                    : { background: 'var(--bg-elevated)', color: 'var(--text-secondary)', border: '1px solid var(--border)' }
+                  }>
+                  {cat === 'all' ? 'All' : cat}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {isLoading ? (
+            <div className="space-y-3">
+              {[...Array(5)].map((_, i) => <div key={i} className="h-24 rounded-xl shimmer" />)}
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {filtered.length === 0 && (
+                <div className="text-center py-16 elevated rounded-xl">
+                  <Bot size={40} className="mx-auto mb-3 opacity-20" style={{ color: 'var(--text-muted)' }} />
+                  <p className="text-sm" style={{ color: 'var(--text-muted)' }}>
+                    {activeHub === 'installed' ? 'No models installed yet. Pull one from Ollama Hub or HuggingFace.' : 'No models match your search'}
+                  </p>
+                </div>
+              )}
+              {activeHub === 'installed'
+                ? filtered.map(model => (
+                    <ModelCard
+                      key={model.name}
+                      model={model}
+                      pullState={pullStates[model.name]}
+                      onPull={handlePull}
+                      onDelete={handleDelete}
+                      isAdmin={user?.role === 'admin'}
+                    />
+                  ))
+                : groupIntoFamilies(filtered).map(family => (
+                    <FamilyCard
+                      key={family.key}
+                      family={family}
+                      pullStates={pullStates}
+                      onPull={handlePull}
+                      onDelete={handleDelete}
+                      isAdmin={user?.role === 'admin'}
+                      hubColor={hubCfg.color}
+                    />
+                  ))
+              }
+            </div>
+          )}
+        </>
+      )}
+
+      {/* Tips footer */}
+      <div className="rounded-xl p-4 text-sm" style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', color: 'var(--text-muted)' }}>
+        <p className="font-medium mb-2" style={{ color: 'var(--text-secondary)' }}>
+          <Info size={13} className="inline mr-1.5" />Tips
+        </p>
+        <ul className="space-y-1 text-xs list-disc list-inside">
+          <li>Pull <strong style={{ color: 'var(--text-secondary)' }}>nomic-embed-text</strong> first — required for document search (RAG)</li>
+          <li>HuggingFace models use the <code className="px-1 rounded" style={{ background: 'var(--bg-overlay)' }}>hf.co/</code> prefix and are pulled via Ollama directly</li>
+          <li>For fast responses on limited hardware, use <strong style={{ color: 'var(--text-secondary)' }}>llama3.2</strong> or <strong style={{ color: 'var(--text-secondary)' }}>gemma2:2b</strong></li>
+          <li>For best quality, use <strong style={{ color: 'var(--text-secondary)' }}>deepseek-r1:14b</strong> or <strong style={{ color: 'var(--text-secondary)' }}>llama3.1:70b</strong></li>
+          <li>Switch models per chat session — no restart needed</li>
+        </ul>
+      </div>
+    </div>
+  )
+}

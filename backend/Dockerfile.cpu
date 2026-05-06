@@ -1,0 +1,80 @@
+# syntax=docker/dockerfile:1.4
+# ↑ Required for --mount=type=cache to work with BuildKit
+
+FROM python:3.10-slim
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV PIP_NO_CACHE_DIR=0
+ENV PIP_CACHE_DIR=/root/.cache/pip
+
+# ── Global pip config — prevents SSL record-layer failures on WSL2 ────────────
+# WSL2's virtual network adaptor has a lower MTU than the default, which causes
+# TLS record fragmentation and SSLError(_ssl.c:1017) during large pip downloads.
+RUN mkdir -p /root/.config/pip && printf '\
+[global]\n\
+trusted-host =\n\
+    pypi.org\n\
+    files.pythonhosted.org\n\
+    pypi.python.org\n\
+retries = 5\n\
+timeout = 120\n\
+' > /root/.config/pip/pip.conf
+
+# ── System packages ───────────────────────────────────────────────────────────
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends \
+        build-essential \
+        libpq-dev \
+        poppler-utils \
+        tesseract-ocr \
+        libglib2.0-0 \
+        libgomp1 \
+        curl \
+        git \
+        wget \
+        pandoc \
+        libreoffice \
+        gosu \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# ── Python requirements ───────────────────────────────────────────────────────
+# COPY the requirements file first so this layer is only invalidated when the
+# file actually changes, not on every code edit.
+# No CUDA pinning needed — CPU build from PyPI is correct for this service.
+COPY requirements.cpu.txt /app/requirements.cpu.txt
+RUN --mount=type=cache,target=/root/.cache/pip,id=docuai-cpu-pip,sharing=locked \
+    pip install --upgrade pip && \
+    pip install -r /app/requirements.cpu.txt
+
+# ── Application code — last so code changes only invalidate this layer ────────
+COPY . /app
+RUN mkdir -p /app/uploads
+
+# ── Non-root user (created here; entrypoint drops to it at runtime) ───────────
+RUN useradd -m -u 1000 appuser && chown -R appuser:appuser /app
+
+# ── Entrypoint — written inline to guarantee LF line endings everywhere ────────
+RUN printf '#!/bin/sh\n\
+set -e\n\
+fix_dir() {\n\
+    mkdir -p "$1"\n\
+    chown -R appuser:appuser "$1" 2>/dev/null || chmod -R 777 "$1"\n\
+}\n\
+fix_dir "/app/models"\n\
+fix_dir "${HF_HOME:-/app/models/huggingface}"\n\
+fix_dir "${UPLOAD_DIR:-/app/uploads}"\n\
+fix_dir "/models"\n\
+if command -v gosu >/dev/null 2>&1; then\n\
+    exec gosu appuser "$@"\n\
+else\n\
+    exec su -s /bin/sh appuser -c '"'"'exec "$0" "$@"'"'"' -- "$@"\n\
+fi\n\
+' > /entrypoint.sh && chmod +x /entrypoint.sh
+
+EXPOSE 8000
+ENTRYPOINT ["/entrypoint.sh"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

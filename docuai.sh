@@ -1,0 +1,361 @@
+#!/usr/bin/env bash
+# ============================================================
+#  DocuAI — Management Script
+#  Usage:  ./docuai.sh            (interactive menu)
+#          ./docuai.sh start      (start full stack)
+#          ./docuai.sh start core (core only)
+#          ./docuai.sh start ocr  (core + OCR services)
+#          ./docuai.sh stop
+#          ./docuai.sh restart
+#          ./docuai.sh status
+#          ./docuai.sh logs [service]
+#          ./docuai.sh desktop
+#          ./docuai.sh build
+# ============================================================
+set -euo pipefail
+
+# ── Paths ──────────────────────────────────────────────────────────────────────
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DESKTOP_DIR="$SCRIPT_DIR/desktop"
+COMPOSE="sudo docker compose"
+
+# ── Colors ─────────────────────────────────────────────────────────────────────
+R='\033[0;31m'   # red
+G='\033[0;32m'   # green
+Y='\033[1;33m'   # yellow
+B='\033[0;34m'   # blue
+C='\033[0;36m'   # cyan
+M='\033[0;35m'   # magenta
+W='\033[1;37m'   # white bold
+D='\033[2m'      # dim
+N='\033[0m'      # reset
+TICK="${G}✔${N}"
+CROSS="${R}✖${N}"
+ARROW="${C}▶${N}"
+DOT="${Y}●${N}"
+
+# ── Header ─────────────────────────────────────────────────────────────────────
+header() {
+  clear
+  echo -e "${C}"
+  echo "  ╔══════════════════════════════════════════╗"
+  echo "  ║          DocuAI  —  Manager              ║"
+  echo "  ╚══════════════════════════════════════════╝${N}"
+  echo ""
+}
+
+# ── Spinner ────────────────────────────────────────────────────────────────────
+_spin_pid=""
+spin_start() {
+  local msg="$1"
+  printf "  ${C}⠋${N} %s" "$msg"
+  (
+    local frames=('⠋' '⠙' '⠹' '⠸' '⠼' '⠴' '⠦' '⠧' '⠇' '⠏')
+    local i=0
+    while true; do
+      printf "\r  ${C}%s${N} %s" "${frames[$((i % 10))]}" "$msg"
+      sleep 0.1
+      (( i++ )) || true
+    done
+  ) &
+  _spin_pid=$!
+}
+spin_ok()   { kill "$_spin_pid" 2>/dev/null; wait "$_spin_pid" 2>/dev/null; printf "\r  ${TICK} %s\n" "$1"; }
+spin_fail() { kill "$_spin_pid" 2>/dev/null; wait "$_spin_pid" 2>/dev/null; printf "\r  ${CROSS} %s\n" "$1"; }
+
+# ── Container status helpers ───────────────────────────────────────────────────
+container_state() {
+  sudo docker inspect --format='{{.State.Status}}' "$1" 2>/dev/null || echo "absent"
+}
+
+container_health() {
+  local h
+  h=$(sudo docker inspect --format='{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$1" 2>/dev/null)
+  echo "${h:-absent}"
+}
+
+status_badge() {
+  local state="$1" health="$2"
+  if   [[ "$state" == "absent"  ]]; then echo -e "${D}  stopped ${N}"; return; fi
+  if   [[ "$state" != "running" ]]; then echo -e "${R}  %-8s${N}" "$state"; return; fi
+  case "$health" in
+    healthy)   echo -e "${G}  running ${N}${D}(healthy)${N}" ;;
+    unhealthy) echo -e "${Y}  running ${N}${R}(unhealthy)${N}" ;;
+    starting)  echo -e "${Y}  starting…${N}" ;;
+    *)         echo -e "${G}  running ${N}" ;;
+  esac
+}
+
+# ── Status display ─────────────────────────────────────────────────────────────
+show_status() {
+  echo -e "  ${W}Service Status${N}"
+  echo -e "  ${D}──────────────────────────────────────────${N}"
+
+  declare -A NAMES=(
+    [docuai_postgres]="PostgreSQL       "
+    [docuai_redis]="Redis            "
+    [docuai_backend]="Backend API      "
+    [docuai_worker]="Celery Worker    "
+    [docuai_frontend]="Frontend         "
+    [docuai_nginx]="Nginx (Web :80)  "
+    [docuai_svc_surya]="Surya OCR        "
+    [docuai_svc_tesseract]="Tesseract        "
+    [docuai_svc_easyocr]="EasyOCR          "
+    [docuai_svc_doctr]="DocTR            "
+    [docuai_svc_docling]="Docling          "
+    [docuai_svc_mineru]="MinerU           "
+    [docuai_svc_pandoc]="Pandoc           "
+  )
+
+  local core=(docuai_postgres docuai_redis docuai_backend docuai_worker docuai_frontend docuai_nginx)
+  local ocr=(docuai_svc_surya docuai_svc_tesseract docuai_svc_easyocr docuai_svc_doctr)
+  local pdf=(docuai_svc_docling docuai_svc_mineru docuai_svc_pandoc)
+
+  echo -e "  ${D}Core${N}"
+  for c in "${core[@]}"; do
+    local s h badge
+    s=$(container_state "$c"); h=$(container_health "$c")
+    badge=$(status_badge "$s" "$h")
+    printf "    %-22s%b\n" "${NAMES[$c]}" "$badge"
+  done
+
+  echo ""
+  echo -e "  ${D}OCR Services${N}"
+  for c in "${ocr[@]}"; do
+    local s h badge
+    s=$(container_state "$c"); h=$(container_health "$c")
+    badge=$(status_badge "$s" "$h")
+    printf "    %-22s%b\n" "${NAMES[$c]}" "$badge"
+  done
+
+  echo ""
+  echo -e "  ${D}PDF Services${N}"
+  for c in "${pdf[@]}"; do
+    local s h badge
+    s=$(container_state "$c"); h=$(container_health "$c")
+    badge=$(status_badge "$s" "$h")
+    printf "    %-22s%b\n" "${NAMES[$c]}" "$badge"
+  done
+
+  echo ""
+
+  # Web app reachability
+  local http_code
+  http_code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 3 http://localhost/ 2>/dev/null || echo "000")
+  if [[ "$http_code" == "200" || "$http_code" == "301" || "$http_code" == "302" ]]; then
+    echo -e "  ${TICK} Web app reachable at ${C}http://localhost${N}"
+  else
+    echo -e "  ${CROSS} Web app not reachable ${D}(http_code=${http_code})${N}"
+  fi
+  echo ""
+}
+
+# ── PostgreSQL password sync ──────────────────────────────────────────────────
+# PostgreSQL only reads POSTGRES_PASSWORD on first init (empty data dir).
+# If .env was changed after that, the DB keeps the old password and the backend
+# crashes with "password authentication failed".
+# This function connects via the container's Unix socket (always trust auth —
+# no password needed) and resets the password to whatever .env says.
+sync_pg_password() {
+  local pg_pass pg_user
+  pg_pass=$(grep -E '^POSTGRES_PASSWORD=' "$SCRIPT_DIR/.env" 2>/dev/null | cut -d= -f2-)
+  pg_user=$(grep -E '^POSTGRES_USER='     "$SCRIPT_DIR/.env" 2>/dev/null | cut -d= -f2-)
+  pg_user="${pg_user:-docuai}"
+
+  [[ -z "$pg_pass" ]] && return
+
+  # -U postgres uses Unix socket inside container — pg_hba 'local all all trust'
+  # escaping: replace ' with '' in password (standard SQL escaping)
+  local safe_pass="${pg_pass//\'/\'\'}"
+  if $COMPOSE exec -T db \
+       psql -U postgres -c "ALTER USER \"${pg_user}\" WITH PASSWORD '${safe_pass}';" \
+       >/dev/null 2>&1; then
+    echo -e "  ${TICK} PostgreSQL password synced"
+  fi
+}
+
+# ── Wait for healthy ───────────────────────────────────────────────────────────
+wait_healthy() {
+  local name="$1" timeout="${2:-90}"
+  local elapsed=0
+  while (( elapsed < timeout )); do
+    local h
+    h=$(container_health "$name")
+    [[ "$h" == "healthy" ]] && return 0
+    [[ "$h" == "absent"  ]] && return 1
+    sleep 3; (( elapsed += 3 )) || true
+  done
+  return 1
+}
+
+# ── Start ──────────────────────────────────────────────────────────────────────
+cmd_start() {
+  local mode="${1:-full}"
+  cd "$SCRIPT_DIR"
+
+  case "$mode" in
+    core)
+      echo -e "\n  ${ARROW} Starting ${W}core services${N} (db, redis, backend, worker, frontend, nginx)…\n"
+      $COMPOSE up -d db redis backend worker frontend nginx
+      ;;
+    ocr)
+      echo -e "\n  ${ARROW} Starting ${W}core + OCR services${N}…\n"
+      $COMPOSE --profile ocr up -d
+      ;;
+    pdf)
+      echo -e "\n  ${ARROW} Starting ${W}core + PDF services${N}…\n"
+      $COMPOSE --profile pdf up -d
+      ;;
+    full|*)
+      echo -e "\n  ${ARROW} Starting ${W}all services${N} (core + OCR + PDF)…\n"
+      $COMPOSE --profile full up -d
+      ;;
+  esac
+
+  echo ""
+  spin_start "Waiting for database to be ready"
+  if wait_healthy "docuai_postgres" 60; then
+    spin_ok "Database ready"
+    # Sync password in case .env changed since the data dir was first initialised,
+    # then force-restart backend+worker to break Docker's exponential restart backoff.
+    sync_pg_password
+    # Force-restart to break Docker's exponential restart backoff
+    $COMPOSE restart backend worker >/dev/null 2>&1 || true
+    sleep 2
+  else
+    spin_fail "Database did not become healthy in time"
+  fi
+
+  spin_start "Waiting for backend API to be ready"
+  local waited=0
+  until curl -sf http://localhost/api/health >/dev/null 2>&1 || (( waited >= 90 )); do
+    sleep 3; (( waited += 3 )) || true
+  done
+  if curl -sf http://localhost/api/health >/dev/null 2>&1; then
+    spin_ok "Backend ready"
+  else
+    spin_fail "Backend did not respond"
+    echo ""
+    echo -e "  ${Y}Tip:${N} check backend logs with:  ${C}./docuai.sh logs backend${N}"
+    # Show last 5 lines of backend log to surface the cause immediately
+    echo -e "  ${D}Last backend log lines:${N}"
+    sudo docker compose logs --tail=5 backend 2>/dev/null | sed 's/^/    /' || true
+  fi
+
+  echo ""
+  echo -e "  ${TICK} ${W}DocuAI is up!${N}  Open ${C}http://localhost${N} in your browser."
+  echo ""
+}
+
+# ── Stop ───────────────────────────────────────────────────────────────────────
+cmd_stop() {
+  cd "$SCRIPT_DIR"
+  echo -e "\n  ${ARROW} Stopping all services…\n"
+  $COMPOSE --profile full down
+  echo -e "\n  ${TICK} All services stopped.\n"
+}
+
+# ── Restart ────────────────────────────────────────────────────────────────────
+cmd_restart() {
+  local mode="${1:-full}"
+  cmd_stop
+  cmd_start "$mode"
+}
+
+# ── Logs ───────────────────────────────────────────────────────────────────────
+cmd_logs() {
+  cd "$SCRIPT_DIR"
+  local svc="${1:-}"
+  if [[ -z "$svc" ]]; then
+    echo -e "\n  Choose a service to view logs:\n"
+    local services=("backend" "worker" "frontend" "nginx" "db" "redis"
+                    "svc-surya" "svc-tesseract" "svc-easyocr" "svc-doctr"
+                    "svc-docling" "svc-mineru" "svc-pandoc" "ALL (all services)")
+    select opt in "${services[@]}"; do
+      if [[ "$opt" == "ALL (all services)" ]]; then
+        $COMPOSE --profile full logs -f --tail=80
+      elif [[ -n "$opt" ]]; then
+        $COMPOSE logs -f --tail=80 "$opt"
+      fi
+      break
+    done
+  else
+    $COMPOSE logs -f --tail=100 "$svc"
+  fi
+}
+
+# ── Build ──────────────────────────────────────────────────────────────────────
+cmd_build() {
+  cd "$SCRIPT_DIR"
+  echo -e "\n  ${ARROW} What do you want to build?\n"
+  local opts=("All services" "backend" "worker" "frontend"
+              "svc-surya" "svc-tesseract" "svc-easyocr" "svc-doctr"
+              "svc-docling" "svc-mineru" "svc-pandoc" "Cancel")
+  select opt in "${opts[@]}"; do
+    case "$opt" in
+      "All services") $COMPOSE --profile full build; break ;;
+      "Cancel"|"")    break ;;
+      *)              $COMPOSE build "$opt"; break ;;
+    esac
+  done
+  echo -e "\n  ${TICK} Build complete.\n"
+}
+
+# ── Desktop ────────────────────────────────────────────────────────────────────
+cmd_desktop() {
+  bash "$DESKTOP_DIR/launch.sh"
+}
+
+# ── Interactive menu ───────────────────────────────────────────────────────────
+menu() {
+  while true; do
+    header
+    show_status
+
+    echo -e "  ${W}What would you like to do?${N}\n"
+    echo -e "  ${C}1${N}  🚀  Start  — full stack  (core + OCR + PDF)"
+    echo -e "  ${C}2${N}  ⚡  Start  — core only   (db, redis, api, worker, web)"
+    echo -e "  ${C}3${N}  🔧  Start  — core + OCR  (adds surya, tesseract, easyocr, doctr)"
+    echo -e "  ${C}4${N}  ⏹   Stop   — all services"
+    echo -e "  ${C}5${N}  🔄  Restart services"
+    echo -e "  ${C}6${N}  📋  View logs"
+    echo -e "  ${C}7${N}  🏗️  Build / Rebuild images"
+    echo -e "  ${C}8${N}  🖥️  Launch Desktop App"
+    echo -e "  ${C}0${N}  ✖   Exit"
+    echo ""
+    read -rp "  Enter choice [0-8]: " choice
+
+    case "$choice" in
+      1) cmd_start full    ; pause ;;
+      2) cmd_start core    ; pause ;;
+      3) cmd_start ocr     ; pause ;;
+      4) cmd_stop          ; pause ;;
+      5)
+        echo -e "\n  ${ARROW} Restart which profile? [full/core/ocr] (default: full): "
+        read -rp "  > " rmode
+        cmd_restart "${rmode:-full}"; pause ;;
+      6) cmd_logs          ; pause ;;
+      7) cmd_build         ; pause ;;
+      8) cmd_desktop       ; pause ;;
+      0) echo -e "\n  ${D}Bye!${N}\n"; exit 0 ;;
+      *) echo -e "\n  ${R}Invalid choice.${N}"; sleep 1 ;;
+    esac
+  done
+}
+
+pause() {
+  echo ""
+  read -rp "  Press Enter to return to menu…" _
+}
+
+# ── Entrypoint ─────────────────────────────────────────────────────────────────
+case "${1:-menu}" in
+  start)   cmd_start  "${2:-full}" ;;
+  stop)    cmd_stop ;;
+  restart) cmd_restart "${2:-full}" ;;
+  status)  show_status ;;
+  logs)    cmd_logs "${2:-}" ;;
+  build)   cmd_build ;;
+  desktop) cmd_desktop ;;
+  menu|*)  menu ;;
+esac

@@ -1,0 +1,1611 @@
+import { useState, useRef } from 'react'
+import { useQuery, useMutation, useQueryClient } from 'react-query'
+import { adminApi, adminDivisionsApi, settingsApi, vllmApi } from '../services/api'
+import {
+  Users, FileText, MessageSquare, Database, Shield,
+  CheckCircle2, ToggleLeft, ToggleRight,
+  UserPlus, Pencil, Trash2, KeyRound, X, Eye, EyeOff, Loader2,
+  Layers, Plus, ChevronDown, ChevronRight, Settings, Upload, Clock, Tag, LogOut,
+  ScanText, Cpu, Zap, RefreshCw, AlertCircle, CheckCircle,
+} from 'lucide-react'
+import toast from 'react-hot-toast'
+import { format } from 'date-fns'
+import { useAuthStore } from '../store/authStore'
+import { useSettingsStore } from '../store/settingsStore'
+import type { User, Division, DocumentCategory, DocumentSubCategory, AppSettings } from '../types'
+
+// ─── Stat Card ───────────────────────────────────────────────────────────────
+function StatCard({ icon: Icon, label, value, color }: any) {
+  return (
+    <div className="rounded-xl p-5 elevated">
+      <div className="flex items-center justify-between mb-3">
+        <p className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>{label}</p>
+        <div className="w-8 h-8 rounded-lg flex items-center justify-center"
+          style={{ background: `${color}20` }}>
+          <Icon size={16} style={{ color }} />
+        </div>
+      </div>
+      <p className="text-3xl font-bold" style={{ fontFamily: 'Syne, sans-serif', color: 'var(--text-primary)' }}>
+        {value ?? '—'}
+      </p>
+    </div>
+  )
+}
+
+// ─── Modal shell ─────────────────────────────────────────────────────────────
+function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      style={{ background: 'rgba(0,0,0,0.6)' }}>
+      <div className="w-full max-w-md rounded-2xl p-6 elevated animate-fade-in"
+        style={{ background: 'var(--bg-surface)', border: '1px solid var(--border)' }}>
+        <div className="flex items-center justify-between mb-5">
+          <h3 className="text-lg font-bold" style={{ fontFamily: 'Syne, sans-serif', color: 'var(--text-primary)' }}>
+            {title}
+          </h3>
+          <button onClick={onClose} className="p-1.5 rounded-md hover:bg-white/10 transition-colors"
+            style={{ color: 'var(--text-muted)' }}>
+            <X size={16} />
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>
+  )
+}
+
+// ─── Field helper ─────────────────────────────────────────────────────────────
+function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+        {label}
+      </label>
+      {children}
+    </div>
+  )
+}
+
+// ─── Types ───────────────────────────────────────────────────────────────────
+type ModalMode = 'create' | 'edit' | 'delete' | 'reset' | null
+type AdminTab = 'users' | 'divisions' | 'branding' | 'ocr' | 'ai_backends'
+
+// ─── OCR Engine definitions ───────────────────────────────────────────────────
+const OCR_ENGINES = [
+  {
+    id: 'easyocr',
+    name: 'EasyOCR',
+    badge: 'Recommended',
+    badgeColor: '#34d399',
+    description: 'Fast, accurate OCR supporting 80+ languages. Handles printed text, handwriting, and historical documents. GPU-accelerated with automatic model downloads.',
+    pros: ['No setup required', '80+ languages', 'Handwriting support', 'GPU acceleration'],
+    bestFor: 'General-purpose documents, multilingual content',
+  },
+  {
+    id: 'tesseract',
+    name: 'Tesseract',
+    badge: 'Lightweight',
+    badgeColor: '#60a5fa',
+    description: 'Battle-tested LSTM-based OCR engine by Google. Fast and reliable for clean, high-contrast scanned documents. Already installed system-wide.',
+    pros: ['Extremely fast', 'No model downloads', 'Mature & stable', 'Low memory usage'],
+    bestFor: 'Clean scans, typed documents, invoices',
+  },
+  {
+    id: 'trocr',
+    name: 'TrOCR',
+    badge: 'Transformer',
+    badgeColor: '#a78bfa',
+    description: "Microsoft's transformer-based OCR model. State-of-the-art accuracy for printed text recognition using a vision encoder + text decoder architecture.",
+    pros: ['Highest print accuracy', 'Scene text support', 'HuggingFace model', 'Transformer quality'],
+    bestFor: 'High-accuracy printed document extraction',
+  },
+  {
+    id: 'surya',
+    name: 'Surya',
+    badge: 'Modern',
+    badgeColor: '#f472b6',
+    description: 'Next-generation document OCR built for speed and accuracy across 90+ languages. Handles complex layouts, tables, and mixed-script documents efficiently.',
+    pros: ['90+ languages', 'Complex layouts', 'Very fast', 'Table detection'],
+    bestFor: 'Multi-language documents, complex layouts',
+  },
+  {
+    id: 'got_ocr',
+    name: 'GOT-OCR 2.0',
+    badge: 'Advanced',
+    badgeColor: '#fb923c',
+    description: 'General OCR Theory 2.0 — a unified end-to-end model that handles scene text, documents, handwriting, and mathematical formulas in a single model.',
+    pros: ['Math formula OCR', 'Scene text', 'Handwriting', 'Single unified model'],
+    bestFor: 'Academic papers, math-heavy documents, mixed content',
+  },
+  {
+    id: 'doctr',
+    name: 'docTR',
+    badge: 'Document-first',
+    badgeColor: '#fbbf24',
+    description: "Mindee's end-to-end document text recognition pipeline with built-in text detection and recognition stages optimised specifically for business documents.",
+    pros: ['Document-optimised', 'Text detection + recognition', 'Mindee-backed', 'Clean API'],
+    bestFor: 'Business documents, contracts, forms',
+  },
+  {
+    id: 'docling',
+    name: 'Docling',
+    badge: 'Layout-aware',
+    badgeColor: '#38bdf8',
+    description: 'IBM Research layout-aware document understanding. Preserves document structure, tables, and reading order — ideal when layout matters as much as text.',
+    pros: ['Table extraction', 'Layout preservation', 'Reading order', 'Markdown export'],
+    bestFor: 'Reports, papers with tables, structured layouts',
+  },
+  {
+    id: 'qwen_vl',
+    name: 'Qwen-VL',
+    badge: 'Vision LLM',
+    badgeColor: '#e879f9',
+    description: 'Multimodal vision-language model running locally via Ollama. Understands context and produces clean, well-structured text extraction without an API key.',
+    pros: ['Fully offline', 'Context-aware', 'No API key', 'Multilingual'],
+    bestFor: 'Complex documents needing semantic understanding',
+  },
+  {
+    id: 'mistral',
+    name: 'Mistral OCR',
+    badge: 'Cloud',
+    badgeColor: '#f87171',
+    description: "Mistral's dedicated cloud OCR API — highest accuracy available with dedicated document understanding. Requires a MISTRAL_API_KEY environment variable.",
+    pros: ['Highest accuracy', 'Cloud-powered', 'Math + diagrams', 'Markdown output'],
+    bestFor: 'Critical documents requiring maximum accuracy',
+  },
+]
+
+// ─── OCR Settings Panel ───────────────────────────────────────────────────────
+function OcrPanel() {
+  const { settings, setSettings } = useSettingsStore()
+  const [selected, setSelected] = useState(settings.ocr_engine || 'easyocr')
+  const [correction, setCorrection] = useState(settings.llm_correction_enabled ?? false)
+  const [saving, setSaving] = useState(false)
+  const [savingCorrection, setSavingCorrection] = useState(false)
+
+  const handleSave = async () => {
+    setSaving(true)
+    try {
+      const res = await settingsApi.update({ ocr_engine: selected })
+      setSettings(res.data)
+      toast.success('OCR engine saved')
+    } catch {
+      toast.error('Failed to save OCR engine')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleToggleCorrection = async (enabled: boolean) => {
+    setCorrection(enabled)
+    setSavingCorrection(true)
+    try {
+      const res = await settingsApi.update({ llm_correction_enabled: enabled })
+      setSettings(res.data)
+      toast.success(enabled ? 'LLM correction enabled' : 'LLM correction disabled')
+    } catch {
+      setCorrection(!enabled)
+      toast.error('Failed to update LLM correction setting')
+    } finally {
+      setSavingCorrection(false)
+    }
+  }
+
+  const current = settings.ocr_engine || 'easyocr'
+  const hasChanged = selected !== current
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="rounded-xl p-6 elevated" style={{ border: '1px solid var(--border-subtle)' }}>
+        <div className="flex items-start justify-between">
+          <div>
+            <h2 className="text-lg font-bold" style={{ fontFamily: 'Syne, sans-serif', color: 'var(--text-primary)' }}>
+              OCR Engine
+            </h2>
+            <p className="text-sm mt-1" style={{ color: 'var(--text-muted)' }}>
+              Select the OCR engine used when processing uploaded documents. Changes apply to all new uploads immediately.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium"
+            style={{ background: 'var(--bg-overlay)', color: 'var(--text-secondary)', border: '1px solid var(--border-subtle)' }}>
+            <ScanText size={12} />
+            Active: <span className="font-bold ml-1" style={{ color: 'var(--accent)' }}>{OCR_ENGINES.find(e => e.id === current)?.name ?? current}</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Engine grid */}
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2 xl:grid-cols-3">
+        {OCR_ENGINES.map(engine => {
+          const isSelected = selected === engine.id
+          const isActive = current === engine.id
+          return (
+            <button
+              key={engine.id}
+              onClick={() => setSelected(engine.id)}
+              className="text-left rounded-xl p-5 transition-all duration-200 elevated"
+              style={{
+                border: isSelected
+                  ? `2px solid var(--accent)`
+                  : '2px solid var(--border-subtle)',
+                background: isSelected ? 'var(--bg-overlay)' : 'var(--bg-surface)',
+                boxShadow: isSelected ? '0 0 0 3px color-mix(in srgb, var(--accent) 15%, transparent)' : undefined,
+              }}
+            >
+              <div className="flex items-start justify-between mb-3">
+                <div>
+                  <div className="flex items-center gap-2 mb-1">
+                    <span className="font-bold text-sm" style={{ fontFamily: 'Syne, sans-serif', color: 'var(--text-primary)' }}>
+                      {engine.name}
+                    </span>
+                    {isActive && (
+                      <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full"
+                        style={{ background: 'color-mix(in srgb, var(--accent) 20%, transparent)', color: 'var(--accent)' }}>
+                        ACTIVE
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full"
+                    style={{ background: `${engine.badgeColor}20`, color: engine.badgeColor }}>
+                    {engine.badge}
+                  </span>
+                </div>
+                <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center flex-shrink-0 mt-0.5 transition-all ${isSelected ? 'border-[var(--accent)]' : 'border-[var(--border)]'}`}
+                  style={{ borderColor: isSelected ? 'var(--accent)' : 'var(--border)' }}>
+                  {isSelected && <div className="w-2.5 h-2.5 rounded-full" style={{ background: 'var(--accent)' }} />}
+                </div>
+              </div>
+
+              <p className="text-xs leading-relaxed mb-3" style={{ color: 'var(--text-secondary)' }}>
+                {engine.description}
+              </p>
+
+              <div className="space-y-1.5">
+                <p className="text-[10px] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>
+                  Best for
+                </p>
+                <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>{engine.bestFor}</p>
+                <div className="flex flex-wrap gap-1 pt-1">
+                  {engine.pros.map(p => (
+                    <span key={p} className="text-[10px] px-1.5 py-0.5 rounded"
+                      style={{ background: 'var(--bg-overlay)', color: 'var(--text-muted)', border: '1px solid var(--border-subtle)' }}>
+                      {p}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            </button>
+          )
+        })}
+      </div>
+
+      {/* LLM Correction toggle */}
+      <div className="rounded-xl p-5 elevated" style={{ border: '1px solid var(--border-subtle)' }}>
+        <div className="flex items-center justify-between gap-4">
+          <div className="min-w-0">
+            <h3 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+              LLM OCR Correction (Stage 4)
+            </h3>
+            <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
+              After OCR, run an LLM pass to fix character errors in scanned documents.
+              Significantly improves quality on low-quality scans but adds processing time.
+              Uses the default chat model via Ollama.
+            </p>
+            <p className="text-xs mt-1" style={{ color: correction ? 'var(--success)' : 'var(--text-muted)' }}>
+              {correction ? '● Enabled — Stage 4 will run for scanned PDFs and images' : '○ Disabled — Stage 4 is skipped (faster processing)'}
+            </p>
+          </div>
+          <button
+            onClick={() => handleToggleCorrection(!correction)}
+            disabled={savingCorrection}
+            className="relative flex-shrink-0 w-12 h-6 rounded-full transition-colors"
+            style={{
+              background: correction ? 'var(--accent)' : 'var(--bg-overlay)',
+              border: '1px solid var(--border)',
+              opacity: savingCorrection ? 0.6 : 1,
+              cursor: savingCorrection ? 'not-allowed' : 'pointer',
+            }}
+            title={correction ? 'Click to disable LLM correction' : 'Click to enable LLM correction'}
+          >
+            <span
+              className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform"
+              style={{
+                background: '#fff',
+                transform: correction ? 'translateX(24px)' : 'translateX(0)',
+                boxShadow: '0 1px 3px rgba(0,0,0,0.3)',
+              }}
+            />
+          </button>
+        </div>
+      </div>
+
+      {/* Save button */}
+      <div className="flex justify-end">
+        <button
+          onClick={handleSave}
+          disabled={saving || !hasChanged}
+          className="flex items-center gap-2 px-6 py-2.5 rounded-xl text-sm font-semibold transition-all"
+          style={{
+            background: hasChanged ? 'var(--accent)' : 'var(--bg-overlay)',
+            color: hasChanged ? '#fff' : 'var(--text-muted)',
+            opacity: saving ? 0.7 : 1,
+            cursor: saving || !hasChanged ? 'not-allowed' : 'pointer',
+          }}
+        >
+          {saving ? <Loader2 size={15} className="animate-spin" /> : <ScanText size={15} />}
+          {saving ? 'Saving…' : 'Save OCR Engine'}
+        </button>
+      </div>
+    </div>
+  )
+}
+
+// ─── Branding & Security Panel ───────────────────────────────────────────────
+function BrandingPanel() {
+  const { settings, setSettings } = useSettingsStore()
+  const [form, setForm] = useState({
+    app_name: settings.app_name,
+    tagline: settings.tagline || '',
+    primary_color: settings.primary_color,
+    support_email: settings.support_email || '',
+    password_expiry_days: settings.password_expiry_days,
+  })
+  const [saving, setSaving] = useState(false)
+  const [uploadingLogo, setUploadingLogo] = useState(false)
+  const [uploadingFavicon, setUploadingFavicon] = useState(false)
+  const logoRef = useRef<HTMLInputElement>(null)
+  const faviconRef = useRef<HTMLInputElement>(null)
+
+  const handleSave = async () => {
+    if (!form.app_name.trim()) { toast.error('App name is required'); return }
+    setSaving(true)
+    try {
+      const res = await settingsApi.update({
+        app_name: form.app_name,
+        tagline: form.tagline || undefined,
+        primary_color: form.primary_color,
+        support_email: form.support_email || undefined,
+        password_expiry_days: form.password_expiry_days,
+      })
+      setSettings(res.data)
+      toast.success('Settings saved')
+    } catch (e: any) {
+      toast.error(e.response?.data?.detail || 'Save failed')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    setUploadingLogo(true)
+    try {
+      const res = await settingsApi.uploadLogo(file)
+      setSettings(res.data)
+      toast.success('Logo updated')
+    } catch (err: any) {
+      toast.error(err.response?.data?.detail || 'Upload failed')
+    } finally {
+      setUploadingLogo(false)
+    }
+  }
+
+  const handleFaviconUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    setUploadingFavicon(true)
+    try {
+      const res = await settingsApi.uploadFavicon(file)
+      setSettings(res.data)
+      toast.success('Favicon updated')
+    } catch (err: any) {
+      toast.error(err.response?.data?.detail || 'Upload failed')
+    } finally {
+      setUploadingFavicon(false)
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* App Identity */}
+      <div className="rounded-xl elevated p-6">
+        <h3 className="font-semibold mb-4" style={{ fontFamily: 'Syne, sans-serif', color: 'var(--text-primary)' }}>
+          App Identity
+        </h3>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>Application Name</label>
+            <input className="input-field" value={form.app_name}
+              onChange={e => setForm(f => ({ ...f, app_name: e.target.value }))}
+              placeholder="e.g. GovDocs AI" />
+          </div>
+          <div>
+            <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>Tagline</label>
+            <input className="input-field" value={form.tagline}
+              onChange={e => setForm(f => ({ ...f, tagline: e.target.value }))}
+              placeholder="Short description shown on login page" />
+          </div>
+          <div>
+            <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>Primary Color</label>
+            <div className="flex items-center gap-2">
+              <input type="color" className="w-10 h-10 rounded-lg cursor-pointer border"
+                style={{ borderColor: 'var(--border)', background: 'var(--bg-elevated)' }}
+                value={form.primary_color}
+                onChange={e => setForm(f => ({ ...f, primary_color: e.target.value }))} />
+              <input className="input-field font-mono text-sm" value={form.primary_color}
+                onChange={e => setForm(f => ({ ...f, primary_color: e.target.value }))}
+                placeholder="#7C6AF5" />
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>Support Email</label>
+            <input className="input-field" type="email" value={form.support_email}
+              onChange={e => setForm(f => ({ ...f, support_email: e.target.value }))}
+              placeholder="helpdesk@example.gov" />
+          </div>
+        </div>
+      </div>
+
+      {/* Logo & Favicon */}
+      <div className="rounded-xl elevated p-6">
+        <h3 className="font-semibold mb-4" style={{ fontFamily: 'Syne, sans-serif', color: 'var(--text-primary)' }}>
+          Logo & Favicon
+        </h3>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          {/* Logo */}
+          <div>
+            <p className="text-xs font-medium mb-2" style={{ color: 'var(--text-secondary)' }}>Logo (PNG / SVG, max 2 MB)</p>
+            <div className="flex items-center gap-3">
+              {settings.logo_url ? (
+                <img src={settings.logo_url} alt="logo" className="h-10 w-auto object-contain rounded-md border"
+                  style={{ borderColor: 'var(--border)', background: 'var(--bg-elevated)', padding: '4px' }} />
+              ) : (
+                <div className="h-10 w-20 rounded-md border flex items-center justify-center text-xs"
+                  style={{ borderColor: 'var(--border)', color: 'var(--text-muted)', background: 'var(--bg-elevated)' }}>
+                  No logo
+                </div>
+              )}
+              <input ref={logoRef} type="file" accept="image/*" className="hidden" onChange={handleLogoUpload} />
+              <button className="btn-secondary flex items-center gap-1.5 text-sm py-2 px-3"
+                onClick={() => logoRef.current?.click()} disabled={uploadingLogo}>
+                {uploadingLogo ? <Loader2 size={13} className="animate-spin" /> : <Upload size={13} />}
+                {uploadingLogo ? 'Uploading…' : 'Upload'}
+              </button>
+            </div>
+          </div>
+          {/* Favicon */}
+          <div>
+            <p className="text-xs font-medium mb-2" style={{ color: 'var(--text-secondary)' }}>Favicon (ICO / PNG, max 1 MB)</p>
+            <div className="flex items-center gap-3">
+              {settings.favicon_url ? (
+                <img src={settings.favicon_url} alt="favicon" className="h-10 w-10 object-contain rounded-md border"
+                  style={{ borderColor: 'var(--border)', background: 'var(--bg-elevated)', padding: '4px' }} />
+              ) : (
+                <div className="h-10 w-20 rounded-md border flex items-center justify-center text-xs"
+                  style={{ borderColor: 'var(--border)', color: 'var(--text-muted)', background: 'var(--bg-elevated)' }}>
+                  No favicon
+                </div>
+              )}
+              <input ref={faviconRef} type="file" accept="image/*" className="hidden" onChange={handleFaviconUpload} />
+              <button className="btn-secondary flex items-center gap-1.5 text-sm py-2 px-3"
+                onClick={() => faviconRef.current?.click()} disabled={uploadingFavicon}>
+                {uploadingFavicon ? <Loader2 size={13} className="animate-spin" /> : <Upload size={13} />}
+                {uploadingFavicon ? 'Uploading…' : 'Upload'}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Password Policy */}
+      <div className="rounded-xl elevated p-6">
+        <div className="flex items-center gap-2 mb-4">
+          <Clock size={16} style={{ color: 'var(--accent)' }} />
+          <h3 className="font-semibold" style={{ fontFamily: 'Syne, sans-serif', color: 'var(--text-primary)' }}>
+            Password Policy
+          </h3>
+        </div>
+        <div className="flex items-end gap-4">
+          <div className="max-w-xs">
+            <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+              Password Expiry (days)
+            </label>
+            <input
+              type="number" min={0} max={3650} className="input-field"
+              value={form.password_expiry_days}
+              onChange={e => setForm(f => ({ ...f, password_expiry_days: parseInt(e.target.value) || 0 }))}
+            />
+            <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
+              Set to <strong>0</strong> to disable expiry. Users will be forced to change password after this many days.
+            </p>
+          </div>
+          <div className="rounded-lg px-3 py-2 text-xs" style={{ background: 'var(--bg-overlay)', color: 'var(--text-secondary)' }}>
+            Current: <strong style={{ color: 'var(--text-primary)' }}>
+              {form.password_expiry_days === 0 ? 'Disabled' : `${form.password_expiry_days} days`}
+            </strong>
+          </div>
+        </div>
+      </div>
+
+      {/* Save */}
+      <div className="flex justify-end">
+        <button className="btn-primary flex items-center gap-2 px-6 py-2.5" onClick={handleSave} disabled={saving}>
+          {saving ? <Loader2 size={15} className="animate-spin" /> : <Settings size={15} />}
+          {saving ? 'Saving…' : 'Save Settings'}
+        </button>
+      </div>
+    </div>
+  )
+}
+
+// ─── Divisions & Categories panel ────────────────────────────────────────────
+// ── Sub-category panel rendered per category ──────────────────────────────────
+function SubCategoryPanel({ categoryId, categoryColor }: { categoryId: number; categoryColor: string }) {
+  const [subForm, setSubForm] = useState({ name: '', description: '', color: '#60A5FA' })
+  const [editingSub, setEditingSub] = useState<DocumentSubCategory | null>(null)
+
+  const { data: subcategories = [], refetch } = useQuery<DocumentSubCategory[]>(
+    ['admin-subcategories', categoryId],
+    () => adminDivisionsApi.listSubCategories(categoryId).then((r: { data: DocumentSubCategory[] }) => r.data),
+    { staleTime: 0 },
+  )
+
+  const createSub = useMutation(
+    () => adminDivisionsApi.createSubCategory(categoryId, subForm),
+    { onSuccess: () => { toast.success('Sub-category created'); refetch(); setSubForm({ name: '', description: '', color: '#60A5FA' }) },
+      onError: (e: any) => toast.error(e.response?.data?.detail || 'Failed') }
+  )
+  const updateSub = useMutation(
+    (s: DocumentSubCategory) => adminDivisionsApi.updateSubCategory(s.id, editingSub!),
+    { onSuccess: () => { toast.success('Updated'); refetch(); setEditingSub(null) },
+      onError: (e: any) => toast.error(e.response?.data?.detail || 'Failed') }
+  )
+  const deleteSub = useMutation(
+    (id: number) => adminDivisionsApi.deleteSubCategory(id),
+    { onSuccess: () => { toast.success('Sub-category deleted'); refetch() },
+      onError: (e: any) => toast.error(e.response?.data?.detail || 'Failed') }
+  )
+
+  return (
+    <div className="mt-2 ml-4 pl-3 space-y-2" style={{ borderLeft: `2px solid ${categoryColor}40` }}>
+      {/* Add sub-category form */}
+      <div className="flex gap-2 items-center">
+        <input className="input-field text-xs flex-1" placeholder="Sub-category name (e.g. Lease, Old Grant)"
+          value={subForm.name} onChange={e => setSubForm(f => ({ ...f, name: e.target.value }))} />
+        <input className="input-field text-xs flex-1" placeholder="Description (optional)"
+          value={subForm.description} onChange={e => setSubForm(f => ({ ...f, description: e.target.value }))} />
+        <input type="color" className="w-7 h-7 rounded cursor-pointer border"
+          style={{ borderColor: 'var(--border)' }}
+          value={subForm.color} onChange={e => setSubForm(f => ({ ...f, color: e.target.value }))} />
+        <button className="btn-primary text-xs px-2 py-1.5 flex items-center gap-1"
+          disabled={!subForm.name || createSub.isLoading}
+          onClick={() => createSub.mutate()}>
+          {createSub.isLoading ? <Loader2 size={10} className="animate-spin" /> : <Plus size={10} />}
+          Add
+        </button>
+      </div>
+
+      {/* Sub-category list */}
+      {(subcategories as DocumentSubCategory[]).length === 0 && (
+        <p className="text-xs py-1" style={{ color: 'var(--text-muted)' }}>No sub-categories yet.</p>
+      )}
+      {(subcategories as DocumentSubCategory[]).map(sub => (
+        <div key={sub.id} className="flex items-center gap-2 px-2 py-1.5 rounded-lg"
+          style={{ background: 'var(--bg-overlay)', border: '1px solid var(--border-subtle)' }}>
+          <div className="w-1.5 h-1.5 rounded-full flex-shrink-0" style={{ background: sub.color }} />
+          {editingSub?.id === sub.id ? (
+            <div className="flex gap-2 flex-1 items-center">
+              <input className="input-field text-xs flex-1" value={editingSub.name}
+                onChange={e => setEditingSub(s => s ? { ...s, name: e.target.value } : s)} />
+              <input type="color" className="w-6 h-6 rounded cursor-pointer"
+                value={editingSub.color}
+                onChange={e => setEditingSub(s => s ? { ...s, color: e.target.value } : s)} />
+              <button className="btn-primary text-xs px-2 py-0.5" onClick={() => updateSub.mutate(sub)}>Save</button>
+              <button className="btn-ghost text-xs px-2 py-0.5" onClick={() => setEditingSub(null)}>Cancel</button>
+            </div>
+          ) : (
+            <>
+              <span className="flex-1 text-xs" style={{ color: 'var(--text-secondary)' }}>{sub.name}</span>
+              {sub.description && <span className="text-xs" style={{ color: 'var(--text-muted)' }}>{sub.description}</span>}
+              <button onClick={() => setEditingSub({ ...sub })}
+                className="p-0.5 rounded hover:bg-white/10 transition-colors"
+                style={{ color: 'var(--text-muted)' }}><Pencil size={10} /></button>
+              <button onClick={() => { if (confirm(`Delete "${sub.name}"?`)) deleteSub.mutate(sub.id) }}
+                className="p-0.5 rounded hover:bg-red-500/20 transition-colors"
+                style={{ color: '#f87171' }}><Trash2 size={10} /></button>
+            </>
+          )}
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function DivisionsPanel() {
+  const [expandedDiv, setExpandedDiv] = useState<number | null>(null)
+  const [expandedCat, setExpandedCat] = useState<number | null>(null)
+  const [divForm, setDivForm] = useState({ name: '', description: '', color: '#7C6AF5' })
+  const [catForm, setCatForm] = useState({ name: '', description: '', color: '#34D399' })
+  const [editingDiv, setEditingDiv] = useState<Division | null>(null)
+  const [editingCat, setEditingCat] = useState<DocumentCategory | null>(null)
+
+  const { data: divisions = [], refetch: refetchDivs } = useQuery<Division[]>(
+    'admin-divisions', () => adminDivisionsApi.listDivisions().then(r => r.data)
+  )
+
+  const createDiv = useMutation(
+    () => adminDivisionsApi.createDivision(divForm),
+    { onSuccess: () => { toast.success('Division created'); refetchDivs(); setDivForm({ name: '', description: '', color: '#7C6AF5' }) },
+      onError: (e: any) => toast.error(e.response?.data?.detail || 'Failed') }
+  )
+  const updateDiv = useMutation(
+    (d: Division) => adminDivisionsApi.updateDivision(d.id, editingDiv!),
+    { onSuccess: () => { toast.success('Updated'); refetchDivs(); setEditingDiv(null) },
+      onError: (e: any) => toast.error(e.response?.data?.detail || 'Failed') }
+  )
+  const deleteDiv = useMutation(
+    (id: number) => adminDivisionsApi.deleteDivision(id),
+    { onSuccess: () => { toast.success('Division deleted'); refetchDivs() },
+      onError: (e: any) => toast.error(e.response?.data?.detail || 'Failed') }
+  )
+
+  const { data: categories = [], refetch: refetchCats } = useQuery<DocumentCategory[]>(
+    ['admin-categories', expandedDiv],
+    () => adminDivisionsApi.listCategories(expandedDiv!).then(r => r.data),
+    { enabled: !!expandedDiv }
+  )
+
+  const createCat = useMutation(
+    () => adminDivisionsApi.createCategory(expandedDiv!, catForm),
+    { onSuccess: () => { toast.success('Category created'); refetchCats(); setCatForm({ name: '', description: '', color: '#34D399' }) },
+      onError: (e: any) => toast.error(e.response?.data?.detail || 'Failed') }
+  )
+  const updateCat = useMutation(
+    (c: DocumentCategory) => adminDivisionsApi.updateCategory(c.id, editingCat!),
+    { onSuccess: () => { toast.success('Updated'); refetchCats(); setEditingCat(null) },
+      onError: (e: any) => toast.error(e.response?.data?.detail || 'Failed') }
+  )
+  const deleteCat = useMutation(
+    (id: number) => adminDivisionsApi.deleteCategory(id),
+    { onSuccess: () => { toast.success('Category deleted'); refetchCats() },
+      onError: (e: any) => toast.error(e.response?.data?.detail || 'Failed') }
+  )
+
+  return (
+    <div className="space-y-6">
+      {/* Add Division */}
+      <div className="rounded-xl elevated p-5">
+        <h3 className="font-semibold text-sm mb-4" style={{ color: 'var(--text-primary)' }}>Add Division</h3>
+        <div className="flex gap-3 items-end">
+          <div className="flex-1">
+            <input className="input-field text-sm" placeholder="Division name (e.g. Land, Contracts)"
+              value={divForm.name} onChange={e => setDivForm(f => ({ ...f, name: e.target.value }))} />
+          </div>
+          <div className="flex-1">
+            <input className="input-field text-sm" placeholder="Description (optional)"
+              value={divForm.description} onChange={e => setDivForm(f => ({ ...f, description: e.target.value }))} />
+          </div>
+          <div className="flex items-center gap-2">
+            <input type="color" className="w-9 h-9 rounded-lg cursor-pointer border"
+              style={{ borderColor: 'var(--border)', background: 'var(--bg-elevated)' }}
+              value={divForm.color} onChange={e => setDivForm(f => ({ ...f, color: e.target.value }))} />
+          </div>
+          <button className="btn-primary flex items-center gap-2 text-sm"
+            disabled={!divForm.name || createDiv.isLoading}
+            onClick={() => createDiv.mutate()}>
+            {createDiv.isLoading ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />}
+            Add
+          </button>
+        </div>
+      </div>
+
+      {/* Divisions list */}
+      <div className="space-y-3">
+        {(divisions as Division[]).map((div) => (
+          <div key={div.id} className="rounded-xl elevated overflow-hidden">
+            {/* Division header */}
+            <div className="flex items-center gap-3 px-5 py-4">
+              <div className="w-3 h-3 rounded-full flex-shrink-0" style={{ background: div.color }} />
+              {editingDiv?.id === div.id ? (
+                <div className="flex gap-2 flex-1 items-center">
+                  <input className="input-field text-sm flex-1" value={editingDiv.name}
+                    onChange={e => setEditingDiv(d => d ? { ...d, name: e.target.value } : d)} />
+                  <input className="input-field text-sm flex-1" value={editingDiv.description || ''}
+                    onChange={e => setEditingDiv(d => d ? { ...d, description: e.target.value } : d)} />
+                  <input type="color" className="w-8 h-8 rounded cursor-pointer"
+                    value={editingDiv.color}
+                    onChange={e => setEditingDiv(d => d ? { ...d, color: e.target.value } : d)} />
+                  <button className="btn-primary text-xs px-3 py-1.5"
+                    onClick={() => updateDiv.mutate(div)}>Save</button>
+                  <button className="btn-ghost text-xs px-3 py-1.5"
+                    onClick={() => setEditingDiv(null)}>Cancel</button>
+                </div>
+              ) : (
+                <>
+                  <div className="flex-1 min-w-0">
+                    <p className="font-semibold text-sm" style={{ color: 'var(--text-primary)' }}>{div.name}</p>
+                    {div.description && (
+                      <p className="text-xs" style={{ color: 'var(--text-muted)' }}>{div.description}</p>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button onClick={() => { setExpandedDiv(expandedDiv === div.id ? null : div.id); setExpandedCat(null) }}
+                      className="flex items-center gap-1 text-xs px-3 py-1.5 rounded-lg transition-colors"
+                      style={{ color: 'var(--text-muted)', background: 'var(--bg-overlay)' }}>
+                      <Tag size={11} />
+                      Categories
+                      {expandedDiv === div.id ? <ChevronDown size={10} /> : <ChevronRight size={10} />}
+                    </button>
+                    <button onClick={() => setEditingDiv({ ...div })}
+                      className="p-1.5 rounded-lg hover:bg-white/10 transition-colors"
+                      style={{ color: 'var(--text-muted)' }}><Pencil size={13} /></button>
+                    <button onClick={() => { if (confirm(`Delete division "${div.name}"?`)) deleteDiv.mutate(div.id) }}
+                      className="p-1.5 rounded-lg hover:bg-red-500/20 transition-colors"
+                      style={{ color: '#f87171' }}><Trash2 size={13} /></button>
+                  </div>
+                </>
+              )}
+            </div>
+
+            {/* Categories panel */}
+            {expandedDiv === div.id && (
+              <div className="border-t px-5 py-4 space-y-3" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-overlay)' }}>
+                {/* Add category form */}
+                <div className="flex gap-2 items-end">
+                  <input className="input-field text-xs flex-1" placeholder="Category name"
+                    value={catForm.name} onChange={e => setCatForm(f => ({ ...f, name: e.target.value }))} />
+                  <input className="input-field text-xs flex-1" placeholder="Description (optional)"
+                    value={catForm.description} onChange={e => setCatForm(f => ({ ...f, description: e.target.value }))} />
+                  <input type="color" className="w-8 h-8 rounded cursor-pointer border"
+                    style={{ borderColor: 'var(--border)' }}
+                    value={catForm.color} onChange={e => setCatForm(f => ({ ...f, color: e.target.value }))} />
+                  <button className="btn-primary text-xs px-3 py-1.5 flex items-center gap-1"
+                    disabled={!catForm.name || createCat.isLoading}
+                    onClick={() => createCat.mutate()}>
+                    {createCat.isLoading ? <Loader2 size={11} className="animate-spin" /> : <Plus size={11} />}
+                    Add
+                  </button>
+                </div>
+
+                {/* Category list */}
+                <div className="space-y-2">
+                  {(categories as DocumentCategory[]).length === 0 && (
+                    <p className="text-xs py-2" style={{ color: 'var(--text-muted)' }}>No categories yet. Add one above.</p>
+                  )}
+                  {(categories as DocumentCategory[]).map(cat => (
+                    <div key={cat.id}>
+                      <div className="flex items-center gap-2 px-3 py-2 rounded-lg"
+                        style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)' }}>
+                        <div className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: cat.color }} />
+                        {editingCat?.id === cat.id ? (
+                          <div className="flex gap-2 flex-1 items-center">
+                            <input className="input-field text-xs flex-1" value={editingCat.name}
+                              onChange={e => setEditingCat(c => c ? { ...c, name: e.target.value } : c)} />
+                            <input type="color" className="w-7 h-7 rounded cursor-pointer"
+                              value={editingCat.color}
+                              onChange={e => setEditingCat(c => c ? { ...c, color: e.target.value } : c)} />
+                            <button className="btn-primary text-xs px-2 py-1"
+                              onClick={() => updateCat.mutate(cat)}>Save</button>
+                            <button className="btn-ghost text-xs px-2 py-1"
+                              onClick={() => setEditingCat(null)}>Cancel</button>
+                          </div>
+                        ) : (
+                          <>
+                            <span className="flex-1 text-xs font-medium" style={{ color: 'var(--text-primary)' }}>{cat.name}</span>
+                            {cat.description && (
+                              <span className="text-xs" style={{ color: 'var(--text-muted)' }}>{cat.description}</span>
+                            )}
+                            <button
+                              onClick={() => setExpandedCat(expandedCat === cat.id ? null : cat.id)}
+                              className="flex items-center gap-1 text-xs px-2 py-1 rounded transition-colors"
+                              style={{ color: 'var(--text-muted)', background: 'var(--bg-overlay)' }}>
+                              <Tag size={9} />
+                              Sub
+                              {expandedCat === cat.id ? <ChevronDown size={9} /> : <ChevronRight size={9} />}
+                            </button>
+                            <button onClick={() => setEditingCat({ ...cat })}
+                              className="p-1 rounded hover:bg-white/10 transition-colors"
+                              style={{ color: 'var(--text-muted)' }}><Pencil size={11} /></button>
+                            <button onClick={() => { if (confirm(`Delete "${cat.name}"?`)) deleteCat.mutate(cat.id) }}
+                              className="p-1 rounded hover:bg-red-500/20 transition-colors"
+                              style={{ color: '#f87171' }}><Trash2 size={11} /></button>
+                          </>
+                        )}
+                      </div>
+                      {/* Sub-category panel */}
+                      {expandedCat === cat.id && (
+                        <SubCategoryPanel categoryId={cat.id} categoryColor={cat.color} />
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        ))}
+        {(divisions as Division[]).length === 0 && (
+          <p className="text-sm text-center py-8" style={{ color: 'var(--text-muted)' }}>
+            No divisions yet. Create one above to start organizing documents.
+          </p>
+        )}
+      </div>
+    </div>
+  )
+}
+
+// ─── AI Backends Panel ────────────────────────────────────────────────────────
+function BackendToggle({
+  label, description, value, onChange, disabled,
+}: {
+  label: string; description: string
+  value: 'ollama' | 'vllm'; onChange: (v: 'ollama' | 'vllm') => void; disabled?: boolean
+}) {
+  return (
+    <div className="flex items-center justify-between gap-6 py-4 border-b last:border-0" style={{ borderColor: 'var(--border-subtle)' }}>
+      <div className="min-w-0 flex-1">
+        <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>{label}</p>
+        <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>{description}</p>
+      </div>
+      <div className="flex items-center gap-1 p-1 rounded-lg flex-shrink-0" style={{ background: 'var(--bg-overlay)', border: '1px solid var(--border-subtle)' }}>
+        {(['ollama', 'vllm'] as const).map(opt => (
+          <button
+            key={opt}
+            disabled={disabled}
+            onClick={() => onChange(opt)}
+            className="px-3 py-1.5 rounded-md text-xs font-semibold transition-all"
+            style={value === opt
+              ? { background: opt === 'vllm' ? '#6366f1' : 'var(--accent)', color: '#fff' }
+              : { color: 'var(--text-muted)' }}
+          >
+            {opt === 'ollama' ? 'Ollama' : 'vLLM'}
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function VllmPanel() {
+  const { settings, setSettings } = useSettingsStore()
+  const [form, setForm] = useState({
+    chat_backend: (settings.chat_backend || 'ollama') as 'ollama' | 'vllm',
+    embedding_backend: (settings.embedding_backend || 'ollama') as 'ollama' | 'vllm',
+    correction_backend: (settings.correction_backend || 'ollama') as 'ollama' | 'vllm',
+    vllm_host: settings.vllm_host || '',
+    vllm_chat_model: settings.vllm_chat_model || '',
+    vllm_embedding_model: settings.vllm_embedding_model || '',
+  })
+  const [saving, setSaving] = useState(false)
+  const [vllmStatus, setVllmStatus] = useState<{ running: boolean; models: string[]; error?: string } | null>(null)
+  const [checking, setChecking] = useState(false)
+
+  const checkStatus = async () => {
+    setChecking(true)
+    try {
+      const res = await vllmApi.status()
+      setVllmStatus(res.data)
+    } catch {
+      setVllmStatus({ running: false, models: [], error: 'Request failed' })
+    } finally {
+      setChecking(false)
+    }
+  }
+
+  const handleSave = async () => {
+    setSaving(true)
+    try {
+      const res = await settingsApi.update({
+        chat_backend: form.chat_backend,
+        embedding_backend: form.embedding_backend,
+        correction_backend: form.correction_backend,
+        vllm_host: form.vllm_host.trim() || null,
+        vllm_chat_model: form.vllm_chat_model.trim() || null,
+        vllm_embedding_model: form.vllm_embedding_model.trim() || null,
+      })
+      setSettings(res.data)
+      toast.success('AI backend settings saved')
+    } catch {
+      toast.error('Failed to save settings')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const anyVllm = form.chat_backend === 'vllm' || form.embedding_backend === 'vllm' || form.correction_backend === 'vllm'
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="rounded-xl p-6 elevated" style={{ border: '1px solid var(--border-subtle)' }}>
+        <div className="flex items-start justify-between">
+          <div>
+            <h2 className="text-lg font-bold" style={{ fontFamily: 'Syne, sans-serif', color: 'var(--text-primary)' }}>
+              AI Backends
+            </h2>
+            <p className="text-sm mt-1" style={{ color: 'var(--text-muted)' }}>
+              Choose which inference backend handles each AI function. Ollama runs locally without GPU;
+              vLLM is a high-throughput GPU server using HuggingFace models.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium flex-shrink-0 ml-4"
+            style={{ background: 'var(--bg-overlay)', color: 'var(--text-secondary)', border: '1px solid var(--border-subtle)' }}>
+            <Cpu size={12} />
+            Backend Config
+          </div>
+        </div>
+      </div>
+
+      {/* Function → Backend mapping */}
+      <div className="rounded-xl p-6 elevated" style={{ border: '1px solid var(--border-subtle)' }}>
+        <h3 className="text-sm font-semibold mb-1" style={{ color: 'var(--text-primary)' }}>Function Assignment</h3>
+        <p className="text-xs mb-4" style={{ color: 'var(--text-muted)' }}>
+          Each function can independently use Ollama or vLLM. Mix and match based on your hardware.
+        </p>
+        <BackendToggle
+          label="Chat & RAG"
+          description="Handles all conversational AI and document Q&A responses."
+          value={form.chat_backend}
+          onChange={v => setForm(f => ({ ...f, chat_backend: v }))}
+        />
+        <BackendToggle
+          label="Embedding"
+          description="Converts document chunks and queries into vectors for semantic search."
+          value={form.embedding_backend}
+          onChange={v => setForm(f => ({ ...f, embedding_backend: v }))}
+        />
+        <BackendToggle
+          label="OCR Correction (Stage 4)"
+          description="LLM pass to fix OCR character errors in scanned documents. Only runs when correction is enabled."
+          value={form.correction_backend}
+          onChange={v => setForm(f => ({ ...f, correction_backend: v }))}
+        />
+      </div>
+
+      {/* vLLM Server Config — only show if any function uses vLLM */}
+      {anyVllm && (
+        <div className="rounded-xl p-6 elevated" style={{ border: '1px solid rgba(99,102,241,0.4)' }}>
+          <div className="flex items-center gap-2 mb-4">
+            <Zap size={16} style={{ color: '#6366f1' }} />
+            <h3 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>vLLM Server Configuration</h3>
+          </div>
+
+          <div className="space-y-4">
+            <div>
+              <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                vLLM Server URL
+              </label>
+              <div className="flex gap-2">
+                <input
+                  value={form.vllm_host}
+                  onChange={e => setForm(f => ({ ...f, vllm_host: e.target.value }))}
+                  placeholder="http://host.docker.internal:8000"
+                  className="flex-1 px-3 py-2 rounded-lg text-sm"
+                  style={{
+                    background: 'var(--bg-overlay)', color: 'var(--text-primary)',
+                    border: '1px solid var(--border)', outline: 'none',
+                  }}
+                />
+                <button
+                  onClick={checkStatus}
+                  disabled={checking}
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition-all flex-shrink-0"
+                  style={{ background: 'var(--bg-overlay)', color: 'var(--text-secondary)', border: '1px solid var(--border)' }}
+                >
+                  {checking ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
+                  Test
+                </button>
+              </div>
+              {vllmStatus && (
+                <div className="mt-2 flex items-start gap-2 text-xs p-2 rounded-lg"
+                  style={{
+                    background: vllmStatus.running ? 'color-mix(in srgb, var(--success) 10%, transparent)' : 'color-mix(in srgb, var(--danger) 10%, transparent)',
+                    border: `1px solid ${vllmStatus.running ? 'color-mix(in srgb, var(--success) 30%, transparent)' : 'color-mix(in srgb, var(--danger) 30%, transparent)'}`,
+                    color: vllmStatus.running ? 'var(--success)' : 'var(--danger)',
+                  }}>
+                  {vllmStatus.running
+                    ? <CheckCircle size={12} className="flex-shrink-0 mt-0.5" />
+                    : <AlertCircle size={12} className="flex-shrink-0 mt-0.5" />
+                  }
+                  <span>
+                    {vllmStatus.running
+                      ? `Server online — loaded models: ${vllmStatus.models.join(', ') || 'none'}`
+                      : `Server unreachable${vllmStatus.error ? ` (${vllmStatus.error})` : ''}`
+                    }
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {(form.chat_backend === 'vllm' || form.correction_backend === 'vllm') && (
+              <div>
+                <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                  Chat / Correction Model <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>(HuggingFace model ID)</span>
+                </label>
+                <input
+                  value={form.vllm_chat_model}
+                  onChange={e => setForm(f => ({ ...f, vllm_chat_model: e.target.value }))}
+                  placeholder="e.g. mistralai/Mistral-7B-Instruct-v0.3"
+                  className="w-full px-3 py-2 rounded-lg text-sm font-mono"
+                  style={{
+                    background: 'var(--bg-overlay)', color: 'var(--text-primary)',
+                    border: '1px solid var(--border)', outline: 'none',
+                  }}
+                />
+                <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
+                  Must match the model loaded in your vLLM container. Start vLLM with: <code style={{ color: 'var(--accent)' }}>vllm serve &lt;model-id&gt;</code>
+                </p>
+              </div>
+            )}
+
+            {form.embedding_backend === 'vllm' && (
+              <div>
+                <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                  Embedding Model <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>(HuggingFace model ID)</span>
+                </label>
+                <input
+                  value={form.vllm_embedding_model}
+                  onChange={e => setForm(f => ({ ...f, vllm_embedding_model: e.target.value }))}
+                  placeholder="e.g. BAAI/bge-large-en-v1.5"
+                  className="w-full px-3 py-2 rounded-lg text-sm font-mono"
+                  style={{
+                    background: 'var(--bg-overlay)', color: 'var(--text-primary)',
+                    border: '1px solid var(--border)', outline: 'none',
+                  }}
+                />
+                <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
+                  vLLM serves embedding via <code style={{ color: 'var(--accent)' }}>/v1/embeddings</code>. The model must support embedding tasks.
+                </p>
+              </div>
+            )}
+
+            <div className="rounded-lg p-3 text-xs space-y-1" style={{ background: 'var(--bg-overlay)', color: 'var(--text-muted)', border: '1px solid var(--border-subtle)' }}>
+              <p className="font-semibold" style={{ color: 'var(--text-secondary)' }}>How to start vLLM (Docker):</p>
+              <p><code style={{ color: 'var(--accent)' }}>docker compose --profile vllm up -d</code></p>
+              <p className="mt-1">Set <code style={{ color: 'var(--accent)' }}>VLLM_MODEL=your/model-id</code> in <code>.env</code> before starting. The container downloads the model from HuggingFace automatically on first run.</p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Save */}
+      <div className="flex justify-end">
+        <button
+          onClick={handleSave}
+          disabled={saving}
+          className="flex items-center gap-2 px-6 py-2.5 rounded-xl text-sm font-semibold transition-all"
+          style={{
+            background: 'var(--accent)', color: '#fff',
+            opacity: saving ? 0.7 : 1,
+            cursor: saving ? 'not-allowed' : 'pointer',
+          }}
+        >
+          {saving ? <Loader2 size={15} className="animate-spin" /> : <Cpu size={15} />}
+          {saving ? 'Saving…' : 'Save Backend Config'}
+        </button>
+      </div>
+    </div>
+  )
+}
+
+// ─── Main component ───────────────────────────────────────────────────────────
+export default function AdminPage() {
+  const qc = useQueryClient()
+  const currentUser = useAuthStore((s) => s.user)
+  const [activeTab, setActiveTab] = useState<AdminTab>('users')
+
+  const { data: stats } = useQuery('admin-stats', () => adminApi.stats().then(r => r.data))
+  const { data: users = [] } = useQuery('admin-users', () => adminApi.users().then(r => r.data))
+
+  const [modalMode, setModalMode] = useState<ModalMode>(null)
+  const [selectedUser, setSelectedUser] = useState<User | null>(null)
+
+  // Create form state
+  const [createForm, setCreateForm] = useState({
+    username: '', email: '', full_name: '', password: '', role: 'user',
+  })
+  const [showCreatePass, setShowCreatePass] = useState(false)
+
+  // Edit form state
+  const [editForm, setEditForm] = useState({
+    username: '', email: '', full_name: '', role: 'user',
+  })
+
+  // Reset password state
+  const [newPassword, setNewPassword] = useState('')
+  const [showNewPass, setShowNewPass] = useState(false)
+
+  const closeModal = () => {
+    setModalMode(null)
+    setSelectedUser(null)
+    setCreateForm({ username: '', email: '', full_name: '', password: '', role: 'user' })
+    setEditForm({ username: '', email: '', full_name: '', role: 'user' })
+    setNewPassword('')
+  }
+
+  const openEdit = (user: User) => {
+    setSelectedUser(user)
+    setEditForm({
+      username: user.username,
+      email: user.email,
+      full_name: user.full_name || '',
+      role: user.role,
+    })
+    setModalMode('edit')
+  }
+
+  const invalidate = () => {
+    qc.invalidateQueries('admin-users')
+    qc.invalidateQueries('admin-stats')
+  }
+
+  // ── Mutations ──────────────────────────────────────────────────────────────
+  const createMutation = useMutation(
+    (data: typeof createForm) => adminApi.createUser(data),
+    {
+      onSuccess: () => { toast.success('User created'); invalidate(); closeModal() },
+      onError: (e: any) => { toast.error(e.response?.data?.detail || 'Create failed') },
+    }
+  )
+
+  const updateMutation = useMutation(
+    ({ id, data }: { id: number; data: any }) => adminApi.updateUser(id, data),
+    {
+      onSuccess: () => { toast.success('User updated'); invalidate(); closeModal() },
+      onError: (e: any) => { toast.error(e.response?.data?.detail || 'Update failed') },
+    }
+  )
+
+  const deleteMutation = useMutation(
+    (id: number) => adminApi.deleteUser(id),
+    {
+      onSuccess: () => { toast.success('User deleted'); invalidate(); closeModal() },
+      onError: (e: any) => { toast.error(e.response?.data?.detail || 'Delete failed') },
+    }
+  )
+
+  const resetMutation = useMutation(
+    ({ id, password }: { id: number; password: string }) => adminApi.resetPassword(id, password),
+    {
+      onSuccess: () => { toast.success('Password reset'); closeModal() },
+      onError: (e: any) => { toast.error(e.response?.data?.detail || 'Reset failed') },
+    }
+  )
+
+  const forceLogoutMutation = useMutation(
+    (id: number) => adminApi.forceLogout(id),
+    {
+      onSuccess: () => toast.success('User session terminated'),
+      onError: (e: any) => toast.error(e.response?.data?.detail || 'Force logout failed'),
+    }
+  )
+
+  const toggleActive = (user: User) =>
+    updateMutation.mutate({ id: user.id, data: { is_active: !user.is_active } })
+
+  // ── Handlers ───────────────────────────────────────────────────────────────
+  const handleCreate = (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!createForm.username || !createForm.email || !createForm.full_name || !createForm.password) {
+      toast.error('All fields are required')
+      return
+    }
+    if (createForm.password.length < 8) {
+      toast.error('Password must be at least 8 characters')
+      return
+    }
+    createMutation.mutate(createForm)
+  }
+
+  const handleEdit = (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!selectedUser) return
+    updateMutation.mutate({ id: selectedUser.id, data: editForm })
+  }
+
+  const handleReset = (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!selectedUser) return
+    if (newPassword.length < 8) {
+      toast.error('Password must be at least 8 characters')
+      return
+    }
+    resetMutation.mutate({ id: selectedUser.id, password: newPassword })
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  return (
+    <div className="p-6 max-w-7xl mx-auto space-y-8 animate-fade-in">
+      {/* Header */}
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-3">
+          <div className="w-9 h-9 rounded-xl flex items-center justify-center"
+            style={{ background: 'rgba(124,106,245,0.15)' }}>
+            <Shield size={18} style={{ color: 'var(--accent)' }} />
+          </div>
+          <div>
+            <h1 className="text-2xl font-bold" style={{ fontFamily: 'Syne, sans-serif', color: 'var(--text-primary)' }}>
+              Admin Panel
+            </h1>
+            <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+              System management & user administration
+            </p>
+          </div>
+        </div>
+        {activeTab === 'users' && (
+          <button
+            onClick={() => setModalMode('create')}
+            className="btn-primary flex items-center gap-2 px-4 py-2 text-sm"
+          >
+            <UserPlus size={15} />
+            Create User
+          </button>
+        )}
+      </div>
+
+      {/* Stats */}
+      <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
+        <StatCard icon={Users} label="Total Users" value={stats?.users} color="var(--accent)" />
+        <StatCard icon={FileText} label="Documents" value={stats?.documents} color="var(--success)" />
+        <StatCard icon={CheckCircle2} label="Indexed" value={stats?.indexed_documents} color="#34d399" />
+        <StatCard icon={MessageSquare} label="Sessions" value={stats?.chat_sessions} color="#9b59f5" />
+        <StatCard icon={MessageSquare} label="Messages" value={stats?.chat_messages} color="#e879f9" />
+        <StatCard icon={Database} label="Storage (MB)" value={stats?.total_storage_mb} color="var(--warning)" />
+      </div>
+
+      {/* Tab switcher */}
+      <div className="flex flex-wrap gap-1 p-1 rounded-xl w-fit" style={{ background: 'var(--bg-overlay)', border: '1px solid var(--border-subtle)' }}>
+        {([
+          ['users', Users, 'User Management'],
+          ['divisions', Layers, 'Divisions & Categories'],
+          ['ocr', ScanText, 'OCR Engine'],
+          ['ai_backends', Cpu, 'AI Backends'],
+          ['branding', Settings, 'Branding & Security'],
+        ] as const).map(([tab, Icon, label]) => (
+          <button
+            key={tab}
+            onClick={() => setActiveTab(tab)}
+            className="flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all"
+            style={activeTab === tab
+              ? { background: tab === 'ai_backends' ? '#6366f1' : 'var(--accent)', color: '#fff' }
+              : { color: 'var(--text-secondary)' }}
+          >
+            <Icon size={14} />
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {/* Divisions & Categories tab */}
+      {activeTab === 'divisions' && <DivisionsPanel />}
+
+      {/* OCR Engine tab */}
+      {activeTab === 'ocr' && <OcrPanel />}
+
+      {/* AI Backends tab */}
+      {activeTab === 'ai_backends' && <VllmPanel />}
+
+      {/* Branding & Security tab */}
+      {activeTab === 'branding' && <BrandingPanel />}
+
+      {/* User table */}
+      {activeTab === 'users' && (
+      <div className="rounded-xl elevated overflow-hidden">
+        <div className="px-6 py-4 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
+          <h2 className="font-semibold" style={{ fontFamily: 'Syne, sans-serif', color: 'var(--text-primary)' }}>
+            User Management
+          </h2>
+          <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+            {users.length} registered users
+          </p>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b" style={{ borderColor: 'var(--border-subtle)' }}>
+                {['User', 'Role', 'Status', 'Last Login', 'Joined', 'Actions'].map(h => (
+                  <th key={h} className="px-4 py-3 text-left text-xs font-semibold"
+                    style={{ color: 'var(--text-muted)', background: 'var(--bg-overlay)' }}>
+                    {h}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+              {users.map((user: User) => (
+                <tr key={user.id} className="transition-colors hover:bg-white/[0.015]">
+                  {/* User info */}
+                  <td className="px-4 py-3">
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold text-white flex-shrink-0"
+                        style={{ background: 'linear-gradient(135deg, var(--accent), #9b59f5)' }}>
+                        {(user.full_name || user.username).slice(0, 2).toUpperCase()}
+                      </div>
+                      <div>
+                        <p className="font-medium" style={{ color: 'var(--text-primary)' }}>
+                          {user.full_name || user.username}
+                          {user.id === currentUser?.id && (
+                            <span className="ml-1.5 text-xs px-1.5 py-0.5 rounded"
+                              style={{ background: 'var(--accent)20', color: 'var(--accent)' }}>you</span>
+                          )}
+                        </p>
+                        <p className="text-xs" style={{ color: 'var(--text-muted)' }}>{user.email}</p>
+                      </div>
+                    </div>
+                  </td>
+
+                  {/* Role badge */}
+                  <td className="px-4 py-3">
+                    <span className={`text-xs px-2 py-1 rounded-full font-medium ${
+                      user.role === 'admin' ? 'bg-purple-500/20 text-purple-400' :
+                      user.role === 'viewer' ? 'bg-blue-500/20 text-blue-400' :
+                      'bg-green-500/20 text-green-400'
+                    }`}>
+                      {user.role}
+                    </span>
+                  </td>
+
+                  {/* Status */}
+                  <td className="px-4 py-3">
+                    {user.is_active
+                      ? <span className="badge badge-indexed">Active</span>
+                      : <span className="badge badge-error">Inactive</span>}
+                  </td>
+
+                  {/* Last login */}
+                  <td className="px-4 py-3 text-xs" style={{ color: 'var(--text-muted)' }}>
+                    {user.last_login ? format(new Date(user.last_login), 'MMM d, HH:mm') : 'Never'}
+                  </td>
+
+                  {/* Joined */}
+                  <td className="px-4 py-3 text-xs" style={{ color: 'var(--text-muted)' }}>
+                    {format(new Date(user.created_at), 'MMM d, yyyy')}
+                  </td>
+
+                  {/* Actions */}
+                  <td className="px-4 py-3">
+                    <div className="flex items-center gap-1">
+                      {/* Toggle active — disabled for self */}
+                      <button
+                        onClick={() => toggleActive(user)}
+                        disabled={user.id === currentUser?.id}
+                        className="p-1.5 rounded-md transition-colors hover:bg-white/10 disabled:opacity-30 disabled:cursor-not-allowed"
+                        style={{ color: user.is_active ? 'var(--success)' : 'var(--text-muted)' }}
+                        title={user.id === currentUser?.id ? "Can't deactivate yourself" : user.is_active ? 'Deactivate' : 'Activate'}>
+                        {user.is_active ? <ToggleRight size={17} /> : <ToggleLeft size={17} />}
+                      </button>
+
+                      {/* Edit */}
+                      <button
+                        onClick={() => openEdit(user)}
+                        className="p-1.5 rounded-md transition-colors hover:bg-white/10"
+                        style={{ color: 'var(--text-secondary)' }}
+                        title="Edit user">
+                        <Pencil size={15} />
+                      </button>
+
+                      {/* Reset password */}
+                      <button
+                        onClick={() => { setSelectedUser(user); setModalMode('reset') }}
+                        className="p-1.5 rounded-md transition-colors hover:bg-white/10"
+                        style={{ color: 'var(--text-secondary)' }}
+                        title="Reset password">
+                        <KeyRound size={15} />
+                      </button>
+
+                      {/* Force logout — disabled for self */}
+                      <button
+                        onClick={() => forceLogoutMutation.mutate(user.id)}
+                        disabled={user.id === currentUser?.id || forceLogoutMutation.isLoading}
+                        className="p-1.5 rounded-md transition-colors hover:bg-orange-500/20 disabled:opacity-30 disabled:cursor-not-allowed"
+                        style={{ color: '#f97316' }}
+                        title={user.id === currentUser?.id ? "Can't force logout yourself" : 'Force logout'}>
+                        <LogOut size={15} />
+                      </button>
+
+                      {/* Delete — disabled for self */}
+                      <button
+                        onClick={() => { setSelectedUser(user); setModalMode('delete') }}
+                        disabled={user.id === currentUser?.id}
+                        className="p-1.5 rounded-md transition-colors hover:bg-red-500/20 disabled:opacity-30 disabled:cursor-not-allowed"
+                        style={{ color: 'var(--error, #f87171)' }}
+                        title={user.id === currentUser?.id ? "Can't delete yourself" : 'Delete user'}>
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      )}
+
+      {/* ── Create User Modal ────────────────────────────────────────────── */}
+      {modalMode === 'create' && (
+        <Modal title="Create User" onClose={closeModal}>
+          <form onSubmit={handleCreate} className="space-y-4">
+            <Field label="Full Name">
+              <input className="input-field" placeholder="Jane Doe"
+                value={createForm.full_name}
+                onChange={e => setCreateForm(f => ({ ...f, full_name: e.target.value }))}
+                required autoFocus />
+            </Field>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Username">
+                <input className="input-field" placeholder="janedoe"
+                  value={createForm.username}
+                  onChange={e => setCreateForm(f => ({ ...f, username: e.target.value }))}
+                  required />
+              </Field>
+              <Field label="Role">
+                <select className="input-field"
+                  value={createForm.role}
+                  onChange={e => setCreateForm(f => ({ ...f, role: e.target.value }))}>
+                  <option value="user">User</option>
+                  <option value="admin">Admin</option>
+                  <option value="viewer">Viewer</option>
+                </select>
+              </Field>
+            </div>
+            <Field label="Email">
+              <input type="email" className="input-field" placeholder="jane@company.com"
+                value={createForm.email}
+                onChange={e => setCreateForm(f => ({ ...f, email: e.target.value }))}
+                required />
+            </Field>
+            <Field label="Password">
+              <div className="relative">
+                <input
+                  type={showCreatePass ? 'text' : 'password'}
+                  className="input-field pr-10"
+                  placeholder="Min. 8 characters"
+                  value={createForm.password}
+                  onChange={e => setCreateForm(f => ({ ...f, password: e.target.value }))}
+                  required />
+                <button type="button"
+                  className="absolute right-3 top-1/2 -translate-y-1/2"
+                  style={{ color: 'var(--text-muted)' }}
+                  onClick={() => setShowCreatePass(s => !s)}>
+                  {showCreatePass ? <EyeOff size={15} /> : <Eye size={15} />}
+                </button>
+              </div>
+            </Field>
+            <div className="flex gap-2 pt-1">
+              <button type="button" onClick={closeModal}
+                className="flex-1 px-4 py-2 rounded-lg text-sm border transition-colors"
+                style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}>
+                Cancel
+              </button>
+              <button type="submit" disabled={createMutation.isLoading}
+                className="btn-primary flex-1 flex items-center justify-center gap-2 py-2 text-sm">
+                {createMutation.isLoading ? <Loader2 size={14} className="animate-spin" /> : <UserPlus size={14} />}
+                {createMutation.isLoading ? 'Creating…' : 'Create User'}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {/* ── Edit User Modal ──────────────────────────────────────────────── */}
+      {modalMode === 'edit' && selectedUser && (
+        <Modal title={`Edit — ${selectedUser.username}`} onClose={closeModal}>
+          <form onSubmit={handleEdit} className="space-y-4">
+            <Field label="Full Name">
+              <input className="input-field"
+                value={editForm.full_name}
+                onChange={e => setEditForm(f => ({ ...f, full_name: e.target.value }))}
+                autoFocus />
+            </Field>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Username">
+                <input className="input-field"
+                  value={editForm.username}
+                  onChange={e => setEditForm(f => ({ ...f, username: e.target.value }))} />
+              </Field>
+              <Field label="Role">
+                <select className="input-field"
+                  value={editForm.role}
+                  onChange={e => setEditForm(f => ({ ...f, role: e.target.value }))}>
+                  <option value="user">User</option>
+                  <option value="admin">Admin</option>
+                  <option value="viewer">Viewer</option>
+                </select>
+              </Field>
+            </div>
+            <Field label="Email">
+              <input type="email" className="input-field"
+                value={editForm.email}
+                onChange={e => setEditForm(f => ({ ...f, email: e.target.value }))} />
+            </Field>
+            <div className="flex gap-2 pt-1">
+              <button type="button" onClick={closeModal}
+                className="flex-1 px-4 py-2 rounded-lg text-sm border transition-colors"
+                style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}>
+                Cancel
+              </button>
+              <button type="submit" disabled={updateMutation.isLoading}
+                className="btn-primary flex-1 flex items-center justify-center gap-2 py-2 text-sm">
+                {updateMutation.isLoading ? <Loader2 size={14} className="animate-spin" /> : <Pencil size={14} />}
+                {updateMutation.isLoading ? 'Saving…' : 'Save Changes'}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {/* ── Reset Password Modal ─────────────────────────────────────────── */}
+      {modalMode === 'reset' && selectedUser && (
+        <Modal title={`Reset Password — ${selectedUser.username}`} onClose={closeModal}>
+          <form onSubmit={handleReset} className="space-y-4">
+            <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+              Set a new password for <strong style={{ color: 'var(--text-primary)' }}>{selectedUser.full_name || selectedUser.username}</strong>.
+              The user will need to use this password on their next login.
+            </p>
+            <Field label="New Password">
+              <div className="relative">
+                <input
+                  type={showNewPass ? 'text' : 'password'}
+                  className="input-field pr-10"
+                  placeholder="Min. 8 characters"
+                  value={newPassword}
+                  onChange={e => setNewPassword(e.target.value)}
+                  autoFocus required />
+                <button type="button"
+                  className="absolute right-3 top-1/2 -translate-y-1/2"
+                  style={{ color: 'var(--text-muted)' }}
+                  onClick={() => setShowNewPass(s => !s)}>
+                  {showNewPass ? <EyeOff size={15} /> : <Eye size={15} />}
+                </button>
+              </div>
+            </Field>
+            <div className="flex gap-2 pt-1">
+              <button type="button" onClick={closeModal}
+                className="flex-1 px-4 py-2 rounded-lg text-sm border transition-colors"
+                style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}>
+                Cancel
+              </button>
+              <button type="submit" disabled={resetMutation.isLoading}
+                className="btn-primary flex-1 flex items-center justify-center gap-2 py-2 text-sm">
+                {resetMutation.isLoading ? <Loader2 size={14} className="animate-spin" /> : <KeyRound size={14} />}
+                {resetMutation.isLoading ? 'Resetting…' : 'Reset Password'}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {/* ── Delete Confirm Modal ─────────────────────────────────────────── */}
+      {modalMode === 'delete' && selectedUser && (
+        <Modal title="Delete User" onClose={closeModal}>
+          <div className="space-y-4">
+            <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+              Are you sure you want to permanently delete{' '}
+              <strong style={{ color: 'var(--text-primary)' }}>{selectedUser.full_name || selectedUser.username}</strong>?
+              This will also delete all their documents and chat history.
+              <span className="block mt-1" style={{ color: 'var(--error, #f87171)' }}>This action cannot be undone.</span>
+            </p>
+            <div className="flex gap-2 pt-1">
+              <button onClick={closeModal}
+                className="flex-1 px-4 py-2 rounded-lg text-sm border transition-colors"
+                style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}>
+                Cancel
+              </button>
+              <button
+                onClick={() => deleteMutation.mutate(selectedUser.id)}
+                disabled={deleteMutation.isLoading}
+                className="flex-1 flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-sm font-medium text-white transition-colors"
+                style={{ background: 'var(--error, #ef4444)' }}>
+                {deleteMutation.isLoading ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
+                {deleteMutation.isLoading ? 'Deleting…' : 'Delete User'}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+    </div>
+  )
+}

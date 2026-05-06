@@ -1,0 +1,137 @@
+from contextlib import asynccontextmanager
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import JSONResponse
+import os
+
+from app.core.config import settings
+from app.core.database import engine, Base
+from app.services.vector_store import ensure_schema
+ensure_schema()
+
+from app.api import auth, documents, chat, users, admin, export
+from app.api.websources import router as web_sources_router
+from app.api import models as models_api
+from app.api.divisions import router as divisions_router
+from app.api.settings import router as settings_router
+from app.models.settings import AppSettings  # ensure table is created
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+        # Safe ALTER TABLE migrations for new columns
+        for stmt in [
+            "ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS is_archived BOOLEAN DEFAULT FALSE",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS chunking_strategy VARCHAR(20) DEFAULT 'recursive'",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS ocr_engine VARCHAR(50) DEFAULT 'easyocr'",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS llm_context_size INTEGER DEFAULT 8192",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS system_prompt TEXT",
+        ]:
+            try:
+                await conn.execute(__import__('sqlalchemy').text(stmt))
+            except Exception:
+                pass
+    os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
+
+    from app.bootstrap import ensure_admin
+    await ensure_admin()
+
+    try:
+        ensure_schema()
+    except Exception as e:
+        import structlog
+        structlog.get_logger().warning(
+            "pgvector schema init failed at startup", error=str(e)
+        )
+
+    # Pre-warm the cross-encoder reranker so the first chat request is fast
+    try:
+        import asyncio as _asyncio
+        from app.services.pdf_service import _get_reranker
+        await _asyncio.to_thread(_get_reranker)
+        import structlog as _sl
+        _sl.get_logger().info("Cross-encoder reranker pre-warmed")
+    except Exception as e:
+        import structlog as _sl
+        _sl.get_logger().warning("Reranker pre-warm failed", error=str(e))
+
+    yield
+    await engine.dispose()
+
+
+# Disable interactive API docs in production to prevent endpoint discovery
+_docs_url = "/api/docs" if settings.DEBUG else None
+_redoc_url = "/api/redoc" if settings.DEBUG else None
+_openapi_url = "/api/openapi.json" if settings.DEBUG else None
+
+app = FastAPI(
+    title="DocuAI - Intelligent Document Chat",
+    description="AI-powered document analysis and chat system",
+    version="1.0.0",
+    lifespan=lifespan,
+    docs_url=_docs_url,
+    redoc_url=_redoc_url,
+    openapi_url=_openapi_url,
+)
+
+# ── Gateway protection middleware ────────────────────────────────────────────
+# Every request that legitimately passes through Nginx carries the
+# X-Internal-Token header (added by nginx.conf, stripped from incoming
+# requests so it cannot be spoofed).  Any request missing or forging the
+# header is rejected here before it reaches any route handler.
+_EXEMPT_PATHS = {"/api/health"}
+
+@app.middleware("http")
+async def require_internal_token(request: Request, call_next):
+    path = request.url.path
+    # Skip OPTIONS (CORS preflight) and exempt paths
+    if request.method == "OPTIONS" or path in _EXEMPT_PATHS:
+        return await call_next(request)
+    # Only protect /api/* routes
+    if path.startswith("/api/"):
+        token = request.headers.get("X-Internal-Token", "")
+        if token != settings.INTERNAL_API_TOKEN:
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "Direct API access is not permitted. Use the application."},
+            )
+    return await call_next(request)
+
+# ── CORS ─────────────────────────────────────────────────────────────────────
+@app.options("/{full_path:path}")
+async def preflight_handler(request: Request):
+    return {}
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[settings.FRONTEND_URL, "http://localhost:3000", "http://localhost:5173"],
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Internal-Token"],
+)
+app.add_middleware(GZipMiddleware, minimum_size=1000)
+
+# ── Static uploads ────────────────────────────────────────────────────────────
+os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
+app.mount("/uploads", StaticFiles(directory=settings.UPLOAD_DIR), name="uploads")
+
+# ── Routers ───────────────────────────────────────────────────────────────────
+app.include_router(auth.router,           prefix="/api/auth",       tags=["Authentication"])
+app.include_router(users.router,          prefix="/api/users",      tags=["Users"])
+app.include_router(documents.router,      prefix="/api/documents",  tags=["Documents"])
+app.include_router(chat.router,           prefix="/api/chat",       tags=["Chat"])
+app.include_router(models_api.router,     prefix="/api/models",     tags=["Models"])
+app.include_router(admin.router,          prefix="/api/admin",      tags=["Admin"])
+app.include_router(export.router,         prefix="/api/export",     tags=["Export"])
+app.include_router(web_sources_router,    prefix="/api/web-sources",tags=["Web Sources"])
+app.include_router(divisions_router,      prefix="/api/divisions",  tags=["Divisions"])
+app.include_router(settings_router,       prefix="/api/settings",   tags=["Settings"])
+
+
+@app.get("/api/health")
+async def health_check():
+    return {"status": "healthy", "version": "1.0.0"}

@@ -1,0 +1,96 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# requirements.cpu.txt — FastAPI backend web service (Dockerfile.cpu)
+# No CUDA pinning — easyocr/sentence-transformers pull a CPU torch from PyPI.
+# Heavy ML (surya-ocr, magic-pdf, docling) runs in the GPU worker, not here.
+# ─────────────────────────────────────────────────────────────────────────────
+
+# ── Web framework ─────────────────────────────────────────────────────────────
+fastapi==0.115.0
+uvicorn[standard]==0.30.6
+python-multipart==0.0.12
+aiofiles==24.1.0
+
+# ── Database ──────────────────────────────────────────────────────────────────
+sqlalchemy[asyncio]==2.0.35
+asyncpg==0.29.0
+alembic==1.13.3
+psycopg2-binary>=2.9
+
+# ── Auth ──────────────────────────────────────────────────────────────────────
+pydantic==2.10.4
+pydantic-settings==2.5.2
+pydantic[email]==2.10.4
+python-jose[cryptography]==3.3.0
+passlib[bcrypt]==1.7.4
+bcrypt==4.0.1
+
+# ── Cache / Queue ─────────────────────────────────────────────────────────────
+redis[asyncio]==5.1.1
+celery==5.4.0
+
+# ── HTTP ──────────────────────────────────────────────────────────────────────
+httpx>=0.27.0
+
+aiohttp==3.10.11
+fsspec==2024.6.1
+
+# ── PDF processing (non-OCR — for text-based PDFs only) ──────────────────────
+pypdf==4.3.1
+pdfplumber==0.11.4
+pdf2image==1.17.0
+pdfminer.six>=20221105
+
+# ── Document extraction ───────────────────────────────────────────────────────
+python-docx==1.1.2
+python-pptx==1.0.2
+openpyxl==3.1.5
+xlrd==2.0.1
+striprtf==0.0.26
+ebooklib==0.18
+extract-msg==0.52.0
+beautifulsoup4==4.12.3
+lxml==5.3.0
+chardet==5.2.0
+Pillow==10.4.0
+markdown==3.7
+
+# ── AI / LlamaIndex ───────────────────────────────────────────────────────────
+# Use llama-index-core directly (the llama-index meta-package pulls the same
+# thing but adds unnecessary transitive deps).
+ollama==0.4.4
+sentence-transformers>=2.7.0
+# transformers: 4.37.x is incompatible with sentence-transformers>=2.7 and
+# docling (which needs >=4.42.0). Use a version that satisfies all three.
+transformers>=4.42.0,<5.0.0
+tokenizers>=0.19.0
+tiktoken==0.8.0
+llama-index-core==0.10.10
+llama-index-readers-file>=0.1
+
+# ── Hybrid search ─────────────────────────────────────────────────────────────
+rank-bm25
+
+# ── Web crawling ──────────────────────────────────────────────────────────────
+# crawl4ai 0.4.247 requires litellm>=1.53.1 which pulls aiohttp unpinned.
+# litellm is a heavy LLM-routing library that docuai does not use for chat
+# (we use Ollama directly). Pinning crawl4ai to 0.4.247 and excluding litellm
+# from its install prevents the fsspec[http]/aiohttp cascade.
+# Use --no-deps for crawl4ai and list only the deps we actually need from it.
+crawl4ai==0.4.247
+playwright>=1.49.0
+fake-useragent==1.5.1
+readability-lxml==0.8.1
+trafilatura>=1.8.0
+
+# ── Document generation ───────────────────────────────────────────────────────
+reportlab==4.2.5
+
+# ── OCR engines (worker uses microservices; backend uses pytesseract as local fallback) ─
+# Surya is the default engine via microservice in the GPU worker.
+# pytesseract is the local fallback in extractor.py for the CPU backend.
+pytesseract
+
+# ── Utilities ─────────────────────────────────────────────────────────────────
+python-dotenv==1.0.1
+structlog==24.4.0
+tenacity==8.2.3

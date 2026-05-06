@@ -1,0 +1,581 @@
+import asyncio
+import os
+import structlog
+
+from celery import Celery, chain
+from celery.signals import worker_ready
+
+from app.core.config import settings
+
+logger = structlog.get_logger()
+
+# ─────────────────────────────────────────────────────────────
+# Celery app
+# ─────────────────────────────────────────────────────────────
+
+celery_app = Celery(
+    "docuai",
+    broker=settings.REDIS_URL,
+    backend=settings.REDIS_URL,
+)
+
+celery_app.conf.update(
+    task_serializer="json",
+    result_serializer="json",
+    accept_content=["json"],
+    timezone="UTC",
+    enable_utc=True,
+
+    task_track_started=True,
+    task_acks_late=True,
+
+    worker_prefetch_multiplier=1,
+    worker_max_tasks_per_child=1,
+    worker_concurrency=1,
+
+    task_time_limit=1800,
+    task_soft_time_limit=1500,
+    task_reject_on_worker_lost=True,
+
+    result_expires=86400,
+
+    broker_connection_retry_on_startup=True,
+
+    # Defaults
+    task_max_retries=3,
+    task_default_retry_delay=30,
+)
+
+# ─────────────────────────────────────────────────────────────
+# Helpers
+# ─────────────────────────────────────────────────────────────
+def _cleanup():
+    import gc
+    gc.collect()
+
+    try:
+        import torch
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+            torch.cuda.ipc_collect()
+    except Exception:
+        pass
+
+def _run(coro):
+    """Run async from sync Celery task."""
+    try:
+        loop = asyncio.get_event_loop()
+        if loop.is_closed():
+            raise RuntimeError
+    except RuntimeError:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+    return loop.run_until_complete(coro)
+
+
+def _update_document_status(document_id: int, status: str, error: str = None, **kwargs):
+    import psycopg2
+    try:
+        conn = psycopg2.connect(
+            host=settings.POSTGRES_HOST,
+            port=int(settings.POSTGRES_PORT),
+            dbname=settings.POSTGRES_DB,
+            user=settings.POSTGRES_USER,
+            password=settings.POSTGRES_PASSWORD,
+        )
+        with conn:
+            with conn.cursor() as cur:
+                if error:
+                    cur.execute(
+                        """UPDATE documents
+                           SET index_status=%s, index_error=%s, updated_at=NOW()
+                           WHERE id=%s""",
+                        (status, error[:500], document_id),
+                    )
+                else:
+                    fields = ", ".join(f"{k}=%s" for k in kwargs)
+                    values = list(kwargs.values())
+                    is_indexed_flag = ", is_indexed=TRUE" if status == "indexed" else ""
+                    base = f"index_status=%s{is_indexed_flag}, updated_at=NOW()"
+                    if fields:
+                        base = f"{fields}, {base}"
+                        values.append(status)
+                    else:
+                        values = [status]
+                    values.append(document_id)
+                    cur.execute(f"UPDATE documents SET {base} WHERE id=%s", values)
+        conn.close()
+    except Exception as e:
+        logger.error("Failed to update document status",
+                     document_id=document_id, status=status, error=str(e))
+
+
+# ── Bulk reindex progress helpers ─────────────────────────────
+
+def _update_reindex_progress(progress: int, status: str = "running"):
+    import psycopg2
+    try:
+        conn = psycopg2.connect(
+            host=settings.POSTGRES_HOST,
+            port=int(settings.POSTGRES_PORT),
+            dbname=settings.POSTGRES_DB,
+            user=settings.POSTGRES_USER,
+            password=settings.POSTGRES_PASSWORD,
+        )
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE system_settings
+                    SET reindex_progress=%s, reindex_status=%s, updated_at=NOW()
+                    WHERE id=1
+                    """,
+                    (progress, status),
+                )
+        conn.close()
+    except Exception as e:
+        logger.error("progress update failed", error=str(e))
+
+
+def _get_reindex_status() -> str:
+    import psycopg2
+    try:
+        conn = psycopg2.connect(
+            host=settings.POSTGRES_HOST,
+            port=int(settings.POSTGRES_PORT),
+            dbname=settings.POSTGRES_DB,
+            user=settings.POSTGRES_USER,
+            password=settings.POSTGRES_PASSWORD,
+        )
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT reindex_status FROM system_settings WHERE id=1")
+                row = cur.fetchone()
+        conn.close()
+        return row[0] if row else "running"
+    except Exception:
+        return "running"
+
+
+# ─────────────────────────────────────────────────────────────
+# PIPELINE ENTRY (keeps original name)
+# ─────────────────────────────────────────────────────────────
+
+@celery_app.task(
+    bind=True,
+    name="app.worker.process_document",
+    max_retries=3,
+    default_retry_delay=30,
+)
+def process_document(
+    self,
+    document_id: int,
+    file_path: str,
+    filename: str,
+    owner_id: int,
+    division_id: int = None,
+    category_id: int = None,
+    subcategory_id: int = None,
+    tags: list = None,
+):
+    logger.info("Task started: process_document",
+                document_id=document_id, filename=filename)
+
+    _update_document_status(document_id, "processing")
+
+    if not os.path.exists(file_path):
+        error = f"File not found: {file_path}"
+        logger.error(error, document_id=document_id)
+        _update_document_status(document_id, "failed", error=error)
+        return {"success": False, "error": error}
+
+    try:
+        workflow = chain(
+            stage_ocr.s(document_id, file_path, filename),
+            stage_layout.s(),
+            stage_llm.s(),
+            stage_store.s(owner_id, division_id, category_id, subcategory_id, tags or []),
+        )
+        return workflow.apply_async()
+
+    except Exception as exc:
+        logger.error("Task exception: process_document",
+                     document_id=document_id, error=str(exc))
+        _update_document_status(document_id, "failed", error=str(exc))
+        raise self.retry(exc=exc)
+
+
+# ─────────────────────────────────────────────────────────────
+# PIPELINE STAGES
+# ─────────────────────────────────────────────────────────────
+
+@celery_app.task(bind=True, name="app.worker.stage_ocr", max_retries=2)
+def stage_ocr(self, document_id, file_path, filename):
+    from pathlib import Path
+    from app.services.document_processor import _ocr_with_kraken, _OCR_TYPES
+    from app.services.extractor import SUPPORTED_EXTENSIONS, extract_text as fallback_extract
+
+    _update_document_status(document_id, "ocr")
+
+    ext = Path(filename).suffix.lower()
+    file_type = SUPPORTED_EXTENSIONS.get(ext, "unknown")
+    is_ocr = file_type in _OCR_TYPES  # only pdf + image go through Kraken/Docling
+
+    try:
+        if is_ocr:
+            text, pages = _run(_ocr_with_kraken(file_path))
+            if not text.strip():
+                raise Exception("OCR produced no text")
+        else:
+            text, pages, _ = fallback_extract(file_path, filename)
+            if not text.strip():
+                raise Exception("Text extraction produced no text")
+
+        _cleanup()
+        return {
+            "document_id": document_id,
+            "file_path":   file_path,
+            "text":        text,
+            "pages":       pages,
+            "filename":    filename,
+            "file_type":   file_type,
+            "is_ocr":      is_ocr,
+        }
+
+    except Exception as e:
+        raise self.retry(exc=e, countdown=30)
+
+
+@celery_app.task(bind=True, name="app.worker.stage_layout", max_retries=2)
+def stage_layout(self, data):
+    # Layout detection (YOLOv8 DocLayNet) has been removed.
+    # Docling handles layout-aware extraction in stage_ocr for PDFs.
+    # This task is kept in the chain for backward compatibility with queued tasks.
+    _update_document_status(data["document_id"], "layout")
+    _cleanup()
+    return data
+
+
+@celery_app.task(bind=True, name="app.worker.stage_llm", max_retries=2)
+def stage_llm(self, data):
+    from app.services.document_processor import normalize_text, llm_correct_text
+
+    _update_document_status(data["document_id"], "llm")
+
+    try:
+        normalized = normalize_text(data["text"])
+        if data.get("is_ocr", True):
+            # Only OCR output needs character-level error correction
+            corrected = _run(llm_correct_text(normalized))
+        else:
+            # Digital text (docx, csv, …) has no OCR errors to fix
+            corrected = normalized
+        data["text"] = corrected
+
+        _cleanup()
+        return data
+    except Exception as e:
+        raise self.retry(exc=e, countdown=60)
+
+
+@celery_app.task(bind=True, name="app.worker.stage_store", max_retries=2)
+def stage_store(self, data, owner_id, division_id, category_id, subcategory_id, tags=None):
+    from app.services.document_processor import _chunk_and_store, detect_document_type
+
+    _update_document_status(data["document_id"], "storing")
+
+    try:
+        doc_type  = detect_document_type(data["filename"], data["text"])
+        file_type = data.get("file_type", "pdf")   # actual type, not hardcoded
+
+        chunks = _chunk_and_store(
+            text=data["text"],
+            document_id=data["document_id"],
+            owner_id=owner_id,
+            filename=data["filename"],
+            doc_type=doc_type,
+            file_type=file_type,
+            division_id=division_id,
+            category_id=category_id,
+            subcategory_id=subcategory_id,
+            tags=tags or [],
+        )
+
+        _update_document_status(
+            data["document_id"],
+            "indexed",
+            chunk_count=chunks,
+            page_count=data.get("pages", 0),
+            doc_type=doc_type,
+        )
+
+        _cleanup()
+        return {"success": True, "chunks": chunks}
+
+    except Exception as e:
+        _update_document_status(data["document_id"], "failed", str(e))
+        raise self.retry(exc=e, countdown=30)
+
+
+# ─────────────────────────────────────────────────────────────
+# EXISTING TASKS (kept, only made pipeline-safe where needed)
+# ─────────────────────────────────────────────────────────────
+
+@celery_app.task(name="app.worker.delete_document", max_retries=2)
+def delete_document(document_id: int):
+    logger.info("Task started: delete_document", document_id=document_id)
+    try:
+        from app.services.pdf_service import delete_document_from_index
+        _run(delete_document_from_index(document_id))
+        logger.info("Task complete: delete_document", document_id=document_id)
+        return {"success": True, "document_id": document_id}
+    except Exception as e:
+        logger.error("Task failed: delete_document",
+                     document_id=document_id, error=str(e))
+        return {"success": False, "error": str(e)}
+
+
+@celery_app.task(
+    bind=True,
+    name="app.worker.reindex_document",
+    max_retries=3,
+    default_retry_delay=30,
+)
+def reindex_document(
+    self,
+    document_id: int,
+    file_path: str,
+    filename: str,
+    owner_id: int,
+    division_id: int = None,
+    category_id: int = None,
+    subcategory_id: int = None,
+    tags: list = None,
+):
+    logger.info("Task started: reindex_document", document_id=document_id)
+
+    try:
+        from app.services.pdf_service import delete_document_from_index
+        _run(delete_document_from_index(document_id))
+    except Exception as e:
+        logger.warning("Could not delete stale vectors before reindex",
+                       document_id=document_id, error=str(e))
+
+    # 🔥 pipeline-safe (no nested execution)
+    return process_document.delay(
+        document_id,
+        file_path,
+        filename,
+        owner_id,
+        division_id,
+        category_id,
+        subcategory_id,
+        tags or [],
+    )
+
+
+@celery_app.task(
+    name="app.worker.index_web_page",
+    max_retries=2,
+)
+def index_web_page(
+    source_id: int,
+    owner_id: int,
+    url: str,
+    title: str = "",
+):
+    logger.info("Task started: index_web_page", source_id=source_id, url=url)
+    try:
+        from app.services.web_search import index_web_chunks
+        from app.services.document_processor import normalize_text
+        import httpx
+        from bs4 import BeautifulSoup
+
+        with httpx.Client(timeout=30) as client:
+            response = client.get(url, follow_redirects=True)
+            response.raise_for_status()
+            html = response.text
+
+        soup = BeautifulSoup(html, "lxml")
+        text = soup.get_text(separator="\n")
+
+        clean = normalize_text(text)
+
+        chunk_size = 1000
+        overlap = 200
+        chunks = []
+        start = 0
+        while start < len(clean):
+            chunks.append(clean[start:start + chunk_size])
+            start += chunk_size - overlap
+
+        chunks = [c.strip() for c in chunks if c.strip()]
+
+        index_web_chunks(
+            raw_chunks=chunks,
+            source_id=source_id,
+            owner_id=owner_id,
+            url=url,
+            title=title,
+        )
+
+        logger.info("Task complete: index_web_page",
+                    source_id=source_id, chunks=len(chunks))
+        return {"success": True, "chunks": len(chunks)}
+
+    except Exception as e:
+        logger.error("Task failed: index_web_page",
+                     source_id=source_id, url=url, error=str(e))
+        return {"success": False, "error": str(e)}
+
+
+# ─────────────────────────────────────────────────────────────
+# BULK REINDEX (with batching + progress + pause/resume)
+# ─────────────────────────────────────────────────────────────
+
+@celery_app.task(
+    name="app.worker.reindex_all_documents",
+    max_retries=0,
+    time_limit=3600,
+    soft_time_limit=3500,
+)
+def reindex_all_documents(
+    batch_size: int = 10,
+    new_embedding_model: str | None = None,
+    new_embed_dim: int | None = None,
+    new_chunk_size: int | None = None,
+    new_chunk_overlap: int | None = None,
+):
+    import psycopg2
+    import psycopg2.extras
+
+    logger.info("Task started: reindex_all_documents",
+                new_embedding_model=new_embedding_model,
+                new_embed_dim=new_embed_dim,
+                batch_size=batch_size)
+
+    try:
+        from app.core.runtime_config import runtime_cfg
+        from app.services.vector_store import migrate_embedding_dimension, clear_all_chunks
+
+        runtime_cfg.invalidate()
+
+        if new_embedding_model and new_embed_dim:
+            migrate_embedding_dimension(new_embed_dim)
+        else:
+            clear_all_chunks()
+
+        conn = psycopg2.connect(
+            host=settings.POSTGRES_HOST,
+            port=int(settings.POSTGRES_PORT),
+            dbname=settings.POSTGRES_DB,
+            user=settings.POSTGRES_USER,
+            password=settings.POSTGRES_PASSWORD,
+        )
+
+        with conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                cur.execute("""
+                    SELECT id, filename, file_path, owner_id,
+                           division_id, category_id, subcategory_id
+                    FROM documents
+                    WHERE file_path IS NOT NULL
+                """)
+                docs = cur.fetchall()
+        conn.close()
+
+        total = len(docs)
+        processed = 0
+
+        _update_reindex_progress(0, "running")
+
+        for i in range(0, total, batch_size):
+
+            # Pause check
+            if _get_reindex_status() == "paused":
+                logger.warning("reindex paused")
+                return {"paused": True, "processed": processed, "total": total}
+
+            batch = docs[i:i + batch_size]
+
+            for doc in batch:
+                fp = doc.get("file_path") or ""
+                if not fp or not os.path.exists(fp):
+                    logger.warning("Skipping missing file",
+                                   document_id=doc["id"], path=fp)
+                    continue
+
+                reindex_document.delay(
+                    doc["id"],
+                    fp,
+                    doc["filename"],
+                    doc["owner_id"],
+                    doc.get("division_id"),
+                    doc.get("category_id"),
+                    doc.get("subcategory_id"),
+                )
+                processed += 1
+
+            progress = int((processed / total) * 100) if total else 100
+            _update_reindex_progress(progress, "running")
+
+            logger.info("batch complete",
+                        processed=processed, total=total, progress=progress)
+
+        _update_reindex_progress(100, "done")
+
+        logger.info("Task complete: reindex_all_documents",
+                    processed=processed, total=total)
+
+        return {"success": True, "processed": processed, "total": total}
+
+    except Exception as e:
+        logger.error("Task failed: reindex_all_documents", error=str(e))
+        _update_reindex_progress(0, "failed")
+        return {"success": False, "error": str(e)}
+
+
+# ─────────────────────────────────────────────────────────────
+# PAUSE / RESUME CONTROLS
+# ─────────────────────────────────────────────────────────────
+
+@celery_app.task(name="app.worker.pause_reindex")
+def pause_reindex():
+    _update_reindex_progress(0, "paused")
+    return {"status": "paused"}
+
+
+@celery_app.task(name="app.worker.resume_reindex")
+def resume_reindex():
+    _update_reindex_progress(0, "running")
+    return {"status": "running"}
+
+
+# ─────────────────────────────────────────────────────────────
+# Worker startup
+# ─────────────────────────────────────────────────────────────
+
+@worker_ready.connect
+def on_worker_ready(**kwargs):
+    logger.info("Celery worker starting up")
+
+    try:
+        from app.services.vector_store import ensure_schema
+        ensure_schema()
+        logger.info("pgvector schema verified")
+    except Exception as e:
+        logger.error("pgvector schema check failed", error=str(e))
+
+    try:
+        import torch
+        if torch.cuda.is_available():
+            logger.info("GPU detected",
+                        name=torch.cuda.get_device_name(0))
+        else:
+            logger.warning("No GPU detected")
+    except ImportError:
+        logger.warning("torch not available")
+
+
+if __name__ == "__main__":
+    celery_app.start()

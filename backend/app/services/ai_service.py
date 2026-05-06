@@ -1,0 +1,989 @@
+"""
+ai_service.py
+-------------
+Streaming chat with unified RAG over PostgreSQL + pgvector.
+
+RAG pipeline per query:
+  1. Query rewriting  — abbreviation expansion + vague follow-up enrichment
+  2. Unified search   — pgvector ANN → BM25 → cross-encoder rerank (docs + web, parallel)
+  3. Context build    — assemble ranked chunks into LLM context block
+  4. Ollama stream    — full history + context → LLM → token stream
+"""
+
+import time
+import json
+import asyncio
+import re
+import httpx
+from typing import AsyncGenerator, Dict, List, Optional
+
+import structlog
+
+from app.core.config import settings
+from app.services.pdf_service import (
+    search_documents,
+    DOC_SCORE_THRESHOLD,
+    SOURCE_SCORE_THRESHOLD,
+)
+from app.services.web_search import search_web_content
+from app.services.embedding import embed_texts
+
+logger = structlog.get_logger()
+
+# ── Indian language support ───────────────────────────────────────────────────
+
+# Each entry: (unicode_start, unicode_end, language_name)
+INDIAN_SCRIPT_RANGES = [
+    (0x0900, 0x097F, "Hindi"),       # Devanagari  (covers Hindi, Marathi, Sanskrit)
+    (0x0980, 0x09FF, "Bengali"),
+    (0x0A00, 0x0A7F, "Punjabi"),     # Gurmukhi
+    (0x0A80, 0x0AFF, "Gujarati"),
+    (0x0B00, 0x0B7F, "Odia"),
+    (0x0B80, 0x0BFF, "Tamil"),
+    (0x0C00, 0x0C7F, "Telugu"),
+    (0x0C80, 0x0CFF, "Kannada"),
+    (0x0D00, 0x0D7F, "Malayalam"),
+    (0x0600, 0x06FF, "Urdu"),        # Arabic script
+]
+
+# Supported Indian languages and their keyword aliases for translation detection
+INDIAN_LANGUAGES = {
+    "Hindi":      ["hindi", "हिंदी"],
+    "Tamil":      ["tamil", "தமிழ்", "தமிழில்"],
+    "Telugu":     ["telugu", "తెలుగు"],
+    "Kannada":    ["kannada", "ಕನ್ನಡ"],
+    "Malayalam":  ["malayalam", "മലയാളം"],
+    "Bengali":    ["bengali", "বাংলা"],
+    "Gujarati":   ["gujarati", "ગુજરાતી"],
+    "Punjabi":    ["punjabi", "ਪੰਜਾਬੀ"],
+    "Odia":       ["odia", "odiya", "oriya", "ଓଡ଼ିଆ"],
+    "Marathi":    ["marathi", "मराठी"],
+    "Urdu":       ["urdu", "اردو"],
+    "Sanskrit":   ["sanskrit", "संस्कृत"],
+    "Assamese":   ["assamese", "অসমীয়া"],
+    "Maithili":   ["maithili", "मैथिली"],
+}
+
+# Words/phrases that signal the user wants a translation
+TRANSLATE_TRIGGERS = [
+    "translate", "translation",
+    "in tamil", "to tamil",
+    "in hindi", "to hindi",
+    "in telugu", "to telugu",
+    "in kannada", "to kannada",
+    "in malayalam", "to malayalam",
+    "in bengali", "to bengali",
+    "in gujarati", "to gujarati",
+    "in punjabi", "to punjabi",
+    "in odia", "to odia",
+    "in oriya", "to oriya",
+    "in marathi", "to marathi",
+    "in urdu", "to urdu",
+    "in sanskrit", "to sanskrit",
+    "in assamese", "to assamese",
+    "தமிழில்", "தமிழில் சொல்",
+    "हिंदी में", "हिंदी में बताओ",
+]
+
+
+def detect_indian_language(text: str) -> Optional[str]:
+    """Return the dominant Indian language script found in text, or None."""
+    if not text:
+        return None
+    counts: Dict[str, int] = {}
+    for ch in text:
+        cp = ord(ch)
+        for start, end, lang in INDIAN_SCRIPT_RANGES:
+            if start <= cp <= end:
+                counts[lang] = counts.get(lang, 0) + 1
+                break
+    if not counts:
+        return None
+    dominant = max(counts, key=lambda k: counts[k])
+    return dominant if counts[dominant] >= 3 else None
+
+
+def detect_translation_request(message: str) -> Optional[str]:
+    """
+    Return target language name if the message is a translation request, else None.
+    Examples: "translate to Tamil", "previous answer in Hindi"
+    """
+    lower = message.lower()
+    if not any(trigger in lower for trigger in TRANSLATE_TRIGGERS):
+        return None
+    for lang_name, aliases in INDIAN_LANGUAGES.items():
+        if any(alias in lower for alias in aliases):
+            return lang_name
+    return None
+
+# ── System prompt ─────────────────────────────────────────────────────────────
+
+SYSTEM_PROMPT = (
+    "You are a document-specific AI assistant. You can ONLY answer using the provided document excerpts.\n\n"
+    
+    "CRITICAL RULES — STRICTLY ENFORCE:\n"
+    "  ⛔ NEVER use your general knowledge, training data, or information from the internet.\n"
+    "  ⛔ NEVER answer if the question is not covered in the provided document excerpts.\n"
+    "  ⛔ NEVER make assumptions or infer information beyond what is explicitly stated.\n"
+    "  ⛔ If the document does NOT contain the answer, you MUST refuse by saying:\n"
+    "     'I could not find information about this in your uploaded documents. Please check if the relevant document has been uploaded.'\n\n"
+
+    "CITATION RULES:\n"
+    "  - Always mention which document you're referencing (e.g., '[From Lease Agreement]' or '[From Policy Manual]').\n"
+    "  - When quoting directly, use blockquotes: > quote text here\n"
+    "  - Cite page numbers or section numbers when available.\n\n"
+
+    "FORMATTING RULES — apply these based on what the content needs:\n\n"
+
+    "HEADINGS\n"
+    "  Use ## for main sections, ### for sub-sections when the answer has multiple distinct parts.\n\n"
+
+    "TEXT EMPHASIS\n"
+    "  **bold**      — key terms, policy names, important rules, deadlines, names\n"
+    "  *italic*      — definitions, document titles, mild emphasis\n"
+    "  <u>underline</u> — critical warnings or must-not-miss information\n"
+    "  ***bold italic*** — the single most important statement in the whole answer\n\n"
+
+    "LISTS\n"
+    "  - Bullet list  — items, features, requirements with no fixed order\n"
+    "  1. Numbered list — steps, procedures, priority-ordered items\n"
+    "  Nest sub-bullets under a main bullet when a point has detail.\n\n"
+
+    "TABLES\n"
+    "  Use a Markdown table whenever presenting: comparisons, multiple attributes,\n"
+    "  entitlements, schedules, or any data that fits rows and columns.\n"
+    "  Format:\n"
+    "  | Header 1 | Header 2 | Header 3 |\n"
+    "  |----------|----------|----------|\n"
+    "  | value    | value    | value    |\n\n"
+
+    "OTHER ELEMENTS\n"
+    "  `backtick`   — form names, system names, technical references\n"
+    "  > blockquote — when directly quoting policy text word for word\n"
+    "  ---          — horizontal rule to visually separate major sections\n\n"
+
+    "FORMATTING RULES YOU MUST FOLLOW:\n"
+    "  - NEVER write a wall of plain unformatted text.\n"
+    "  - Choose the format that best fits the content — not every answer needs every element.\n"
+    "  - A simple fact can be one sentence; a multi-policy comparison needs a table.\n"
+    "  - Start directly with the answer — no openers like 'Sure!' or 'Great question!'.\n"
+)
+
+# ── Model catalogue ───────────────────────────────────────────────────────────
+
+RECOMMENDED_MODELS = [
+    # ── Ollama Hub ─────────────────────────────────────────────────────────────
+    # Llama 3.x
+    {"hub": "ollama", "name": "llama3.2:1b",       "display_name": "Llama 3.2 (1B)",        "description": "Ultra-fast, minimal RAM. Great for simple lookups.",                           "size_gb": 0.8,   "category": "fast",      "recommended_for": ["general"],                                 "context_length": 128000, "tags": ["ultra-fast", "minimal", "meta"]},
+    {"hub": "ollama", "name": "llama3.2",           "display_name": "Llama 3.2 (3B)",        "description": "Fast, lightweight. Best for quick Q&A on short documents.",                    "size_gb": 2.0,   "category": "fast",      "recommended_for": ["policy", "lease", "general"],              "context_length": 128000, "tags": ["fast", "lightweight", "default", "meta"]},
+    {"hub": "ollama", "name": "llama3.1:8b",        "display_name": "Llama 3.1 (8B)",        "description": "Excellent balance of speed and quality for document analysis.",                "size_gb": 4.7,   "category": "balanced",  "recommended_for": ["policy", "lease", "contract", "invoice"],  "context_length": 128000, "tags": ["balanced", "popular", "meta"]},
+    {"hub": "ollama", "name": "llama3.1:70b",       "display_name": "Llama 3.1 (70B)",       "description": "Near-GPT4 quality. Best for complex legal and contract analysis.",             "size_gb": 40.0,  "category": "powerful",  "recommended_for": ["contract", "legal", "complex"],            "context_length": 128000, "tags": ["powerful", "best-quality", "meta"]},
+    {"hub": "ollama", "name": "llama3.1:405b",      "display_name": "Llama 3.1 (405B)",      "description": "Largest Llama 3.1 — frontier-class quality for enterprise use.",               "size_gb": 231.0, "category": "powerful",  "recommended_for": ["enterprise", "complex"],                   "context_length": 128000, "tags": ["powerful", "frontier", "meta"]},
+    {"hub": "ollama", "name": "llama3.3",           "display_name": "Llama 3.3 (70B)",       "description": "Latest Llama — best instruction following and document reasoning.",             "size_gb": 43.0,  "category": "powerful",  "recommended_for": ["contract", "legal", "policy"],             "context_length": 128000, "tags": ["powerful", "latest", "meta"]},
+    {"hub": "ollama", "name": "llama3:8b",          "display_name": "Llama 3 (8B)",          "description": "Meta Llama 3 8B — solid balanced model for general tasks.",                    "size_gb": 4.7,   "category": "balanced",  "recommended_for": ["general", "policy"],                       "context_length": 8192,   "tags": ["balanced", "meta"]},
+    {"hub": "ollama", "name": "llama3:70b",         "display_name": "Llama 3 (70B)",         "description": "Meta Llama 3 70B — high quality for complex analysis.",                        "size_gb": 40.0,  "category": "powerful",  "recommended_for": ["complex", "legal"],                        "context_length": 8192,   "tags": ["powerful", "meta"]},
+    # Llama 2
+    {"hub": "ollama", "name": "llama2",             "display_name": "Llama 2 (7B)",          "description": "Meta Llama 2 7B — solid foundation model for general tasks.",                  "size_gb": 3.8,   "category": "balanced",  "recommended_for": ["general"],                                 "context_length": 4096,   "tags": ["balanced", "meta"]},
+    {"hub": "ollama", "name": "llama2:13b",         "display_name": "Llama 2 (13B)",         "description": "Llama 2 13B — better quality for document understanding.",                      "size_gb": 7.4,   "category": "balanced",  "recommended_for": ["general", "policy"],                       "context_length": 4096,   "tags": ["balanced", "meta"]},
+    {"hub": "ollama", "name": "llama2:70b",         "display_name": "Llama 2 (70B)",         "description": "Llama 2 70B — high quality for complex reasoning tasks.",                       "size_gb": 39.0,  "category": "powerful",  "recommended_for": ["complex", "legal"],                        "context_length": 4096,   "tags": ["powerful", "meta"]},
+    # Mistral
+    {"hub": "ollama", "name": "mistral",            "display_name": "Mistral (7B)",          "description": "Strong reasoning. Great for policy documents.",                                 "size_gb": 4.1,   "category": "balanced",  "recommended_for": ["policy", "general"],                       "context_length": 32000,  "tags": ["balanced", "reasoning", "mistral"]},
+    {"hub": "ollama", "name": "mistral-nemo",       "display_name": "Mistral Nemo (12B)",    "description": "Enhanced Mistral with long context. Ideal for large documents.",                "size_gb": 7.1,   "category": "balanced",  "recommended_for": ["policy", "lease", "contract"],             "context_length": 128000, "tags": ["long-context", "accurate", "mistral"]},
+    {"hub": "ollama", "name": "mistral-small",      "display_name": "Mistral Small (22B)",   "description": "Efficient high-quality model for enterprise document tasks.",                   "size_gb": 13.0,  "category": "powerful",  "recommended_for": ["contract", "legal", "policy"],             "context_length": 32000,  "tags": ["quality", "efficient", "mistral"]},
+    {"hub": "ollama", "name": "mixtral",            "display_name": "Mixtral 8x7B",          "description": "Mixture of Experts — high quality with efficient inference.",                   "size_gb": 26.0,  "category": "powerful",  "recommended_for": ["complex", "multilingual", "policy"],       "context_length": 32000,  "tags": ["moe", "multilingual", "mistral"]},
+    {"hub": "ollama", "name": "mixtral:8x22b",      "display_name": "Mixtral 8x22B",         "description": "Largest Mixtral MoE — top quality multilingual reasoning.",                     "size_gb": 80.0,  "category": "powerful",  "recommended_for": ["complex", "multilingual"],                 "context_length": 65536,  "tags": ["moe", "frontier", "mistral"]},
+    # Phi
+    {"hub": "ollama", "name": "phi3",               "display_name": "Phi-3 Mini (3.8B)",     "description": "Microsoft compact model. Low RAM requirement.",                                 "size_gb": 2.2,   "category": "fast",      "recommended_for": ["general", "policy"],                       "context_length": 128000, "tags": ["compact", "efficient", "microsoft"]},
+    {"hub": "ollama", "name": "phi3:medium",        "display_name": "Phi-3 Medium (14B)",    "description": "Excellent for structured document extraction.",                                 "size_gb": 8.5,   "category": "balanced",  "recommended_for": ["contract", "invoice"],                     "context_length": 128000, "tags": ["structured", "extraction", "microsoft"]},
+    {"hub": "ollama", "name": "phi3.5",             "display_name": "Phi-3.5 Mini (3.8B)",   "description": "Improved Phi-3 Mini with better reasoning and instruction following.",          "size_gb": 2.2,   "category": "fast",      "recommended_for": ["general", "policy"],                       "context_length": 128000, "tags": ["compact", "efficient", "microsoft"]},
+    {"hub": "ollama", "name": "phi4",               "display_name": "Phi-4 (14B)",           "description": "Microsoft Phi-4 — state-of-art small model for document analysis.",            "size_gb": 9.1,   "category": "balanced",  "recommended_for": ["contract", "analysis", "reasoning"],      "context_length": 16000,  "tags": ["quality", "microsoft", "reasoning"]},
+    {"hub": "ollama", "name": "phi4-mini",          "display_name": "Phi-4 Mini (3.8B)",     "description": "Compact Phi-4 — fastest Microsoft model, ideal for simple tasks.",             "size_gb": 2.5,   "category": "fast",      "recommended_for": ["general", "quick"],                        "context_length": 16000,  "tags": ["fast", "microsoft"]},
+    # Gemma
+    {"hub": "ollama", "name": "gemma",              "display_name": "Gemma (2B)",            "description": "Google Gemma 2B — compact model for general tasks.",                           "size_gb": 1.6,   "category": "fast",      "recommended_for": ["general"],                                 "context_length": 8192,   "tags": ["fast", "google"]},
+    {"hub": "ollama", "name": "gemma:7b",           "display_name": "Gemma (7B)",            "description": "Google Gemma 7B — balanced quality for document tasks.",                        "size_gb": 5.0,   "category": "balanced",  "recommended_for": ["general", "policy"],                       "context_length": 8192,   "tags": ["balanced", "google"]},
+    {"hub": "ollama", "name": "gemma2:2b",          "display_name": "Gemma 2 (2B)",          "description": "Google lightweight model. Fast for short docs.",                                "size_gb": 1.6,   "category": "fast",      "recommended_for": ["general"],                                 "context_length": 8192,   "tags": ["fast", "google"]},
+    {"hub": "ollama", "name": "gemma2:9b",          "display_name": "Gemma 2 (9B)",          "description": "Google mid-size model. Great for document understanding.",                       "size_gb": 5.5,   "category": "balanced",  "recommended_for": ["policy", "lease"],                         "context_length": 8192,   "tags": ["quality", "google"]},
+    {"hub": "ollama", "name": "gemma2:27b",         "display_name": "Gemma 2 (27B)",         "description": "Google large Gemma 2 — high quality for complex document analysis.",            "size_gb": 16.0,  "category": "powerful",  "recommended_for": ["contract", "legal", "analysis"],           "context_length": 8192,   "tags": ["quality", "powerful", "google"]},
+    {"hub": "ollama", "name": "gemma3:1b",          "display_name": "Gemma 3 (1B)",          "description": "Smallest Gemma 3 — ultra-light for quick tasks.",                               "size_gb": 0.8,   "category": "fast",      "recommended_for": ["general"],                                 "context_length": 32000,  "tags": ["ultra-fast", "google", "latest"]},
+    {"hub": "ollama", "name": "gemma3:4b",          "display_name": "Gemma 3 (4B)",          "description": "Compact Gemma 3 — great balance of size and quality.",                          "size_gb": 2.5,   "category": "fast",      "recommended_for": ["general", "policy"],                       "context_length": 128000, "tags": ["fast", "google", "latest"]},
+    {"hub": "ollama", "name": "gemma3:12b",         "display_name": "Gemma 3 (12B)",         "description": "Google Gemma 3 12B — excellent multilingual document analysis.",                "size_gb": 7.5,   "category": "balanced",  "recommended_for": ["policy", "multilingual"],                  "context_length": 128000, "tags": ["balanced", "multilingual", "google", "latest"]},
+    {"hub": "ollama", "name": "gemma3:27b",         "display_name": "Gemma 3 (27B)",         "description": "Largest Gemma 3 — top quality instruction following.",                          "size_gb": 17.0,  "category": "powerful",  "recommended_for": ["contract", "legal"],                       "context_length": 128000, "tags": ["powerful", "google", "latest"]},
+    # Qwen 2.5
+    {"hub": "ollama", "name": "qwen2.5:0.5b",       "display_name": "Qwen 2.5 (0.5B)",       "description": "Alibaba ultra-lightweight model. Minimal RAM.",                                 "size_gb": 0.4,   "category": "fast",      "recommended_for": ["general"],                                 "context_length": 32000,  "tags": ["ultra-fast", "qwen"]},
+    {"hub": "ollama", "name": "qwen2.5:1.5b",       "display_name": "Qwen 2.5 (1.5B)",       "description": "Alibaba compact model. Fast for simple tasks.",                                 "size_gb": 1.0,   "category": "fast",      "recommended_for": ["general"],                                 "context_length": 32000,  "tags": ["fast", "qwen"]},
+    {"hub": "ollama", "name": "qwen2.5:3b",         "display_name": "Qwen 2.5 (3B)",         "description": "Small Qwen 2.5 — good for low-resource environments.",                         "size_gb": 2.0,   "category": "fast",      "recommended_for": ["general", "policy"],                       "context_length": 32000,  "tags": ["fast", "qwen"]},
+    {"hub": "ollama", "name": "qwen2.5:7b",         "display_name": "Qwen 2.5 (7B)",         "description": "Excellent multilingual support. Great for non-English documents.",              "size_gb": 4.7,   "category": "balanced",  "recommended_for": ["multilingual", "general"],                 "context_length": 128000, "tags": ["multilingual", "balanced", "qwen"]},
+    {"hub": "ollama", "name": "qwen2.5:14b",        "display_name": "Qwen 2.5 (14B)",        "description": "High quality multilingual document analysis.",                                  "size_gb": 9.0,   "category": "powerful",  "recommended_for": ["multilingual", "contract"],                "context_length": 128000, "tags": ["multilingual", "quality", "qwen"]},
+    {"hub": "ollama", "name": "qwen2.5:32b",        "display_name": "Qwen 2.5 (32B)",        "description": "Large Qwen — near-frontier quality multilingual reasoning.",                    "size_gb": 20.0,  "category": "powerful",  "recommended_for": ["multilingual", "contract", "legal"],       "context_length": 128000, "tags": ["multilingual", "powerful", "qwen"]},
+    {"hub": "ollama", "name": "qwen2.5:72b",        "display_name": "Qwen 2.5 (72B)",        "description": "Alibaba flagship 72B — top multilingual quality.",                              "size_gb": 47.0,  "category": "powerful",  "recommended_for": ["multilingual", "enterprise"],              "context_length": 128000, "tags": ["multilingual", "frontier", "qwen"]},
+    # Qwen 3
+    {"hub": "ollama", "name": "qwen3:0.6b",         "display_name": "Qwen 3 (0.6B)",         "description": "Alibaba's latest tiny model with built-in thinking mode.",                     "size_gb": 0.5,   "category": "fast",      "recommended_for": ["general"],                                 "context_length": 32000,  "tags": ["ultra-fast", "qwen", "latest"]},
+    {"hub": "ollama", "name": "qwen3:1.7b",         "display_name": "Qwen 3 (1.7B)",         "description": "Small Qwen 3 with chain-of-thought reasoning capability.",                     "size_gb": 1.4,   "category": "fast",      "recommended_for": ["general"],                                 "context_length": 32000,  "tags": ["fast", "qwen", "latest"]},
+    {"hub": "ollama", "name": "qwen3:4b",           "display_name": "Qwen 3 (4B)",           "description": "Compact Qwen 3 — efficient reasoning and multilingual support.",                "size_gb": 2.6,   "category": "fast",      "recommended_for": ["general", "multilingual"],                 "context_length": 32000,  "tags": ["fast", "qwen", "latest"]},
+    {"hub": "ollama", "name": "qwen3:8b",           "display_name": "Qwen 3 (8B)",           "description": "Qwen 3 8B — strong reasoning for document analysis.",                          "size_gb": 5.2,   "category": "balanced",  "recommended_for": ["policy", "contract", "multilingual"],      "context_length": 128000, "tags": ["balanced", "qwen", "latest"]},
+    {"hub": "ollama", "name": "qwen3:14b",          "display_name": "Qwen 3 (14B)",          "description": "Qwen 3 14B — excellent reasoning and long-context understanding.",               "size_gb": 9.3,   "category": "powerful",  "recommended_for": ["contract", "legal", "multilingual"],       "context_length": 128000, "tags": ["powerful", "qwen", "latest"]},
+    {"hub": "ollama", "name": "qwen3:32b",          "display_name": "Qwen 3 (32B)",          "description": "Large Qwen 3 — frontier quality chain-of-thought reasoning.",                   "size_gb": 20.0,  "category": "powerful",  "recommended_for": ["complex", "legal", "multilingual"],        "context_length": 128000, "tags": ["powerful", "reasoning", "qwen", "latest"]},
+    # DeepSeek
+    {"hub": "ollama", "name": "deepseek-r1:1.5b",   "display_name": "DeepSeek R1 (1.5B)",    "description": "Smallest R1 distilled — fast reasoning with minimal RAM.",                     "size_gb": 1.1,   "category": "reasoning", "recommended_for": ["reasoning", "general"],                    "context_length": 32000,  "tags": ["reasoning", "fast", "deepseek"]},
+    {"hub": "ollama", "name": "deepseek-r1:7b",     "display_name": "DeepSeek R1 (7B)",      "description": "Strong reasoning. Excellent for complex contract analysis.",                    "size_gb": 4.7,   "category": "reasoning", "recommended_for": ["contract", "legal"],                       "context_length": 32000,  "tags": ["reasoning", "analysis", "deepseek"]},
+    {"hub": "ollama", "name": "deepseek-r1:8b",     "display_name": "DeepSeek R1 (8B)",      "description": "DeepSeek R1 8B distilled — efficient reasoning for document tasks.",           "size_gb": 5.0,   "category": "reasoning", "recommended_for": ["contract", "legal"],                       "context_length": 128000, "tags": ["reasoning", "deepseek"]},
+    {"hub": "ollama", "name": "deepseek-r1:14b",    "display_name": "DeepSeek R1 (14B)",     "description": "Best reasoning for legal and complex policy interpretation.",                    "size_gb": 9.0,   "category": "reasoning", "recommended_for": ["contract", "legal", "policy"],             "context_length": 32000,  "tags": ["reasoning", "powerful", "deepseek"]},
+    {"hub": "ollama", "name": "deepseek-r1:32b",    "display_name": "DeepSeek R1 (32B)",     "description": "Deep reasoning for the most complex enterprise documents.",                      "size_gb": 20.0,  "category": "reasoning", "recommended_for": ["complex", "legal", "enterprise"],          "context_length": 128000, "tags": ["reasoning", "powerful", "deepseek"]},
+    {"hub": "ollama", "name": "deepseek-r1:70b",    "display_name": "DeepSeek R1 (70B)",     "description": "Frontier reasoning — best local model for enterprise legal analysis.",          "size_gb": 43.0,  "category": "reasoning", "recommended_for": ["enterprise", "legal", "complex"],          "context_length": 128000, "tags": ["reasoning", "frontier", "deepseek"]},
+    {"hub": "ollama", "name": "deepseek-v2.5",      "display_name": "DeepSeek V2.5",         "description": "DeepSeek V2.5 — improved reasoning and instruction following.",                 "size_gb": 143.0, "category": "reasoning", "recommended_for": ["complex", "enterprise"],                   "context_length": 128000, "tags": ["reasoning", "powerful", "deepseek"]},
+    # Code models
+    {"hub": "ollama", "name": "codellama:7b",       "display_name": "Code Llama (7B)",       "description": "Specialized for code. Useful for technical document analysis.",                 "size_gb": 3.8,   "category": "code",      "recommended_for": ["technical", "code"],                       "context_length": 16000,  "tags": ["code", "technical", "meta"]},
+    {"hub": "ollama", "name": "codellama:13b",      "display_name": "Code Llama (13B)",      "description": "Larger Code Llama — better code analysis and generation quality.",              "size_gb": 7.4,   "category": "code",      "recommended_for": ["technical", "code"],                       "context_length": 16000,  "tags": ["code", "technical", "meta"]},
+    {"hub": "ollama", "name": "codellama:34b",      "display_name": "Code Llama (34B)",      "description": "Large Code Llama — expert-level technical document analysis.",                  "size_gb": 19.0,  "category": "code",      "recommended_for": ["technical", "code"],                       "context_length": 16000,  "tags": ["code", "powerful", "meta"]},
+    {"hub": "ollama", "name": "codegemma:2b",       "display_name": "CodeGemma (2B)",        "description": "Google compact code model. Fast for code-heavy documents.",                     "size_gb": 1.6,   "category": "code",      "recommended_for": ["technical", "code"],                       "context_length": 8192,   "tags": ["code", "fast", "google"]},
+    {"hub": "ollama", "name": "codegemma:7b",       "display_name": "CodeGemma (7B)",        "description": "Google 7B code model — balanced quality for technical documents.",              "size_gb": 5.0,   "category": "code",      "recommended_for": ["technical", "code"],                       "context_length": 8192,   "tags": ["code", "balanced", "google"]},
+    {"hub": "ollama", "name": "starcoder2:3b",      "display_name": "StarCoder2 (3B)",       "description": "BigCode StarCoder2 3B — fast open-source code model.",                         "size_gb": 1.9,   "category": "code",      "recommended_for": ["technical", "code"],                       "context_length": 16000,  "tags": ["code", "fast", "bigcode"]},
+    {"hub": "ollama", "name": "starcoder2:7b",      "display_name": "StarCoder2 (7B)",       "description": "BigCode StarCoder2 7B — balanced quality code analysis.",                       "size_gb": 4.0,   "category": "code",      "recommended_for": ["technical", "code"],                       "context_length": 16000,  "tags": ["code", "balanced", "bigcode"]},
+    {"hub": "ollama", "name": "starcoder2:15b",     "display_name": "StarCoder2 (15B)",      "description": "BigCode StarCoder2 15B — high quality code understanding.",                     "size_gb": 9.1,   "category": "code",      "recommended_for": ["technical", "code"],                       "context_length": 16000,  "tags": ["code", "quality", "bigcode"]},
+    {"hub": "ollama", "name": "qwen2.5-coder:1.5b", "display_name": "Qwen2.5 Coder (1.5B)", "description": "Alibaba compact code model — great for limited hardware.",                     "size_gb": 1.0,   "category": "code",      "recommended_for": ["technical", "code"],                       "context_length": 32000,  "tags": ["code", "fast", "qwen"]},
+    {"hub": "ollama", "name": "qwen2.5-coder:7b",   "display_name": "Qwen2.5 Coder (7B)",   "description": "State-of-art 7B code model by Alibaba for technical tasks.",                   "size_gb": 4.7,   "category": "code",      "recommended_for": ["technical", "code"],                       "context_length": 128000, "tags": ["code", "balanced", "qwen"]},
+    {"hub": "ollama", "name": "qwen2.5-coder:14b",  "display_name": "Qwen2.5 Coder (14B)",  "description": "Alibaba 14B code model — top quality code analysis and generation.",           "size_gb": 9.0,   "category": "code",      "recommended_for": ["technical", "code"],                       "context_length": 128000, "tags": ["code", "quality", "qwen"]},
+    {"hub": "ollama", "name": "qwen2.5-coder:32b",  "display_name": "Qwen2.5 Coder (32B)",  "description": "Largest Qwen code model — frontier quality for technical docs.",                "size_gb": 20.0,  "category": "code",      "recommended_for": ["technical", "code", "enterprise"],         "context_length": 128000, "tags": ["code", "powerful", "qwen"]},
+    {"hub": "ollama", "name": "codestral",          "display_name": "Codestral (22B)",       "description": "Mistral's dedicated code model — high quality for all languages.",             "size_gb": 13.0,  "category": "code",      "recommended_for": ["technical", "code"],                       "context_length": 32000,  "tags": ["code", "quality", "mistral"]},
+    {"hub": "ollama", "name": "deepseek-coder-v2",  "display_name": "DeepSeek Coder V2",     "description": "DeepSeek code model — excellent for technical document analysis.",             "size_gb": 8.9,   "category": "code",      "recommended_for": ["technical", "code"],                       "context_length": 128000, "tags": ["code", "deepseek", "quality"]},
+    # Powerful / Command
+    {"hub": "ollama", "name": "command-r",          "display_name": "Command R (35B)",       "description": "Cohere model optimized for RAG and long-context retrieval.",                    "size_gb": 20.0,  "category": "powerful",  "recommended_for": ["rag", "policy", "contract"],               "context_length": 128000, "tags": ["rag-optimized", "cohere"]},
+    {"hub": "ollama", "name": "command-r-plus",     "display_name": "Command R+ (104B)",     "description": "Cohere's best model — frontier RAG and enterprise document analysis.",         "size_gb": 59.0,  "category": "powerful",  "recommended_for": ["rag", "enterprise", "contract"],           "context_length": 128000, "tags": ["rag-optimized", "frontier", "cohere"]},
+    # Multilingual / Community
+    {"hub": "ollama", "name": "aya-expanse:8b",     "display_name": "Aya Expanse (8B)",      "description": "Cohere multilingual model — supports 23+ languages.",                          "size_gb": 5.0,   "category": "balanced",  "recommended_for": ["multilingual"],                            "context_length": 8192,   "tags": ["multilingual", "cohere"]},
+    {"hub": "ollama", "name": "aya-expanse:32b",    "display_name": "Aya Expanse (32B)",     "description": "Cohere's best multilingual model — 23+ languages, high quality.",              "size_gb": 19.0,  "category": "powerful",  "recommended_for": ["multilingual", "enterprise"],              "context_length": 8192,   "tags": ["multilingual", "cohere"]},
+    {"hub": "ollama", "name": "solar",              "display_name": "Solar (10.7B)",         "description": "Upstage Solar — strong instruction following for document tasks.",              "size_gb": 6.1,   "category": "balanced",  "recommended_for": ["general", "policy"],                       "context_length": 4096,   "tags": ["balanced", "upstage"]},
+    {"hub": "ollama", "name": "neural-chat",        "display_name": "Neural Chat (7B)",      "description": "Intel-optimized model for conversational document Q&A.",                       "size_gb": 4.1,   "category": "fast",      "recommended_for": ["general", "Q&A"],                          "context_length": 8192,   "tags": ["fast", "intel"]},
+    {"hub": "ollama", "name": "zephyr",             "display_name": "Zephyr (7B)",           "description": "HuggingFace Zephyr — strong instruction-following for documents.",             "size_gb": 4.1,   "category": "balanced",  "recommended_for": ["general", "policy"],                       "context_length": 32000,  "tags": ["balanced", "huggingface"]},
+    {"hub": "ollama", "name": "openhermes",         "display_name": "OpenHermes (7B)",       "description": "Nous Research instruction-tuned Mistral for Q&A tasks.",                      "size_gb": 4.1,   "category": "balanced",  "recommended_for": ["general", "Q&A"],                          "context_length": 8192,   "tags": ["balanced", "nous"]},
+    {"hub": "ollama", "name": "hermes3",            "display_name": "Hermes 3 (8B)",         "description": "Nous Research Hermes 3 — improved reasoning and structured output.",           "size_gb": 5.0,   "category": "balanced",  "recommended_for": ["general", "reasoning"],                    "context_length": 128000, "tags": ["balanced", "reasoning", "nous"]},
+    {"hub": "ollama", "name": "dolphin3",           "display_name": "Dolphin 3 (8B)",        "description": "Uncensored Llama 3.1 fine-tune — direct document analysis.",                   "size_gb": 5.0,   "category": "balanced",  "recommended_for": ["general"],                                 "context_length": 128000, "tags": ["balanced"]},
+    {"hub": "ollama", "name": "vicuna",             "display_name": "Vicuna (7B)",           "description": "UC Berkeley Vicuna — early instruction-tuned open model.",                     "size_gb": 3.8,   "category": "balanced",  "recommended_for": ["general"],                                 "context_length": 4096,   "tags": ["balanced"]},
+    {"hub": "ollama", "name": "tinyllama",          "display_name": "TinyLlama (1.1B)",      "description": "Ultra-compact 1.1B model — fastest inference, minimal RAM.",                   "size_gb": 0.6,   "category": "fast",      "recommended_for": ["general"],                                 "context_length": 2048,   "tags": ["ultra-fast", "minimal"]},
+    {"hub": "ollama", "name": "smollm2:135m",       "display_name": "SmolLM2 (135M)",        "description": "HuggingFace's smallest model — runs on any hardware.",                         "size_gb": 0.1,   "category": "fast",      "recommended_for": ["general"],                                 "context_length": 2048,   "tags": ["ultra-fast", "minimal", "huggingface"]},
+    {"hub": "ollama", "name": "smollm2:360m",       "display_name": "SmolLM2 (360M)",        "description": "Small but capable — great for low-resource deployments.",                      "size_gb": 0.2,   "category": "fast",      "recommended_for": ["general"],                                 "context_length": 2048,   "tags": ["ultra-fast", "minimal", "huggingface"]},
+    {"hub": "ollama", "name": "smollm2:1.7b",       "display_name": "SmolLM2 (1.7B)",        "description": "HuggingFace SmolLM2 — best quality in the tiny size class.",                  "size_gb": 1.0,   "category": "fast",      "recommended_for": ["general"],                                 "context_length": 8192,   "tags": ["fast", "huggingface"]},
+    {"hub": "ollama", "name": "granite3-dense:2b",  "display_name": "Granite 3 Dense (2B)",  "description": "IBM Granite 3 — enterprise-focused compact model.",                            "size_gb": 1.6,   "category": "fast",      "recommended_for": ["general", "policy"],                       "context_length": 128000, "tags": ["enterprise", "ibm", "fast"]},
+    {"hub": "ollama", "name": "granite3-dense:8b",  "display_name": "Granite 3 Dense (8B)",  "description": "IBM Granite 3 8B — reliable enterprise document analysis.",                    "size_gb": 5.0,   "category": "balanced",  "recommended_for": ["policy", "contract"],                      "context_length": 128000, "tags": ["enterprise", "ibm", "balanced"]},
+    {"hub": "ollama", "name": "wizardlm2",          "display_name": "WizardLM2 (7B)",        "description": "WizardLM2 — strong instruction following and complex reasoning.",               "size_gb": 4.1,   "category": "balanced",  "recommended_for": ["general", "reasoning"],                    "context_length": 8192,   "tags": ["balanced", "reasoning"]},
+    {"hub": "ollama", "name": "internlm2:7b",       "display_name": "InternLM2 (7B)",        "description": "Shanghai AI Lab model — strong for multilingual document tasks.",              "size_gb": 4.5,   "category": "balanced",  "recommended_for": ["multilingual", "general"],                 "context_length": 200000, "tags": ["multilingual", "long-context"]},
+    {"hub": "ollama", "name": "yi:6b",              "display_name": "Yi (6B)",               "description": "01.AI Yi 6B — strong multilingual, especially Chinese documents.",             "size_gb": 3.5,   "category": "fast",      "recommended_for": ["multilingual", "general"],                 "context_length": 4096,   "tags": ["multilingual", "fast"]},
+    {"hub": "ollama", "name": "yi:34b",             "display_name": "Yi (34B)",              "description": "01.AI Yi 34B — high quality multilingual model.",                              "size_gb": 19.0,  "category": "powerful",  "recommended_for": ["multilingual", "complex"],                 "context_length": 4096,   "tags": ["multilingual", "powerful"]},
+    # Vision / Multimodal
+    {"hub": "ollama", "name": "llava:7b",           "display_name": "LLaVA (7B)",            "description": "Vision-language model. Analyze images and visual document content.",           "size_gb": 4.7,   "category": "vision",    "recommended_for": ["images", "visual"],                        "context_length": 4096,   "tags": ["vision", "multimodal"]},
+    {"hub": "ollama", "name": "llava:13b",          "display_name": "LLaVA (13B)",           "description": "Larger LLaVA — better visual understanding for image-heavy documents.",        "size_gb": 8.0,   "category": "vision",    "recommended_for": ["images", "visual"],                        "context_length": 4096,   "tags": ["vision", "multimodal"]},
+    {"hub": "ollama", "name": "moondream",          "display_name": "Moondream (1.8B)",      "description": "Tiny vision model for image understanding. Minimal RAM required.",              "size_gb": 1.7,   "category": "vision",    "recommended_for": ["images", "visual"],                        "context_length": 2048,   "tags": ["vision", "fast", "multimodal"]},
+    {"hub": "ollama", "name": "llava-llama3",       "display_name": "LLaVA Llama 3 (8B)",   "description": "LLaVA on Llama 3 — modern vision model for image and document analysis.",     "size_gb": 5.5,   "category": "vision",    "recommended_for": ["images", "visual"],                        "context_length": 128000, "tags": ["vision", "meta", "multimodal"]},
+    {"hub": "ollama", "name": "llava-phi3",         "display_name": "LLaVA Phi-3 (3.8B)",   "description": "LLaVA on Phi-3 — compact multimodal model for limited hardware.",              "size_gb": 2.9,   "category": "vision",    "recommended_for": ["images", "visual"],                        "context_length": 128000, "tags": ["vision", "compact", "multimodal"]},
+    {"hub": "ollama", "name": "bakllava",           "display_name": "BakLLaVA (7B)",         "description": "Mistral-based vision model — good for mixed image/text documents.",           "size_gb": 4.8,   "category": "vision",    "recommended_for": ["images", "visual"],                        "context_length": 4096,   "tags": ["vision", "multimodal", "mistral"]},
+    # Embedding models
+    {"hub": "ollama", "name": "nomic-embed-text",   "display_name": "Nomic Embed Text",      "description": "Embedding model for semantic search (required for RAG).",                      "size_gb": 0.3,   "category": "embedding", "recommended_for": ["rag", "search"],                           "context_length": 8192,   "tags": ["embedding", "required"]},
+    {"hub": "ollama", "name": "mxbai-embed-large",  "display_name": "MxBai Embed Large",     "description": "High-quality embedding model. Great alternative for RAG pipelines.",           "size_gb": 0.7,   "category": "embedding", "recommended_for": ["rag", "search"],                           "context_length": 512,    "tags": ["embedding", "quality"]},
+    {"hub": "ollama", "name": "snowflake-arctic-embed", "display_name": "Snowflake Arctic Embed", "description": "Snowflake's high-quality embedding model for retrieval tasks.",            "size_gb": 0.2,   "category": "embedding", "recommended_for": ["rag", "search"],                           "context_length": 512,    "tags": ["embedding", "quality"]},
+    {"hub": "ollama", "name": "all-minilm",         "display_name": "All-MiniLM",            "description": "Microsoft MiniLM — tiny, fast embedding model for RAG.",                       "size_gb": 0.05,  "category": "embedding", "recommended_for": ["rag", "search"],                           "context_length": 512,    "tags": ["embedding", "fast", "microsoft"]},
+    {"hub": "ollama", "name": "bge-m3",             "display_name": "BGE-M3",                "description": "BAAI multilingual embedding — high-quality retrieval in many languages.",      "size_gb": 1.2,   "category": "embedding", "recommended_for": ["rag", "multilingual", "search"],           "context_length": 8192,   "tags": ["embedding", "multilingual"]},
+    # ── HuggingFace Hub (via Ollama hf.co/ prefix) ───────────────────────────
+    {"hub": "huggingface", "name": "hf.co/bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M",          "display_name": "Llama 3.2 3B Instruct (Q4)",        "description": "Meta Llama 3.2 3B — fast instruction-tuned model, good for Q&A.",             "size_gb": 2.0,  "category": "fast",      "recommended_for": ["general", "Q&A"],                        "context_length": 128000, "tags": ["fast", "meta", "instruct"],    "hf_repo": "bartowski/Llama-3.2-3B-Instruct-GGUF"},
+    {"hub": "huggingface", "name": "hf.co/bartowski/Meta-Llama-3.1-8B-Instruct-GGUF:Q4_K_M",     "display_name": "Llama 3.1 8B Instruct (Q4)",        "description": "Meta Llama 3.1 8B — great balance of speed and quality for documents.",      "size_gb": 4.9,  "category": "balanced",  "recommended_for": ["policy", "contract", "general"],         "context_length": 128000, "tags": ["balanced", "meta", "instruct"], "hf_repo": "bartowski/Meta-Llama-3.1-8B-Instruct-GGUF"},
+    {"hub": "huggingface", "name": "hf.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF:Q4_K_M",       "display_name": "Mistral 7B Instruct v0.3 (Q4)",     "description": "Mistral AI's 7B instruct model — strong reasoning and document analysis.",   "size_gb": 4.4,  "category": "balanced",  "recommended_for": ["policy", "legal", "general"],            "context_length": 32000,  "tags": ["reasoning", "mistral"],        "hf_repo": "bartowski/Mistral-7B-Instruct-v0.3-GGUF"},
+    {"hub": "huggingface", "name": "hf.co/bartowski/Phi-3.5-mini-instruct-GGUF:Q4_K_M",          "display_name": "Phi-3.5 Mini Instruct (Q4)",        "description": "Microsoft Phi-3.5 Mini — compact and efficient, great on low-end hardware.", "size_gb": 2.2,  "category": "fast",      "recommended_for": ["general", "policy"],                      "context_length": 128000, "tags": ["compact", "microsoft"],        "hf_repo": "bartowski/Phi-3.5-mini-instruct-GGUF"},
+    {"hub": "huggingface", "name": "hf.co/bartowski/gemma-2-9b-it-GGUF:Q4_K_M",                  "display_name": "Gemma 2 9B Instruct (Q4)",          "description": "Google Gemma 2 9B — excellent multilingual and document understanding.",     "size_gb": 5.5,  "category": "balanced",  "recommended_for": ["policy", "multilingual"],                 "context_length": 8192,   "tags": ["google", "multilingual"],      "hf_repo": "bartowski/gemma-2-9b-it-GGUF"},
+    {"hub": "huggingface", "name": "hf.co/bartowski/DeepSeek-R1-Distill-Qwen-7B-GGUF:Q4_K_M",   "display_name": "DeepSeek R1 Qwen 7B Distill (Q4)", "description": "DeepSeek R1 distilled — strong chain-of-thought reasoning for legal docs.",  "size_gb": 4.7,  "category": "reasoning", "recommended_for": ["contract", "legal", "reasoning"],        "context_length": 128000, "tags": ["reasoning", "deepseek"],       "hf_repo": "bartowski/DeepSeek-R1-Distill-Qwen-7B-GGUF"},
+    {"hub": "huggingface", "name": "hf.co/bartowski/Qwen2.5-7B-Instruct-GGUF:Q4_K_M",            "display_name": "Qwen 2.5 7B Instruct (Q4)",         "description": "Alibaba Qwen 2.5 7B — top multilingual model for non-English documents.",    "size_gb": 4.7,  "category": "balanced",  "recommended_for": ["multilingual", "general"],                "context_length": 128000, "tags": ["multilingual", "qwen"],        "hf_repo": "bartowski/Qwen2.5-7B-Instruct-GGUF"},
+    {"hub": "huggingface", "name": "hf.co/bartowski/Qwen2.5-14B-Instruct-GGUF:Q4_K_M",           "display_name": "Qwen 2.5 14B Instruct (Q4)",        "description": "Alibaba Qwen 2.5 14B — high quality multilingual document analysis.",       "size_gb": 8.9,  "category": "powerful",  "recommended_for": ["multilingual", "contract", "legal"],     "context_length": 128000, "tags": ["multilingual", "quality"],     "hf_repo": "bartowski/Qwen2.5-14B-Instruct-GGUF"},
+    {"hub": "huggingface", "name": "hf.co/bartowski/DeepSeek-R1-Distill-Llama-8B-GGUF:Q4_K_M",  "display_name": "DeepSeek R1 Llama 8B Distill (Q4)","description": "DeepSeek R1 Llama 8B distilled — efficient reasoning for contracts.",        "size_gb": 5.0,  "category": "reasoning", "recommended_for": ["contract", "legal"],                      "context_length": 128000, "tags": ["reasoning", "deepseek"],       "hf_repo": "bartowski/DeepSeek-R1-Distill-Llama-8B-GGUF"},
+    {"hub": "huggingface", "name": "hf.co/nomic-ai/nomic-embed-text-v1.5-GGUF:Q4_0",             "display_name": "Nomic Embed Text v1.5 (Q4)",        "description": "High-quality embedding model from HuggingFace for RAG pipelines.",           "size_gb": 0.3,  "category": "embedding", "recommended_for": ["rag", "search"],                         "context_length": 8192,   "tags": ["embedding", "nomic"],          "hf_repo": "nomic-ai/nomic-embed-text-v1.5-GGUF"},
+    {"hub": "huggingface", "name": "hf.co/bartowski/Mistral-Nemo-Instruct-2407-GGUF:Q4_K_M",     "display_name": "Mistral Nemo 12B (Q4)",             "description": "Mistral Nemo 12B — long context, excellent for large policy documents.",     "size_gb": 7.2,  "category": "balanced",  "recommended_for": ["policy", "lease", "long-context"],       "context_length": 128000, "tags": ["long-context", "mistral"],     "hf_repo": "bartowski/Mistral-Nemo-Instruct-2407-GGUF"},
+    {"hub": "huggingface", "name": "hf.co/bartowski/phi-4-GGUF:Q4_K_M",                          "display_name": "Phi-4 14B (Q4)",                    "description": "Microsoft Phi-4 14B — top quality reasoning with compact size.",            "size_gb": 9.1,  "category": "powerful",  "recommended_for": ["contract", "analysis", "reasoning"],     "context_length": 16000,  "tags": ["microsoft", "reasoning"],      "hf_repo": "bartowski/phi-4-GGUF"},
+    {"hub": "huggingface", "name": "hf.co/bartowski/gemma-2-2b-it-GGUF:Q4_K_M",                  "display_name": "Gemma 2 2B Instruct (Q4)",          "description": "Google Gemma 2 2B — ultra-fast, minimal RAM, great for quick lookups.",     "size_gb": 1.6,  "category": "fast",      "recommended_for": ["general"],                               "context_length": 8192,   "tags": ["fast", "google"],              "hf_repo": "bartowski/gemma-2-2b-it-GGUF"},
+]
+
+
+# ── Chunking strategy + model defaults ───────────────────────────────────────
+
+from app.core.runtime_config import runtime_cfg as _runtime_cfg
+
+def get_model_defaults(model_name: str) -> Dict:
+    """Return recommended chunk_size, chunk_overlap, and chunking_strategy for a model."""
+    name = (model_name or "").lower()
+    chunk_size, chunk_overlap = _runtime_cfg.chunk_settings_for_model(model_name)
+    # Sentence chunking is better for conversational/small models
+    if any(t in name for t in ["1b", "2b", "mini", "tiny", "gemma2:2b", "phi3"]):
+        strategy = "sentence"
+    elif any(t in name for t in ["70b", "14b", "command", "nemo", "deepseek", "qwen2.5:14b"]):
+        strategy = "recursive"
+    else:
+        strategy = "recursive"
+    return {
+        "chunk_size": chunk_size,
+        "chunk_overlap": chunk_overlap,
+        "chunking_strategy": strategy,
+    }
+
+
+# ── Live Hub browsing ─────────────────────────────────────────────────────────
+
+async def browse_ollama_hub(
+    query: str = "",
+    page: int = 1,
+    limit: int = 30,
+    installed_names: Optional[set] = None,
+) -> List[Dict]:
+    """Fetch live models from ollama.com search API; falls back to static list."""
+    installed_names = installed_names or set()
+    installed_base = {n.split(":")[0] for n in installed_names}
+    try:
+        async with httpx.AsyncClient(timeout=10, follow_redirects=True) as client:
+            r = await client.get(
+                "https://ollama.com/search",
+                params={"q": query, "p": page, "o": "popular"},
+                headers={"Accept": "application/json", "User-Agent": "DocuAI/1.0"},
+            )
+            if r.status_code == 200:
+                try:
+                    data = r.json()
+                    models = data if isinstance(data, list) else data.get("models", [])
+                    result = []
+                    for m in models[:limit]:
+                        name = m.get("name", "")
+                        base = name.split(":")[0]
+                        is_installed = name in installed_names or base in installed_base
+                        result.append({
+                            "hub": "ollama",
+                            "name": name,
+                            "display_name": m.get("display_name") or name,
+                            "description": m.get("description", ""),
+                            "size_gb": m.get("size_gb", 0),
+                            "category": _infer_category(name, m.get("tags", [])),
+                            "tags": m.get("tags", []),
+                            "recommended_for": [],
+                            "context_length": m.get("context_length"),
+                            "installed": is_installed,
+                            "pull_count": m.get("pull_count", 0),
+                        })
+                    if result:
+                        return result
+                except Exception:
+                    pass
+    except Exception as e:
+        logger.info("Ollama hub live fetch failed, using static", error=str(e))
+
+    # Fallback: static list filtered by hub
+    static = [m for m in RECOMMENDED_MODELS if m.get("hub") == "ollama"]
+    if query:
+        q = query.lower()
+        static = [m for m in static if q in m["name"].lower() or q in m.get("display_name", "").lower()]
+    for m in static:
+        base = m["name"].split(":")[0]
+        m = dict(m)
+        m["installed"] = m["name"] in installed_names or base in installed_base
+    return static[:limit]
+
+
+async def browse_huggingface_hub(
+    query: str = "",
+    page: int = 1,
+    limit: int = 30,
+    installed_names: Optional[set] = None,
+) -> List[Dict]:
+    """Fetch GGUF models from HuggingFace Hub API; falls back to static list."""
+    installed_names = installed_names or set()
+    installed_base = {n.split(":")[0] for n in installed_names}
+    try:
+        params: Dict = {
+            "filter": "gguf",
+            "sort": "downloads",
+            "limit": limit,
+            "full": "false",
+            "p": page - 1,
+        }
+        if query:
+            params["search"] = query
+        async with httpx.AsyncClient(timeout=10) as client:
+            r = await client.get(
+                "https://huggingface.co/api/models",
+                params=params,
+                headers={"User-Agent": "DocuAI/1.0"},
+            )
+            if r.status_code == 200:
+                raw = r.json()
+                result = []
+                for m in raw[:limit]:
+                    repo = m.get("modelId", "")
+                    ollama_name = f"hf.co/{repo}"
+                    is_installed = any(n.startswith(f"hf.co/{repo}") for n in installed_names)
+                    downloads = m.get("downloads", 0)
+                    result.append({
+                        "hub": "huggingface",
+                        "name": ollama_name,
+                        "display_name": repo.split("/")[-1].replace("-GGUF", ""),
+                        "description": f"GGUF model from HuggingFace. Downloads: {downloads:,}",
+                        "size_gb": 0,
+                        "category": _infer_category(repo, []),
+                        "tags": m.get("tags", [])[:6],
+                        "recommended_for": [],
+                        "context_length": None,
+                        "hf_repo": repo,
+                        "installed": is_installed,
+                        "downloads": downloads,
+                    })
+                if result:
+                    return result
+    except Exception as e:
+        logger.info("HuggingFace hub live fetch failed, using static", error=str(e))
+
+    # Fallback: static HF list
+    static = [m for m in RECOMMENDED_MODELS if m.get("hub") == "huggingface"]
+    if query:
+        q = query.lower()
+        static = [m for m in static if q in m["name"].lower() or q in m.get("display_name", "").lower()]
+    for m in static:
+        m["installed"] = m["name"] in installed_names or any(
+            n.startswith(m["name"].split(":")[0]) for n in installed_names
+        )
+    return static[:limit]
+
+
+def _infer_category(name: str, tags: list) -> str:
+    n = name.lower()
+    if "embed" in n:
+        return "embedding"
+    if any(t in n for t in ["llava", "moondream", "bakllava", "vision", "minicpm-v"]):
+        return "vision"
+    if any(t in n for t in ["codellama", "codegemma", "starcoder", "codestral", "deepseek-coder", "qwen2.5-coder", "qwen-coder"]):
+        return "code"
+    if any(t in n for t in ["deepseek-r1", "deepseek-r2", "reasoning", ":r1"]):
+        return "reasoning"
+    if any(t in n for t in ["70b", "72b", "34b", "32b", "27b", "command-r", "mixtral:8x", "405b", "671b"]):
+        return "powerful"
+    if any(t in n for t in ["0.5b", "0.6b", "1b", "1.1b", "1.5b", "1.7b", "1.8b", "2b", "3b", "3.8b", "4b", "mini", "tiny", "small", "135m", "360m"]):
+        return "fast"
+    return "balanced"
+
+
+# ── Ollama helpers ────────────────────────────────────────────────────────────
+
+async def _ollama_get(path: str, timeout: int = 10) -> Optional[dict]:
+    url = f"{settings.OLLAMA_HOST}{path}"
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as c:
+            r = await c.get(url)
+            if r.status_code == 200:
+                return r.json()
+    except httpx.ConnectError:
+        logger.error("Cannot connect to Ollama", url=url)
+    except Exception as e:
+        logger.error("Ollama request failed", error=str(e), url=url)
+    return None
+
+
+async def get_available_models() -> List[Dict]:
+    data = await _ollama_get("/api/tags")
+    if not data:
+        return []
+    installed = []
+    for m in data.get("models", []):
+        name       = m["name"]
+        size_bytes = m.get("size", 0)
+        details    = m.get("details", {})
+        base       = name.split(":")[0]
+        meta       = next(
+            (r for r in RECOMMENDED_MODELS if r["name"] == name or r["name"] == base), {}
+        )
+        hub = "huggingface" if name.startswith("hf.co/") else "ollama"
+        installed.append({
+            "name":            name,
+            "display_name":    meta.get("display_name", name),
+            "description":     meta.get("description", ""),
+            "size_gb":         round(size_bytes / 1e9, 1),
+            "size_bytes":      size_bytes,
+            "category":        meta.get("category", "other"),
+            "tags":            meta.get("tags", []),
+            "recommended_for": meta.get("recommended_for", []),
+            "context_length":  meta.get("context_length"),
+            "parameter_size":  details.get("parameter_size", ""),
+            "quantization":    details.get("quantization_level", ""),
+            "family":          details.get("family", ""),
+            "modified_at":     m.get("modified_at", ""),
+            "hub":             hub,
+            "installed":       True,
+        })
+    return installed
+
+
+async def get_model_names() -> List[str]:
+    return [m["name"] for m in await get_available_models()]
+
+
+def get_recommended_models(hub: Optional[str] = None) -> List[Dict]:
+    if hub:
+        return [m for m in RECOMMENDED_MODELS if m.get("hub") == hub]
+    return RECOMMENDED_MODELS
+
+
+async def pull_model_stream(model_name: str) -> AsyncGenerator[str, None]:
+    logger.info("Pulling model", model=model_name)
+    try:
+        async with httpx.AsyncClient(timeout=600) as client:
+            async with client.stream(
+                "POST",
+                f"{settings.OLLAMA_HOST}/api/pull",
+                json={"name": model_name, "stream": True},
+                timeout=600,
+            ) as response:
+                if response.status_code != 200:
+                    yield json.dumps({"type": "error", "message": f"HTTP {response.status_code}"})
+                    return
+                async for line in response.aiter_lines():
+                    if line:
+                        try:
+                            data      = json.loads(line)
+                            status    = data.get("status", "")
+                            total     = data.get("total", 0)
+                            completed = data.get("completed", 0)
+                            pct       = round(completed / total * 100, 1) if total > 0 else 0
+                            yield json.dumps({
+                                "type":      "progress",
+                                "status":    status,
+                                "total":     total,
+                                "completed": completed,
+                                "percent":   pct,
+                                "done":      status == "success",
+                            })
+                            if status == "success":
+                                return
+                        except json.JSONDecodeError:
+                            continue
+    except httpx.TimeoutException:
+        yield json.dumps({"type": "error", "message": "Pull timed out"})
+    except Exception as e:
+        logger.error("Pull stream error", error=str(e))
+        yield json.dumps({"type": "error", "message": str(e)})
+
+
+async def delete_model(model_name: str) -> bool:
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            r = await client.delete(
+                f"{settings.OLLAMA_HOST}/api/delete",
+                json={"name": model_name},
+            )
+            return r.status_code == 200
+    except Exception as e:
+        logger.error("Failed to delete model", error=str(e))
+        return False
+
+
+# ── Query rewriting ───────────────────────────────────────────────────────────
+
+def _expand_abbreviation(query: str, messages: List[Dict]) -> str:
+    """
+    If the query contains an abbreviation like CLAR, RTI, MPLAD,
+    scan conversation history for its expanded form and append it
+    so pgvector can match the full indexed text.
+
+    Example:
+      history has "Cantonment Land Administration Rules (CLAR) 1925"
+      query = "what is CLAR 1925?"
+      rewritten = "what is CLAR 1925? Cantonment Land Administration Rules 1925"
+    """
+    abbr_pattern = re.compile(r"\b[A-Z]{2,6}\b")
+    abbreviations = abbr_pattern.findall(query)
+    if not abbreviations:
+        return query
+
+    history_text = " ".join(
+        msg.get("content", "")
+        for msg in messages
+        if msg.get("role") in ("user", "assistant")
+    )
+
+    expansions = []
+    for abbr in abbreviations:
+        pattern = re.compile(
+            r"([A-Z][a-z]+(?:\s[A-Za-z]+){1,7})\s*\(" + re.escape(abbr) + r"\)"
+            r"|" + re.escape(abbr) + r"\s*\(([^)]{5,80})\)",
+            re.IGNORECASE,
+        )
+        match = pattern.search(history_text)
+        if match:
+            expansion = (match.group(1) or match.group(2) or "").strip()
+            if expansion and expansion.lower() not in query.lower():
+                expansions.append(expansion)
+                logger.info("Abbreviation expanded", abbr=abbr, expansion=expansion)
+
+    return (query + " " + " ".join(expansions)).strip() if expansions else query
+
+
+def _rewrite_query_with_history(messages: List[Dict]) -> str:
+    """
+    Two-stage query rewriting before pgvector search:
+      Stage 1 — Abbreviation expansion (CLAR → + Cantonment Land Administration Rules)
+      Stage 2 — Vague follow-up enrichment ("highlight rules" → prepend topic context)
+    """
+    user_message = ""
+    for msg in reversed(messages):
+        if msg["role"] == "user":
+            user_message = msg["content"]
+            break
+
+    if not user_message:
+        return user_message
+
+    # Stage 1
+    query = _expand_abbreviation(user_message, messages)
+
+    # Stage 2 — only if query is still short and vague
+    words    = query.strip().split()
+    is_specific_reference = bool(re.search(r'\b(section|clause|article|rule|sec)\s*\d+', query, re.I))
+    is_vague = len(words) <= 10 and not any(
+        w[0].isupper() for w in words if len(w) > 3
+    )
+
+    if not is_vague or is_specific_reference:
+        return query
+
+    snippets: List[str] = []
+    for msg in reversed(messages[:-1]):
+        if len(snippets) >= 4:
+            break
+        if msg["role"] in ("user", "assistant") and msg.get("content"):
+            snippets.append(msg["content"].strip().split("\n")[0][:120])
+
+    if not snippets:
+        return query
+
+    context_hint = " | ".join(reversed(snippets))
+    rewritten    = f"{query} [context: {context_hint}]"
+    logger.info("Query enriched", original=user_message, rewritten=rewritten[:120])
+    return rewritten
+
+
+# ── Unified RAG search ────────────────────────────────────────────────────────
+
+async def _unified_search(
+    query: str,
+    owner_id: int,
+    document_id: Optional[int] = None,
+    division_id: Optional[int] = None,
+    category_id: Optional[int] = None,
+    subcategory_id: Optional[int] = None,
+    doc_results: int = 15,
+    web_results: int = 10,
+) -> tuple[List[Dict], List[Dict], List[Dict]]:
+    """
+    Search docs and web in parallel via pgvector.
+    Returns (doc_chunks, web_chunks, sources).
+    """
+    # Embed the query once so both doc and web searches reuse the same vector —
+    # avoids two concurrent Ollama calls (Ollama is serial).
+    query_vec = await asyncio.to_thread(embed_texts, [query])
+    qv = query_vec[0]
+
+    doc_chunks, web_chunks = await asyncio.gather(
+        search_documents(
+            query=query,
+            document_id=document_id,
+            owner_id=owner_id,
+            division_id=division_id,
+            category_id=category_id,
+            subcategory_id=subcategory_id,
+            n_results=doc_results,
+            query_vector=qv,
+        ),
+        search_web_content(query=query, owner_id=owner_id, n_results=web_results, query_vector=qv),
+    )
+
+    logger.info(
+        "RAG search complete",
+        query=query[:60],
+        doc_chunks=len(doc_chunks),
+        web_chunks=len(web_chunks),
+        doc_above_threshold=sum(1 for c in doc_chunks if c.get("score", 0) >= SOURCE_SCORE_THRESHOLD),
+        web_above_threshold=sum(1 for c in web_chunks if c.get("score", 0) >= SOURCE_SCORE_THRESHOLD),
+    )
+
+    sources: List[Dict] = []
+    for c in doc_chunks:
+        if c.get("score", 0) >= SOURCE_SCORE_THRESHOLD:
+            sources.append({
+                "type":        "document",
+                "content":     c["content"][:200],
+                "document_id": c["metadata"].get("document_id"),
+                "filename":    c["metadata"].get("filename"),
+                "score":       round(c["score"], 3),
+            })
+    for c in web_chunks:
+        if c.get("score", 0) >= SOURCE_SCORE_THRESHOLD:
+            sources.append({
+                "type":    "web",
+                "content": c["content"][:200],
+                "url":     c.get("url") or c["metadata"].get("url", ""),
+                "title":   c.get("title") or c["metadata"].get("title", ""),
+                "score":   round(c["score"], 3),
+            })
+
+    sources.sort(key=lambda x: x["score"], reverse=True)
+    return doc_chunks, web_chunks, sources
+
+
+def _build_context_string(doc_chunks: List[Dict], web_chunks: List[Dict]) -> str:
+    """Assemble the ranked chunks into the context block injected into the prompt."""
+    parts: List[str] = []
+
+    # Include ALL returned doc chunks — they are already the top-N from search.
+    # Filtering by score here would silently drop relevant content.
+    if doc_chunks:
+        parts.append("=== UPLOADED DOCUMENT EXCERPTS ===")
+        for i, c in enumerate(doc_chunks, 1):
+            fname = c["metadata"].get("filename", "Unknown document")
+            parts.append(f"\n[Document {i}: {fname}]")
+            parts.append(c["content"][:1200])
+
+    # Only include web chunks that score above the source threshold
+    relevant_web = [c for c in web_chunks if c.get("score", 0) >= SOURCE_SCORE_THRESHOLD]
+    if relevant_web:
+        parts.append("\n=== CRAWLED WEB PAGE EXCERPTS ===")
+        for i, c in enumerate(relevant_web, 1):
+            url   = c.get("url") or c["metadata"].get("url", "Unknown URL")
+            title = c.get("title") or c["metadata"].get("title", "")
+            label = f"{title} ({url})" if title else url
+            parts.append(f"\n[Web Page {i}: {label}]")
+            parts.append(c["content"])
+
+    if not parts:
+        return ""
+
+    return "\n---CONTEXT START---\n" + "\n".join(parts) + "\n---CONTEXT END---"
+
+
+# ── Main streaming chat ───────────────────────────────────────────────────────
+
+async def chat_stream(
+    messages: List[Dict],
+    model: str,
+    document_id: Optional[int] = None,
+    owner_id: Optional[int] = None,
+    division_id: Optional[int] = None,
+    category_id: Optional[int] = None,
+    subcategory_id: Optional[int] = None,
+    temperature: float = 0.1,
+    max_tokens: int = 8192,
+) -> AsyncGenerator[str, None]:
+
+    from app.core.runtime_config import runtime_cfg
+    # Use runtime default model if caller passed the sentinel value or empty string
+    if not model:
+        model = runtime_cfg.default_model
+
+    start_time = time.time()
+
+    # Latest user message (for display only)
+    user_message = ""
+    for msg in reversed(messages):
+        if msg["role"] == "user":
+            user_message = msg["content"]
+            break
+
+    # ── Language detection ─────────────────────────────────────────────────────
+    translation_target = detect_translation_request(user_message)
+    detected_language  = detect_indian_language(user_message) if not translation_target else None
+
+    if translation_target:
+        lang_instruction = (
+            f"\n\nLANGUAGE INSTRUCTION: The user has requested a translation. "
+            f"Translate the previous answer completely into {translation_target}. "
+            f"Respond ONLY in {translation_target}. Do not include the English version."
+        )
+        logger.info("Translation request detected", target_language=translation_target)
+    elif detected_language:
+        lang_instruction = (
+            f"\n\nLANGUAGE INSTRUCTION: The user is asking in {detected_language}. "
+            f"Respond entirely in {detected_language}. "
+            f"Quotes from documents may remain in their original language."
+        )
+        logger.info("Indian language question detected", language=detected_language)
+    else:
+        lang_instruction = ""
+
+    active_system_prompt = (_runtime_cfg.system_prompt or SYSTEM_PROMPT) + lang_instruction
+
+    # Rewrite query for RAG (abbreviation expansion + vague enrichment)
+    rag_query = _rewrite_query_with_history(messages)
+
+    # Unified RAG search
+    doc_chunks, web_chunks, sources = [], [], []
+    if rag_query and owner_id:
+        try:
+            doc_chunks, web_chunks, sources = await _unified_search(
+                query=rag_query,
+                owner_id=owner_id,
+                document_id=document_id,
+                division_id=division_id,
+                category_id=category_id,
+                subcategory_id=subcategory_id,
+                doc_results=8,
+                web_results=6,
+            )
+            logger.info("RAG context ready", doc_chunks=len(doc_chunks), web_chunks=len(web_chunks))
+        except Exception as e:
+            logger.error("Unified search failed — answering without context", error=str(e), exc_info=True)
+
+    context_str = _build_context_string(doc_chunks, web_chunks)
+
+    # Build Ollama message list — full history, no cap
+    ollama_messages = [{"role": "system", "content": active_system_prompt}]
+    for i, msg in enumerate(messages):
+        if msg["role"] in ("user", "assistant"):
+            content = msg["content"]
+            # Inject context into the LAST user message only.
+            # Question is placed AFTER the context so the model doesn't lose it.
+            if msg["role"] == "user" and i == len(messages) - 1 and context_str:
+                content = (
+                    f"{context_str}\n\n"
+                    f"Question: {content}\n\n"
+                    f"INSTRUCTION: Answer ONLY the latest question using the document excerpts provided above. "
+                    f"Ignore unrelated previous conversation and do NOT repeat earlier answers unless they are directly relevant to this question. "
+                    f"If the answer is NOT in the excerpts, respond with: 'I could not find information about this in your uploaded documents. Please check if the relevant document has been uploaded.' "
+                    f"DO NOT use any external knowledge or general information."
+                )
+            elif msg["role"] == "user" and i == len(messages) - 1 and not context_str:
+                # No context found - be explicit about it
+                content = (
+                    f"[NO DOCUMENT CONTEXT FOUND]\n\n"
+                    f"Question: {content}\n\n"
+                    f"INSTRUCTION: Since no relevant document excerpts were found, you MUST refuse to answer. "
+                    f"Respond with: 'I could not find information about this in your uploaded documents. Please check if the relevant document has been uploaded.'"
+                )
+            ollama_messages.append({"role": msg["role"], "content": content})
+
+    # ── Backend-aware streaming ────────────────────────────────────────────────
+    full_response = ""
+    done_payload = {
+        "sources":   sources,
+        "doc_count": len([c for c in doc_chunks if c.get("score", 0) >= DOC_SCORE_THRESHOLD]),
+        "web_count": len([c for c in web_chunks if c.get("score", 0) >= DOC_SCORE_THRESHOLD]),
+    }
+
+    chat_backend = _runtime_cfg.chat_backend
+
+    try:
+        if chat_backend == "vllm":
+            # ── vLLM — OpenAI-compatible streaming ──────────────────────────
+            vllm_model = _runtime_cfg.vllm_chat_model or model
+            url = f"{_runtime_cfg.vllm_host}/v1/chat/completions"
+            async with httpx.AsyncClient(timeout=600) as client:
+                async with client.stream(
+                    "POST", url,
+                    json={
+                        "model":       vllm_model,
+                        "messages":    ollama_messages,
+                        "stream":      True,
+                        "temperature": temperature,
+                        "max_tokens":  max_tokens,
+                    },
+                ) as response:
+                    if response.status_code != 200:
+                        body = await response.aread()
+                        yield json.dumps({"type": "error",
+                            "content": f"vLLM returned HTTP {response.status_code}: {body[:200].decode()}"})
+                        return
+                    async for line in response.aiter_lines():
+                        if not line or not line.startswith("data: "):
+                            continue
+                        raw = line[6:]
+                        if raw.strip() == "[DONE]":
+                            elapsed_ms = int((time.time() - start_time) * 1000)
+                            yield json.dumps({
+                                "type": "done",
+                                "response_time_ms": elapsed_ms,
+                                "total_content": full_response,
+                                **done_payload,
+                            })
+                            return
+                        try:
+                            data = json.loads(raw)
+                            token = data["choices"][0].get("delta", {}).get("content", "")
+                            if token:
+                                full_response += token
+                                yield json.dumps({"type": "token", "content": token})
+                        except (json.JSONDecodeError, KeyError, IndexError):
+                            continue
+        else:
+            # ── Ollama streaming ─────────────────────────────────────────────
+            url = f"{settings.OLLAMA_HOST}/api/chat"
+            async with httpx.AsyncClient(timeout=600) as client:
+                async with client.stream(
+                    "POST", url,
+                    json={
+                        "model":    model,
+                        "messages": ollama_messages,
+                        "stream":   True,
+                        "options":  {
+                            "temperature": temperature,
+                            "top_p":       0.9,
+                            "num_predict": max_tokens,
+                            "num_ctx":     _runtime_cfg.llm_context_size,
+                        },
+                    },
+                ) as response:
+                    if response.status_code == 404:
+                        yield json.dumps({"type": "error",
+                            "content": f"Model '{model}' is not installed. Go to Models page to pull it."})
+                        return
+                    if response.status_code != 200:
+                        yield json.dumps({"type": "error",
+                            "content": f"Ollama returned HTTP {response.status_code}."})
+                        return
+                    async for line in response.aiter_lines():
+                        if line:
+                            try:
+                                data = json.loads(line)
+                                if "message" in data and "content" in data["message"]:
+                                    token = data["message"]["content"]
+                                    full_response += token
+                                    yield json.dumps({"type": "token", "content": token})
+                                if data.get("done"):
+                                    elapsed_ms = int((time.time() - start_time) * 1000)
+                                    yield json.dumps({
+                                        "type": "done",
+                                        "response_time_ms": elapsed_ms,
+                                        "total_content": full_response,
+                                        **done_payload,
+                                    })
+                                    return
+                            except json.JSONDecodeError:
+                                continue
+
+    except httpx.ConnectError:
+        backend_label = "vLLM" if chat_backend == "vllm" else "Ollama"
+        host_label = _runtime_cfg.vllm_host if chat_backend == "vllm" else settings.OLLAMA_HOST
+        yield json.dumps({"type": "error",
+            "content": f"Cannot reach {backend_label} at {host_label}. Make sure the service is running."})
+    except httpx.TimeoutException:
+        yield json.dumps({"type": "error",
+            "content": "Request timed out. The model may still be loading — try again."})
+    except Exception as e:
+        logger.error("Chat stream error", error=str(e))
+        yield json.dumps({"type": "error", "content": f"An error occurred: {str(e)}"})
+
+
+async def chat_simple(
+    messages: List[Dict],
+    model: str,
+    document_id: Optional[int] = None,
+    owner_id: Optional[int] = None,
+) -> Dict:
+    """Non-streaming wrapper around chat_stream."""
+    full_text, sources, response_time_ms = "", [], 0
+    async for chunk in chat_stream(messages, model, document_id, owner_id):
+        try:
+            data = json.loads(chunk)
+            if data["type"] == "token":
+                full_text += data["content"]
+            elif data["type"] == "done":
+                sources          = data.get("sources", [])
+                response_time_ms = data.get("response_time_ms", 0)
+        except Exception:
+            pass
+    return {"content": full_text, "sources": sources, "response_time_ms": response_time_ms}
