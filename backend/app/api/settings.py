@@ -53,6 +53,10 @@ class AppSettingsResponse(BaseModel):
     vllm_host: Optional[str] = None
     vllm_chat_model: Optional[str] = None
     vllm_embedding_model: Optional[str] = None
+    anythingllm_host: Optional[str] = None
+    anythingllm_api_key: Optional[str] = None
+    anythingllm_chat_model: Optional[str] = None
+    anythingllm_embedding_model: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -80,6 +84,10 @@ class UpdateSettingsRequest(BaseModel):
     vllm_host: Optional[str] = None
     vllm_chat_model: Optional[str] = None
     vllm_embedding_model: Optional[str] = None
+    anythingllm_host: Optional[str] = None
+    anythingllm_api_key: Optional[str] = None
+    anythingllm_chat_model: Optional[str] = None
+    anythingllm_embedding_model: Optional[str] = None
 
 
 async def _get_or_create_settings(db: AsyncSession) -> AppSettings:
@@ -118,6 +126,10 @@ def _format_settings_response(s: AppSettings) -> dict:
         "vllm_host":              s.vllm_host,
         "vllm_chat_model":        runtime_cfg.vllm_chat_model or None,
         "vllm_embedding_model":   runtime_cfg.vllm_embedding_model or None,
+        "anythingllm_host":       s.anythingllm_host,
+        "anythingllm_api_key":    s.anythingllm_api_key,
+        "anythingllm_chat_model": s.anythingllm_chat_model,
+        "anythingllm_embedding_model": s.anythingllm_embedding_model,
     }
 
 
@@ -195,18 +207,18 @@ async def update_settings(
     if data.llm_correction_enabled is not None:
         s.llm_correction_enabled = data.llm_correction_enabled
 
-    VALID_BACKENDS = {"ollama", "vllm"}
+    VALID_BACKENDS = {"ollama", "vllm", "anythingllm"}
     if data.chat_backend is not None:
         if data.chat_backend not in VALID_BACKENDS:
-            raise HTTPException(400, "chat_backend must be 'ollama' or 'vllm'")
+            raise HTTPException(400, "chat_backend must be 'ollama', 'vllm' or 'anythingllm'")
         s.chat_backend = data.chat_backend
     if data.embedding_backend is not None:
         if data.embedding_backend not in VALID_BACKENDS:
-            raise HTTPException(400, "embedding_backend must be 'ollama' or 'vllm'")
+            raise HTTPException(400, "embedding_backend must be 'ollama', 'vllm' or 'anythingllm'")
         s.embedding_backend = data.embedding_backend
     if data.correction_backend is not None:
         if data.correction_backend not in VALID_BACKENDS:
-            raise HTTPException(400, "correction_backend must be 'ollama' or 'vllm'")
+            raise HTTPException(400, "correction_backend must be 'ollama', 'vllm' or 'anythingllm'")
         s.correction_backend = data.correction_backend
     if data.vllm_host is not None:
         s.vllm_host = data.vllm_host.strip() or None
@@ -214,6 +226,15 @@ async def update_settings(
         s.vllm_chat_model = data.vllm_chat_model.strip() or None
     if data.vllm_embedding_model is not None:
         s.vllm_embedding_model = data.vllm_embedding_model.strip() or None
+        
+    if data.anythingllm_host is not None:
+        s.anythingllm_host = data.anythingllm_host.strip() or None
+    if data.anythingllm_api_key is not None:
+        s.anythingllm_api_key = data.anythingllm_api_key.strip() or None
+    if data.anythingllm_chat_model is not None:
+        s.anythingllm_chat_model = data.anythingllm_chat_model.strip() or None
+    if data.anythingllm_embedding_model is not None:
+        s.anythingllm_embedding_model = data.anythingllm_embedding_model.strip() or None
 
     s.updated_at = datetime.now(timezone.utc)
     await db.commit()

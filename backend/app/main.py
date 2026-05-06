@@ -11,12 +11,13 @@ from app.core.database import engine, Base
 from app.services.vector_store import ensure_schema
 ensure_schema()
 
-from app.api import auth, documents, chat, users, admin, export
+from app.api import auth, documents, chat, users, admin, export, cloud_sources, extraction
 from app.api.websources import router as web_sources_router
 from app.api import models as models_api
 from app.api.divisions import router as divisions_router
 from app.api.settings import router as settings_router
 from app.models.settings import AppSettings  # ensure table is created
+from app.models.graph import Entity, Relationship # ensure graph tables are created
 
 
 @asynccontextmanager
@@ -30,6 +31,17 @@ async def lifespan(app: FastAPI):
             "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS ocr_engine VARCHAR(50) DEFAULT 'easyocr'",
             "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS llm_context_size INTEGER DEFAULT 8192",
             "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS system_prompt TEXT",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS llm_correction_enabled BOOLEAN DEFAULT FALSE",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS chat_backend VARCHAR(20) DEFAULT 'ollama'",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS embedding_backend VARCHAR(20) DEFAULT 'ollama'",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS correction_backend VARCHAR(20) DEFAULT 'ollama'",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS vllm_host VARCHAR(500)",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS vllm_chat_model VARCHAR(200)",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS vllm_embedding_model VARCHAR(200)",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS anythingllm_host VARCHAR(500)",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS anythingllm_api_key VARCHAR(500)",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS anythingllm_chat_model VARCHAR(200)",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS anythingllm_embedding_model VARCHAR(200)",
         ]:
             try:
                 await conn.execute(__import__('sqlalchemy').text(stmt))
@@ -130,6 +142,8 @@ app.include_router(export.router,         prefix="/api/export",     tags=["Expor
 app.include_router(web_sources_router,    prefix="/api/web-sources",tags=["Web Sources"])
 app.include_router(divisions_router,      prefix="/api/divisions",  tags=["Divisions"])
 app.include_router(settings_router,       prefix="/api/settings",   tags=["Settings"])
+app.include_router(cloud_sources.router,  prefix="/api/cloud-sources", tags=["Cloud Sources"])
+app.include_router(extraction.router,     prefix="/api/extraction", tags=["Extraction"])
 
 
 @app.get("/api/health")

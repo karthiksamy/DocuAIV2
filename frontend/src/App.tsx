@@ -10,6 +10,8 @@ import ChatPage from './pages/ChatPage'
 import AdminPage from './pages/AdminPage'
 import ModelsPage from './pages/ModelsPage'
 import WebSourcesPage from './pages/WebSourcesPage'
+import CloudSyncPage from './pages/CloudSyncPage'
+import ExtractionPage from './pages/ExtractionPage'
 import ChangePasswordPage from './pages/ChangePasswordPage'
 import SetupWizardPage from './pages/SetupWizardPage'
 import AppLayout from './components/layout/AppLayout'
@@ -75,6 +77,8 @@ export default function App() {
           <Route path="dashboard" element={<DashboardPage />} />
           <Route path="documents" element={<DocumentsPage />} />
           <Route path="/web-sources" element={<WebSourcesPage />} />
+          <Route path="/cloud-sync" element={<CloudSyncPage />} />
+          <Route path="/extraction" element={<ExtractionPage />} />
           <Route path="chat" element={<ChatPage />} />
           <Route path="chat/:sessionId" element={<ChatPage />} />
           <Route path="models" element={<ModelsPage />} />

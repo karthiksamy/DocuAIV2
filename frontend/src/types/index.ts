@@ -125,12 +125,16 @@ export interface AppSettings {
   ocr_engine: string
   llm_correction_enabled: boolean
   // vLLM backend selection
-  chat_backend: 'ollama' | 'vllm'
-  embedding_backend: 'ollama' | 'vllm'
-  correction_backend: 'ollama' | 'vllm'
+  chat_backend: 'ollama' | 'vllm' | 'anythingllm'
+  embedding_backend: 'ollama' | 'vllm' | 'anythingllm'
+  correction_backend: 'ollama' | 'vllm' | 'anythingllm'
   vllm_host: string | null
   vllm_chat_model: string | null
   vllm_embedding_model: string | null
+  anythingllm_host: string | null
+  anythingllm_api_key: string | null
+  anythingllm_chat_model: string | null
+  anythingllm_embedding_model: string | null
 }
 
 export interface ModelDefaults {

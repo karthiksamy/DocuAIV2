@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from 'react-query'
-import { adminApi, adminDivisionsApi, settingsApi, vllmApi } from '../services/api'
+import { adminApi, adminDivisionsApi, settingsApi, vllmApi, modelsApi, api } from '../services/api'
 import {
   Users, FileText, MessageSquare, Database, Shield,
   CheckCircle2, ToggleLeft, ToggleRight,
@@ -849,17 +849,17 @@ function BackendToggle({
         <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>{description}</p>
       </div>
       <div className="flex items-center gap-1 p-1 rounded-lg flex-shrink-0" style={{ background: 'var(--bg-overlay)', border: '1px solid var(--border-subtle)' }}>
-        {(['ollama', 'vllm'] as const).map(opt => (
+        {(['ollama', 'vllm', 'anythingllm'] as const).map(opt => (
           <button
             key={opt}
             disabled={disabled}
             onClick={() => onChange(opt)}
             className="px-3 py-1.5 rounded-md text-xs font-semibold transition-all"
             style={value === opt
-              ? { background: opt === 'vllm' ? '#6366f1' : 'var(--accent)', color: '#fff' }
+              ? { background: opt === 'vllm' ? '#6366f1' : opt === 'anythingllm' ? '#f59e0b' : 'var(--accent)', color: '#fff' }
               : { color: 'var(--text-muted)' }}
           >
-            {opt === 'ollama' ? 'Ollama' : 'vLLM'}
+            {opt === 'ollama' ? 'Ollama' : opt === 'vllm' ? 'vLLM' : 'AnythingLLM'}
           </button>
         ))}
       </div>
@@ -867,19 +867,92 @@ function BackendToggle({
   )
 }
 
-function VllmPanel() {
+function AiBackendsPanel() {
   const { settings, setSettings } = useSettingsStore()
+  const token = useAuthStore(s => s.accessToken)
+  const qc = useQueryClient()
+  const BASE_URL = (import.meta.env.VITE_API_URL as string) || ''
+
   const [form, setForm] = useState({
-    chat_backend: (settings.chat_backend || 'ollama') as 'ollama' | 'vllm',
-    embedding_backend: (settings.embedding_backend || 'ollama') as 'ollama' | 'vllm',
-    correction_backend: (settings.correction_backend || 'ollama') as 'ollama' | 'vllm',
+    chat_backend: (settings.chat_backend || 'ollama') as 'ollama' | 'vllm' | 'anythingllm',
+    embedding_backend: (settings.embedding_backend || 'ollama') as 'ollama' | 'vllm' | 'anythingllm',
+    correction_backend: (settings.correction_backend || 'ollama') as 'ollama' | 'vllm' | 'anythingllm',
     vllm_host: settings.vllm_host || '',
     vllm_chat_model: settings.vllm_chat_model || '',
     vllm_embedding_model: settings.vllm_embedding_model || '',
+    anythingllm_host: settings.anythingllm_host || '',
+    anythingllm_api_key: settings.anythingllm_api_key || '',
+    anythingllm_chat_model: settings.anythingllm_chat_model || '',
+    anythingllm_embedding_model: settings.anythingllm_embedding_model || '',
+    default_model: settings.default_model || '',
+    embedding_model: settings.embedding_model || '',
   })
   const [saving, setSaving] = useState(false)
   const [vllmStatus, setVllmStatus] = useState<{ running: boolean; models: string[]; error?: string } | null>(null)
   const [checking, setChecking] = useState(false)
+
+  const { data: installed = [], refetch: refetchInstalled } = useQuery(
+    'admin-models-installed',
+    () => modelsApi.installed().then((r: any) => r.data.models),
+    { staleTime: 30000 }
+  )
+  const chatModels = installed.filter((m: any) => m.category !== 'embedding')
+  const embeddingModels = installed.filter((m: any) => m.category === 'embedding')
+
+  const [pullModelName, setPullModelName] = useState('')
+  const [pulling, setPulling] = useState(false)
+  const [pullStatus, setPullStatus] = useState('')
+  const [pullPercent, setPullPercent] = useState(0)
+  const [pullError, setPullError] = useState('')
+
+  const handlePull = async () => {
+    const mName = pullModelName.trim()
+    if (!mName) return
+    setPulling(true)
+    setPullStatus('Starting...')
+    setPullPercent(0)
+    setPullError('')
+
+    try {
+      const response = await fetch(`${BASE_URL}/models/pull?model_name=${encodeURIComponent(mName)}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      })
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      
+      const reader = response.body!.getReader()
+      const decoder = new TextDecoder()
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        const text = decoder.decode(value)
+        for (const line of text.split('\\n')) {
+          if (!line.startsWith('data: ')) continue
+          try {
+            const data = JSON.parse(line.slice(6))
+            if (data.type === 'progress') {
+              setPullStatus(data.status || '')
+              setPullPercent(data.percent || 0)
+              if (data.done) {
+                toast.success(`${mName} installed!`)
+                refetchInstalled()
+                setPulling(false)
+                setPullModelName('')
+              }
+            } else if (data.type === 'error') {
+              setPullError(data.message)
+              toast.error(`Failed: ${data.message}`)
+              setPulling(false)
+            }
+          } catch { /* ignore */ }
+        }
+      }
+    } catch (err: any) {
+      setPullError(err.message)
+      toast.error(`Failed to pull ${mName}`)
+      setPulling(false)
+    }
+  }
 
   const checkStatus = async () => {
     setChecking(true)
@@ -903,6 +976,12 @@ function VllmPanel() {
         vllm_host: form.vllm_host.trim() || null,
         vllm_chat_model: form.vllm_chat_model.trim() || null,
         vllm_embedding_model: form.vllm_embedding_model.trim() || null,
+        anythingllm_host: form.anythingllm_host.trim() || null,
+        anythingllm_api_key: form.anythingllm_api_key.trim() || null,
+        anythingllm_chat_model: form.anythingllm_chat_model.trim() || null,
+        anythingllm_embedding_model: form.anythingllm_embedding_model.trim() || null,
+        default_model: form.default_model.trim() || undefined,
+        embedding_model: form.embedding_model.trim() || undefined,
       })
       setSettings(res.data)
       toast.success('AI backend settings saved')
@@ -914,6 +993,9 @@ function VllmPanel() {
   }
 
   const anyVllm = form.chat_backend === 'vllm' || form.embedding_backend === 'vllm' || form.correction_backend === 'vllm'
+  const anyOllama = form.chat_backend === 'ollama' || form.embedding_backend === 'ollama' || form.correction_backend === 'ollama'
+  const anyAnythingLlm = form.chat_backend === 'anythingllm' || form.embedding_backend === 'anythingllm' || form.correction_backend === 'anythingllm'
+  
   const availableVllmModels = vllmStatus?.models || []
   const chatSelectValue = form.vllm_chat_model && availableVllmModels.includes(form.vllm_chat_model)
     ? form.vllm_chat_model
@@ -976,6 +1058,115 @@ function VllmPanel() {
           onChange={v => setForm(f => ({ ...f, correction_backend: v }))}
         />
       </div>
+
+      {/* Ollama Local Config */}
+      {anyOllama && (
+        <div className="rounded-xl p-6 elevated" style={{ border: '1px solid rgba(52, 211, 153, 0.4)' }}>
+          <div className="flex items-center gap-2 mb-4">
+            <Database size={16} style={{ color: '#34d399' }} />
+            <h3 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>Ollama Local Configuration</h3>
+          </div>
+
+          <div className="space-y-4">
+            {(form.chat_backend === 'ollama' || form.correction_backend === 'ollama') && (
+              <div>
+                <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                  Default Chat / Correction Model
+                </label>
+                <select
+                  value={form.default_model}
+                  onChange={e => setForm(f => ({ ...f, default_model: e.target.value }))}
+                  className="w-full px-3 py-2 rounded-lg text-sm"
+                  style={{
+                    background: 'var(--bg-overlay)', color: 'var(--text-primary)',
+                    border: '1px solid var(--border)', outline: 'none',
+                  }}
+                >
+                  <option value="">Select an installed chat model</option>
+                  {chatModels.map((model: any) => (
+                    <option key={model.name} value={model.name}>{model.display_name} ({model.name})</option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {form.embedding_backend === 'ollama' && (
+              <div>
+                <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                  Embedding Model
+                </label>
+                <select
+                  value={form.embedding_model}
+                  onChange={e => setForm(f => ({ ...f, embedding_model: e.target.value }))}
+                  className="w-full px-3 py-2 rounded-lg text-sm"
+                  style={{
+                    background: 'var(--bg-overlay)', color: 'var(--text-primary)',
+                    border: '1px solid var(--border)', outline: 'none',
+                  }}
+                >
+                  <option value="">Select an installed embedding model</option>
+                  {embeddingModels.map((model: any) => (
+                    <option key={model.name} value={model.name}>{model.display_name} ({model.name})</option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {/* Pull Model section */}
+            <div className="pt-2 border-t mt-4" style={{ borderColor: 'var(--border-subtle)' }}>
+              <label className="block text-xs font-semibold mb-1.5 mt-2" style={{ color: 'var(--text-secondary)' }}>
+                Fetch and Install Locally
+              </label>
+              <div className="flex gap-2">
+                <input
+                  value={pullModelName}
+                  onChange={e => setPullModelName(e.target.value)}
+                  placeholder="e.g. llama3.2"
+                  className="flex-1 px-3 py-2 rounded-lg text-sm"
+                  disabled={pulling}
+                  style={{
+                    background: 'var(--bg-overlay)', color: 'var(--text-primary)',
+                    border: '1px solid var(--border)', outline: 'none',
+                  }}
+                />
+                <button
+                  onClick={handlePull}
+                  disabled={pulling || !pullModelName.trim()}
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition-all flex-shrink-0"
+                  style={{ background: 'var(--accent)', color: '#fff', opacity: (pulling || !pullModelName.trim()) ? 0.7 : 1 }}
+                >
+                  {pulling ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />}
+                  Fetch
+                </button>
+              </div>
+              
+              {pulling && (
+                <div className="mt-3 space-y-1">
+                  <div className="flex items-center justify-between text-xs" style={{ color: 'var(--text-muted)' }}>
+                    <span className="truncate">{pullStatus}</span>
+                    <span>{pullPercent > 0 ? `${pullPercent}%` : ''}</span>
+                  </div>
+                  <div className="h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--bg-overlay)' }}>
+                    <div
+                      className="h-full rounded-full transition-all duration-300"
+                      style={{
+                        width: `${Math.max(pullPercent, 2)}%`,
+                        background: 'var(--accent)',
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+              {pullError && (
+                <p className="text-xs mt-1" style={{ color: 'var(--danger)' }}>
+                  <AlertCircle size={10} className="inline mr-1" />{pullError}
+                </p>
+              )}
+            </div>
+
+          </div>
+        </div>
+      )}
 
       {/* vLLM Server Config — only show if any function uses vLLM */}
       {anyVllm && (
@@ -1157,6 +1348,86 @@ function VllmPanel() {
               <p><code style={{ color: 'var(--accent)' }}>docker compose --profile vllm up -d</code></p>
               <p className="mt-1">Set <code style={{ color: 'var(--accent)' }}>VLLM_MODEL=your/model-id</code> in <code>.env</code> before starting. The container downloads the model from HuggingFace automatically on first run.</p>
             </div>
+          </div>
+        </div>
+      )}
+
+      {anyAnythingLlm && (
+        <div className="p-4 rounded-xl space-y-4" style={{ background: 'color-mix(in srgb, var(--bg-overlay) 50%, transparent)', border: '1px solid var(--border-subtle)' }}>
+          <div className="flex items-center gap-2 mb-2">
+            <Server size={18} style={{ color: '#f59e0b' }} />
+            <h3 className="text-sm font-semibold">AnythingLLM / Generic OpenAI API Configuration</h3>
+          </div>
+          
+          <div className="grid gap-4 md:grid-cols-2">
+            <div>
+              <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                Host URL
+              </label>
+              <input
+                value={form.anythingllm_host}
+                onChange={e => setForm(f => ({ ...f, anythingllm_host: e.target.value }))}
+                placeholder="e.g. http://127.0.0.1:3001"
+                className="w-full px-3 py-2 rounded-lg text-sm font-mono"
+                style={{
+                  background: 'var(--bg-overlay)', color: 'var(--text-primary)',
+                  border: '1px solid var(--border)', outline: 'none',
+                }}
+              />
+            </div>
+            
+            <div>
+              <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                API Key (Optional)
+              </label>
+              <input
+                type="password"
+                value={form.anythingllm_api_key}
+                onChange={e => setForm(f => ({ ...f, anythingllm_api_key: e.target.value }))}
+                placeholder="API Key"
+                className="w-full px-3 py-2 rounded-lg text-sm font-mono"
+                style={{
+                  background: 'var(--bg-overlay)', color: 'var(--text-primary)',
+                  border: '1px solid var(--border)', outline: 'none',
+                }}
+              />
+            </div>
+
+            {(form.chat_backend === 'anythingllm' || form.correction_backend === 'anythingllm') && (
+              <div>
+                <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                  Chat / Correction Model
+                </label>
+                <input
+                  value={form.anythingllm_chat_model}
+                  onChange={e => setForm(f => ({ ...f, anythingllm_chat_model: e.target.value }))}
+                  placeholder="e.g. llama3-8b"
+                  className="w-full px-3 py-2 rounded-lg text-sm font-mono"
+                  style={{
+                    background: 'var(--bg-overlay)', color: 'var(--text-primary)',
+                    border: '1px solid var(--border)', outline: 'none',
+                  }}
+                />
+              </div>
+            )}
+
+            {form.embedding_backend === 'anythingllm' && (
+              <div>
+                <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                  Embedding Model
+                </label>
+                <input
+                  value={form.anythingllm_embedding_model}
+                  onChange={e => setForm(f => ({ ...f, anythingllm_embedding_model: e.target.value }))}
+                  placeholder="e.g. nomic-embed-text"
+                  className="w-full px-3 py-2 rounded-lg text-sm font-mono"
+                  style={{
+                    background: 'var(--bg-overlay)', color: 'var(--text-primary)',
+                    border: '1px solid var(--border)', outline: 'none',
+                  }}
+                />
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1376,7 +1647,7 @@ export default function AdminPage() {
       {activeTab === 'ocr' && <OcrPanel />}
 
       {/* AI Backends tab */}
-      {activeTab === 'ai_backends' && <VllmPanel />}
+      {activeTab === 'ai_backends' && <AiBackendsPanel />}
 
       {/* Branding & Security tab */}
       {activeTab === 'branding' && <BrandingPanel />}

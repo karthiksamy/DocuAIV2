@@ -62,6 +62,7 @@ async def upload_document(
     subcategory_id: Optional[int] = Form(None),
     tags: Optional[str] = Form(None),
     is_public: bool = Form(False),
+    auto_categorize: bool = Form(False),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -125,6 +126,7 @@ async def upload_document(
         category_id=category_id,
         subcategory_id=subcategory_id,
         tags=tag_list,
+        auto_categorize=auto_categorize,
     )
 
     return doc

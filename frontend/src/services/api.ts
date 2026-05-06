@@ -152,12 +152,16 @@ export const settingsApi = {
     llm_context_size?: number
     system_prompt?: string
     llm_correction_enabled?: boolean
-    chat_backend?: 'ollama' | 'vllm'
-    embedding_backend?: 'ollama' | 'vllm'
-    correction_backend?: 'ollama' | 'vllm'
+    chat_backend?: 'ollama' | 'vllm' | 'anythingllm'
+    embedding_backend?: 'ollama' | 'vllm' | 'anythingllm'
+    correction_backend?: 'ollama' | 'vllm' | 'anythingllm'
     vllm_host?: string | null
     vllm_chat_model?: string | null
     vllm_embedding_model?: string | null
+    anythingllm_host?: string | null
+    anythingllm_api_key?: string | null
+    anythingllm_chat_model?: string | null
+    anythingllm_embedding_model?: string | null
   }) => api.put('/settings', data),
   uploadLogo: (file: File) => {
     const fd = new FormData()
@@ -209,7 +213,7 @@ export const webSourcesApi = {
 
 // Streaming chat
 export const streamChat = async (
-  payload: { session_id?: number; document_id?: number; division_id?: number; category_id?: number; subcategory_id?: number; message: string; model?: string },
+  payload: { session_id?: number; document_id?: number; division_id?: number; category_id?: number; subcategory_id?: number; message: string; model?: string; image?: string },
   onToken: (token: string) => void,
   onDone: (data: { sources: any[]; session_id?: number; response_time_ms: number }) => void,
   onError: (err: string) => void

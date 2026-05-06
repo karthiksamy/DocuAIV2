@@ -177,6 +177,7 @@ def process_document(
     category_id: int = None,
     subcategory_id: int = None,
     tags: list = None,
+    auto_categorize: bool = False,
 ):
     logger.info("Task started: process_document",
                 document_id=document_id, filename=filename)
@@ -194,6 +195,8 @@ def process_document(
             stage_ocr.s(document_id, file_path, filename),
             stage_layout.s(),
             stage_llm.s(),
+            stage_categorize.s(auto_categorize),
+            stage_graph_extraction.s(),
             stage_store.s(owner_id, division_id, category_id, subcategory_id, tags or []),
         )
         return workflow.apply_async()
@@ -278,6 +281,112 @@ def stage_llm(self, data):
         raise self.retry(exc=e, countdown=60)
 
 
+@celery_app.task(bind=True, name="app.worker.stage_categorize", max_retries=2)
+def stage_categorize(self, data, auto_categorize=False):
+    if not auto_categorize:
+        return data
+
+    _update_document_status(data["document_id"], "categorizing")
+    try:
+        from app.services.ai_service import chat_simple
+        from app.core.runtime_config import runtime_cfg
+        import json
+        
+        prompt = (
+            "You are a document analyzer. Analyze the following document text and extract the title, a short summary (1-2 sentences), "
+            "and a list of 3-5 relevant tags. "
+            "Return ONLY a valid JSON object in the exact format below, with no other text, markdown, or explanation.\n"
+            '{"title": "Extracted Document Title", "summary": "Short summary of the document", "tags": ["tag1", "tag2", "tag3"]}\n\n'
+            f"Document Text:\n{data['text'][:3000]}"
+        )
+        
+        result = _run(chat_simple([{"role": "user", "content": prompt}], model=None, document_id=None, owner_id=None))
+        result_text = result.get("content", "{}")
+            
+        # Clean up possible markdown code blocks around JSON
+        result_text = result_text.strip()
+        if result_text.startswith("```json"):
+            result_text = result_text[7:]
+        if result_text.startswith("```"):
+            result_text = result_text[3:]
+        if result_text.endswith("```"):
+            result_text = result_text[:-3]
+        result_text = result_text.strip()
+            
+        try:
+            parsed = json.loads(result_text)
+            data["auto_title"] = parsed.get("title")
+            data["auto_summary"] = parsed.get("summary")
+            data["auto_tags"] = parsed.get("tags", [])
+        except json.JSONDecodeError:
+            logger.warning("Stage Categorize: Failed to parse LLM JSON output", output=result_text)
+            
+        _cleanup()
+        return data
+    except Exception as e:
+        logger.warning("Stage Categorize failed", error=str(e))
+        return data
+
+@celery_app.task(bind=True, name="app.worker.stage_graph_extraction", max_retries=2)
+def stage_graph_extraction(self, data):
+    _update_document_status(data["document_id"], "extracting_graph")
+    try:
+        from app.services.ai_service import chat_simple
+        from app.core.runtime_config import runtime_cfg
+        import json
+        import psycopg2
+        from app.core.config import settings
+        
+        prompt = (
+            "You are a Knowledge Graph extractor. Analyze the document text and extract the key entities and their relationships. "
+            "Return ONLY a JSON object in this exact format, without markdown:\n"
+            '{"entities": [{"name": "Entity Name", "type": "PERSON|ORG|LOC|CONCEPT"}], '
+            '"relationships": [{"source": "Entity 1", "target": "Entity 2", "relation": "WORKS_FOR", "description": "Context..."}]}\n\n'
+            f"Document Text:\n{data['text'][:3000]}"
+        )
+        
+        result = _run(chat_simple([{"role": "user", "content": prompt}], model=None, document_id=None, owner_id=None))
+        result_text = result.get("content", "{}").strip()
+        
+        if result_text.startswith("```json"): result_text = result_text[7:]
+        if result_text.startswith("```"): result_text = result_text[3:]
+        if result_text.endswith("```"): result_text = result_text[:-3]
+        result_text = result_text.strip()
+        
+        try:
+            parsed = json.loads(result_text)
+            entities = parsed.get("entities", [])
+            relationships = parsed.get("relationships", [])
+            
+            # Save to database using psycopg2
+            conn = psycopg2.connect(
+                host=settings.POSTGRES_HOST, port=int(settings.POSTGRES_PORT),
+                dbname=settings.POSTGRES_DB, user=settings.POSTGRES_USER, password=settings.POSTGRES_PASSWORD,
+            )
+            with conn:
+                with conn.cursor() as cur:
+                    entity_map = {}
+                    for ent in entities:
+                        cur.execute("INSERT INTO entities (document_id, name, type) VALUES (%s, %s, %s) RETURNING id", 
+                                    (data["document_id"], ent["name"], ent.get("type", "CONCEPT")))
+                        ent_id = cur.fetchone()[0]
+                        entity_map[ent["name"]] = ent_id
+                        
+                    for rel in relationships:
+                        src_id = entity_map.get(rel.get("source"))
+                        tgt_id = entity_map.get(rel.get("target"))
+                        if src_id and tgt_id:
+                            cur.execute("INSERT INTO relationships (document_id, source_id, target_id, relation_type, description) VALUES (%s, %s, %s, %s, %s)",
+                                        (data["document_id"], src_id, tgt_id, rel.get("relation", "RELATED_TO"), rel.get("description", "")))
+            conn.close()
+        except json.JSONDecodeError:
+            pass
+            
+    except Exception as e:
+        logger.error("Graph extraction stage failed", document_id=data["document_id"], error=str(e))
+        
+    return data
+
 @celery_app.task(bind=True, name="app.worker.stage_store", max_retries=2)
 def stage_store(self, data, owner_id, division_id, category_id, subcategory_id, tags=None):
     from app.services.document_processor import _chunk_and_store, detect_document_type
@@ -287,6 +396,9 @@ def stage_store(self, data, owner_id, division_id, category_id, subcategory_id, 
     try:
         doc_type  = detect_document_type(data["filename"], data["text"])
         file_type = data.get("file_type", "pdf")   # actual type, not hardcoded
+        
+        # Merge auto_tags into tags
+        combined_tags = list(set((tags or []) + data.get("auto_tags", [])))
 
         chunks = _chunk_and_store(
             text=data["text"],
@@ -298,8 +410,41 @@ def stage_store(self, data, owner_id, division_id, category_id, subcategory_id, 
             division_id=division_id,
             category_id=category_id,
             subcategory_id=subcategory_id,
-            tags=tags or [],
+            tags=combined_tags,
         )
+        
+        # Update DB with auto-categorized metadata if present
+        import psycopg2
+        try:
+            conn = psycopg2.connect(
+                host=settings.POSTGRES_HOST,
+                port=int(settings.POSTGRES_PORT),
+                dbname=settings.POSTGRES_DB,
+                user=settings.POSTGRES_USER,
+                password=settings.POSTGRES_PASSWORD,
+            )
+            with conn:
+                with conn.cursor() as cur:
+                    update_fields = []
+                    update_values = []
+                    
+                    if data.get("auto_title"):
+                        update_fields.append("title=%s")
+                        update_values.append(data["auto_title"])
+                    if data.get("auto_summary"):
+                        update_fields.append("description=%s")
+                        update_values.append(data["auto_summary"])
+                    if combined_tags:
+                        update_fields.append("tags=%s")
+                        import json
+                        update_values.append(json.dumps(combined_tags))
+                        
+                    if update_fields:
+                        update_values.append(data["document_id"])
+                        cur.execute(f"UPDATE documents SET {', '.join(update_fields)} WHERE id=%s", update_values)
+            conn.close()
+        except Exception as e:
+            logger.error("Failed to update DB with auto metadata", error=str(e))
 
         _update_document_status(
             data["document_id"],
@@ -371,6 +516,7 @@ def reindex_document(
         category_id,
         subcategory_id,
         tags or [],
+        False, # reindex doesn't trigger auto-categorize by default
     )
 
 
@@ -579,3 +725,38 @@ def on_worker_ready(**kwargs):
 
 if __name__ == "__main__":
     celery_app.start()
+@celery_app.task(name="app.worker.sync_cloud_source", max_retries=2)
+def sync_cloud_source(source_id: int):
+    logger.info("Task started: sync_cloud_source", source_id=source_id)
+    import psycopg2
+    try:
+        conn = psycopg2.connect(
+            host=settings.POSTGRES_HOST,
+            port=int(settings.POSTGRES_PORT),
+            dbname=settings.POSTGRES_DB,
+            user=settings.POSTGRES_USER,
+            password=settings.POSTGRES_PASSWORD,
+        )
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT provider, connection_uri FROM cloud_sources WHERE id=%s", (source_id,))
+                source = cur.fetchone()
+                if not source:
+                    return {"success": False, "error": "Not found"}
+                
+                provider, uri = source
+                
+                # Mock syncing logic
+                import time
+                time.sleep(2) # pretend to sync
+                
+                cur.execute(
+                    "UPDATE cloud_sources SET status='idle', files_synced=files_synced + 1, last_sync_at=NOW() WHERE id=%s",
+                    (source_id,)
+                )
+        conn.close()
+        logger.info("Task complete: sync_cloud_source", source_id=source_id)
+        return {"success": True}
+    except Exception as e:
+        logger.error("Task failed: sync_cloud_source", source_id=source_id, error=str(e))
+        return {"success": False, "error": str(e)}

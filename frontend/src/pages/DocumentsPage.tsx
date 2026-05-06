@@ -46,7 +46,7 @@ function UploadModal({ onClose }: { onClose: () => void }) {
   const [files, setFiles] = useState<File[]>([])
   const [fileTags, setFileTags] = useState<string[]>([])
   const [form, setForm] = useState({
-    doc_type: '', is_public: false,
+    doc_type: '', is_public: false, auto_categorize: true,
     division_id: '', category_id: '', subcategory_id: '',
   })
   const [uploading, setUploading] = useState(false)
@@ -108,6 +108,7 @@ function UploadModal({ onClose }: { onClose: () => void }) {
       const tags = fileTags[i] || ''
       if (tags.trim()) fd.append('tags', tags)
       fd.append('is_public', String(form.is_public))
+      fd.append('auto_categorize', String(form.auto_categorize))
       try {
         await documentsApi.upload(fd)
         success++
@@ -245,6 +246,21 @@ function UploadModal({ onClose }: { onClose: () => void }) {
               ))}
             </select>
           </div>
+
+          <label className="flex items-center gap-2 cursor-pointer mt-4">
+            <input
+              type="checkbox"
+              checked={form.auto_categorize}
+              onChange={e => setForm({ ...form, auto_categorize: e.target.checked })}
+              className="rounded border-gray-600 bg-gray-800 text-purple-600 focus:ring-purple-500"
+            />
+            <span className="text-sm font-medium" style={{ color: 'var(--text-primary)' }}>
+              Auto-categorize with AI
+            </span>
+          </label>
+          <p className="text-xs ml-6" style={{ color: 'var(--text-muted)' }}>
+            Automatically extract tags, summary, and assign categories after OCR is complete.
+          </p>
 
           {uploading && (
             <div>

@@ -81,6 +81,26 @@ def _embed_vllm(texts: List[str]) -> List[List[float]]:
         # Sort by index to guarantee order matches input
         return [item["embedding"] for item in sorted(data, key=lambda x: x["index"])]
 
+def _embed_anythingllm(texts: List[str]) -> List[List[float]]:
+    """Embed texts via AnythingLLM's OpenAI-compatible /v1/embeddings endpoint."""
+    host = runtime_cfg.anythingllm_host.rstrip('/')
+    model = runtime_cfg.anythingllm_embedding_model
+    api_key = runtime_cfg.anythingllm_api_key or ""
+    if not model:
+        raise ValueError("anythingllm_embedding_model is not configured — set it in Admin → AI Backends")
+    headers = {}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    with httpx.Client(timeout=180) as client:
+        res = client.post(
+            f"{host}/v1/embeddings",
+            headers=headers,
+            json={"input": texts, "model": model},
+        )
+        res.raise_for_status()
+        data = res.json()["data"]
+        return [item["embedding"] for item in sorted(data, key=lambda x: x["index"])]
+
 
 # ── Public API ─────────────────────────────────────────────────────────────────
 
@@ -90,6 +110,8 @@ def embed_texts(texts: List[str]) -> List[List[float]]:
         return []
     if runtime_cfg.embedding_backend == "vllm":
         return _embed_vllm(texts)
+    elif runtime_cfg.embedding_backend == "anythingllm":
+        return _embed_anythingllm(texts)
     return embed_texts_with_model(texts, runtime_cfg.embedding_model)
 
 
@@ -119,6 +141,26 @@ async def _embed_batch_async_vllm(
     model = runtime_cfg.vllm_embedding_model
     res = await client.post(
         f"{host}/v1/embeddings",
+        json={"input": batch, "model": model},
+    )
+    res.raise_for_status()
+    data = res.json()["data"]
+    return [item["embedding"] for item in sorted(data, key=lambda x: x["index"])]
+
+async def _embed_batch_async_anythingllm(
+    client: httpx.AsyncClient,
+    batch: List[str],
+) -> List[List[float]]:
+    """Embed a single batch via AnythingLLM (async)."""
+    host = runtime_cfg.anythingllm_host.rstrip('/')
+    model = runtime_cfg.anythingllm_embedding_model
+    api_key = runtime_cfg.anythingllm_api_key or ""
+    headers = {}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    res = await client.post(
+        f"{host}/v1/embeddings",
+        headers=headers,
         json={"input": batch, "model": model},
     )
     res.raise_for_status()
@@ -158,6 +200,8 @@ async def embed_texts_concurrent(texts: List[str]) -> List[List[float]]:
             bt = time.perf_counter()
             if backend == "vllm":
                 result = await _embed_batch_async_vllm(client, batch)
+            elif backend == "anythingllm":
+                result = await _embed_batch_async_anythingllm(client, batch)
             else:
                 model = runtime_cfg.embedding_model
                 result = await _embed_batch_async_ollama(client, batch, model)

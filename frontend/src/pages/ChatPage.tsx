@@ -6,7 +6,7 @@ import remarkGfm from 'remark-gfm'
 import {
   Send, Plus, MessageSquare, Trash2, Bot, User, FileText, Globe,
   Loader2, Copy, Zap, ChevronRight, Search, Layers, Tag, ChevronDown,
-  Archive, ArchiveRestore, BookOpen, ChevronUp, X as XIcon, Square, CheckCircle2,
+  Archive, ArchiveRestore, BookOpen, ChevronUp, X as XIcon, Square, CheckCircle2, Image as ImageIcon,
 } from 'lucide-react'
 import { chatApi, documentsApi, divisionsApi, streamChat } from '../services/api'
 import { useAuthStore } from '../store/authStore'
@@ -21,6 +21,7 @@ interface LocalMessage {
   sources?: Source[]
   isStreaming?: boolean
   created_at?: string
+  image?: string
 }
 
 function TypingIndicator() {
@@ -62,6 +63,9 @@ function MessageBubble({ msg, onCopy }: { msg: LocalMessage; onCopy: (text: stri
             <TypingIndicator />
           ) : (
             <div className={clsx('chat-content text-sm', isUser && 'text-white')}>
+              {isUser && msg.image && (
+                <img src={msg.image} alt="User upload" className="max-w-xs rounded-lg mb-2 border" style={{ borderColor: 'var(--border)' }} />
+              )}
               {isUser ? (
                 <p>{msg.content}</p>
               ) : (
@@ -178,8 +182,11 @@ export default function ChatPage() {
   const [sidebarSearch, setSidebarSearch] = useState('')
   const [showArchived, setShowArchived] = useState(false)
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false)
+  const [selectedImage, setSelectedImage] = useState<string | null>(null)
+  
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
   const abortControllerRef = useRef<AbortController | null>(null)
   const modelDropdownRef = useRef<HTMLDivElement>(null)
 
@@ -245,11 +252,13 @@ export default function ChatPage() {
   }, [messages])
 
   const handleSend = async () => {
-    if (!input.trim() || isStreaming) return
+    if ((!input.trim() && !selectedImage) || isStreaming) return
     const userText = input.trim()
+    const currentImage = selectedImage
     setInput('')
+    setSelectedImage(null)
 
-    setMessages(prev => [...prev, { role: 'user', content: userText }])
+    setMessages(prev => [...prev, { role: 'user', content: userText, image: currentImage || undefined }])
     setMessages(prev => [...prev, { role: 'assistant', content: '', isStreaming: true }])
     setIsStreaming(true)
 
@@ -263,6 +272,7 @@ export default function ChatPage() {
           subcategory_id: selectedSubcategory || undefined,
           message: userText,
           model: selectedModel,
+          image: currentImage || undefined,
         },
         (token) => {
           setMessages(prev => {
@@ -368,6 +378,15 @@ export default function ChatPage() {
       e.preventDefault()
       handleSend()
     }
+  }
+
+  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    const reader = new FileReader()
+    reader.onload = () => setSelectedImage(reader.result as string)
+    reader.readAsDataURL(file)
+    if (fileInputRef.current) fileInputRef.current.value = ''
   }
 
   const filteredSessions = sessions.filter((s: ChatSession) =>
@@ -701,9 +720,33 @@ export default function ChatPage() {
               )}
             </div>
           )}
+          
+          {selectedImage && (
+            <div className="relative mb-2 inline-block">
+              <img src={selectedImage} alt="Preview" className="h-16 rounded border" style={{ borderColor: 'var(--border)' }} />
+              <button onClick={() => setSelectedImage(null)} className="absolute -top-2 -right-2 bg-red-500 text-white rounded-full p-0.5">
+                <XIcon size={12} />
+              </button>
+            </div>
+          )}
 
           <div className="flex items-end gap-2 rounded-2xl p-2"
             style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)' }}>
+            <button 
+              onClick={() => fileInputRef.current?.click()}
+              className="w-9 h-9 flex items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+              title="Attach image"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              <ImageIcon size={18} />
+            </button>
+            <input 
+              type="file" 
+              accept="image/*" 
+              className="hidden" 
+              ref={fileInputRef} 
+              onChange={handleImageUpload} 
+            />
             <textarea
               ref={textareaRef}
               value={input}
@@ -726,11 +769,11 @@ export default function ChatPage() {
             ) : (
               <button
                 onClick={handleSend}
-                disabled={!input.trim()}
+                disabled={!input.trim() && !selectedImage}
                 className="w-9 h-9 rounded-xl flex items-center justify-center flex-shrink-0 transition-all"
                 style={{
-                  background: input.trim() ? 'var(--accent)' : 'var(--bg-overlay)',
-                  color: input.trim() ? 'white' : 'var(--text-muted)',
+                  background: (input.trim() || selectedImage) ? 'var(--accent)' : 'var(--bg-overlay)',
+                  color: (input.trim() || selectedImage) ? 'white' : 'var(--text-muted)',
                 }}>
                 <Send size={16} />
               </button>

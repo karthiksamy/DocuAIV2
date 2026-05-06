@@ -56,7 +56,8 @@ class _RuntimeConfig:
                         "embed_dim, chunking_strategy, ocr_engine, llm_context_size, system_prompt, "
                         "llm_correction_enabled, "
                         "chat_backend, embedding_backend, correction_backend, "
-                        "vllm_host, vllm_chat_model, vllm_embedding_model "
+                        "vllm_host, vllm_chat_model, vllm_embedding_model, "
+                        "anythingllm_host, anythingllm_api_key, anythingllm_chat_model, anythingllm_embedding_model "
                         "FROM app_settings WHERE id = 1"
                     )
                     row = cur.fetchone()
@@ -137,17 +138,17 @@ class _RuntimeConfig:
 
     @property
     def chat_backend(self) -> str:
-        """Which backend handles chat: 'ollama' | 'vllm'"""
+        """Which backend handles chat: 'ollama' | 'vllm' | 'anythingllm'"""
         return self._get().get("chat_backend") or "ollama"
 
     @property
     def embedding_backend(self) -> str:
-        """Which backend handles embeddings: 'ollama' | 'vllm'"""
+        """Which backend handles embeddings: 'ollama' | 'vllm' | 'anythingllm'"""
         return self._get().get("embedding_backend") or "ollama"
 
     @property
     def correction_backend(self) -> str:
-        """Which backend handles LLM OCR correction: 'ollama' | 'vllm'"""
+        """Which backend handles LLM OCR correction: 'ollama' | 'vllm' | 'anythingllm'"""
         return self._get().get("correction_backend") or "ollama"
 
     @property
@@ -162,6 +163,22 @@ class _RuntimeConfig:
     @property
     def vllm_embedding_model(self) -> str:
         return self._get().get("vllm_embedding_model") or ""
+
+    @property
+    def anythingllm_host(self) -> str:
+        return self._get().get("anythingllm_host") or ""
+
+    @property
+    def anythingllm_api_key(self) -> str:
+        return self._get().get("anythingllm_api_key") or ""
+
+    @property
+    def anythingllm_chat_model(self) -> str:
+        return self._get().get("anythingllm_chat_model") or ""
+
+    @property
+    def anythingllm_embedding_model(self) -> str:
+        return self._get().get("anythingllm_embedding_model") or ""
 
     def chunk_settings_for_model(self, model_name: str | None = None) -> tuple[int, int]:
         name = (model_name or self.default_model or "").lower()

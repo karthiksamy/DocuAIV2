@@ -33,4 +33,11 @@ class AppSettings(Base):
     vllm_host = Column(String(500), nullable=True)                               # None → use .env VLLM_HOST
     vllm_chat_model = Column(String(200), nullable=True)                         # HuggingFace model ID for chat
     vllm_embedding_model = Column(String(200), nullable=True)                    # HuggingFace model ID for embeddings
+    
+    # AnythingLLM server configuration
+    anythingllm_host = Column(String(500), nullable=True)
+    anythingllm_api_key = Column(String(500), nullable=True)
+    anythingllm_chat_model = Column(String(200), nullable=True)
+    anythingllm_embedding_model = Column(String(200), nullable=True)
+
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())

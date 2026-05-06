@@ -115,6 +115,7 @@ class ChatRequest(BaseModel):
     subcategory_id: Optional[int] = None
     message: str
     model: Optional[str] = None
+    image: Optional[str] = None
 
 
 class SessionResponse(BaseModel):
@@ -347,6 +348,14 @@ async def stream_chat(
         user_content = f"{generation_hint}\n\nUser request: {request.message}"
 
     messages.append({"role": "user", "content": user_content})
+    
+    # Pass image if attached
+    if request.image:
+        # Strip data URL prefix if present (e.g., 'data:image/jpeg;base64,')
+        img_b64 = request.image
+        if ',' in img_b64:
+            img_b64 = img_b64.split(',', 1)[1]
+        messages[-1]["images"] = [img_b64]
 
     # Save original user message (not the injected one)
     user_msg = ChatMessage(

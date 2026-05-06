@@ -751,6 +751,46 @@ def _build_context_string(doc_chunks: List[Dict], web_chunks: List[Dict]) -> str
 
     return "\n---CONTEXT START---\n" + "\n".join(parts) + "\n---CONTEXT END---"
 
+async def _get_graph_context(query: str, owner_id: int, document_id: Optional[int] = None) -> List[str]:
+    """Retrieve graph relationships for entities mentioned in the query."""
+    import re
+    from app.core.database import AsyncSessionLocal
+    from sqlalchemy import text
+    
+    # Extract simple alphabetic words from query as potential entities
+    words = [w for w in re.findall(r'\b[a-zA-Z]{4,}\b', query.lower())]
+    if not words: return []
+    
+    context = []
+    try:
+        async with AsyncSessionLocal() as db:
+            # Build a simple OR query for names
+            conditions = " OR ".join(["e.name ILIKE :w" + str(i) for i in range(len(words))])
+            params = {f"w{i}": f"%{w}%" for i, w in enumerate(words)}
+            params["owner"] = owner_id
+            
+            doc_filter = "AND e.document_id = :doc_id" if document_id else ""
+            if document_id: params["doc_id"] = document_id
+            
+            sql = f"""
+                SELECT DISTINCT e.name, e.type, r.relation_type, e2.name, r.description 
+                FROM entities e
+                JOIN documents d ON e.document_id = d.id
+                JOIN relationships r ON e.id = r.source_id OR e.id = r.target_id
+                JOIN entities e2 ON (r.target_id = e2.id AND e.id = r.source_id) OR (r.source_id = e2.id AND e.id = r.target_id)
+                WHERE ({conditions}) AND d.owner_id = :owner {doc_filter}
+                LIMIT 20
+            """
+            
+            result = await db.execute(text(sql), params)
+            for row in result.fetchall():
+                e1_name, e1_type, rel, e2_name, desc = row
+                context.append(f"Graph Fact: {e1_name} ({e1_type}) is {rel} to {e2_name}. Context: {desc}")
+    except Exception as e:
+        pass
+    
+    return context
+
 
 # ── Main streaming chat ───────────────────────────────────────────────────────
 
@@ -808,6 +848,7 @@ async def chat_stream(
 
     # Unified RAG search
     doc_chunks, web_chunks, sources = [], [], []
+    graph_context = []
     if rag_query and owner_id:
         try:
             doc_chunks, web_chunks, sources = await _unified_search(
@@ -820,11 +861,19 @@ async def chat_stream(
                 doc_results=15,
                 web_results=6,
             )
-            logger.info("RAG context ready", doc_chunks=len(doc_chunks), web_chunks=len(web_chunks))
+            # Add Graph context
+            try:
+                graph_context = await _get_graph_context(rag_query, owner_id, document_id)
+            except Exception:
+                pass
+                
+            logger.info("RAG context ready", doc_chunks=len(doc_chunks), web_chunks=len(web_chunks), graph_edges=len(graph_context))
         except Exception as e:
             logger.error("Unified search failed — answering without context", error=str(e), exc_info=True)
 
     context_str = _build_context_string(doc_chunks, web_chunks)
+    if graph_context:
+        context_str += "\n\n---KNOWLEDGE GRAPH RELATIONSHIPS---\n" + "\n".join(graph_context)
 
     # Build Ollama message list — cap history to last 20 messages to keep prompt small and fast
     _MAX_HISTORY = 20
@@ -853,7 +902,10 @@ async def chat_stream(
                     f"If you can answer from the conversation history above, do so. "
                     f"Otherwise say: 'I could not find information about this in your uploaded documents.'"
                 )
-            ollama_messages.append({"role": msg["role"], "content": content})
+            new_msg = {"role": msg["role"], "content": content}
+            if "images" in msg:
+                new_msg["images"] = msg["images"]
+            ollama_messages.append(new_msg)
 
     # ── Backend-aware streaming ────────────────────────────────────────────────
     full_response = ""
@@ -885,6 +937,54 @@ async def chat_stream(
                         body = await response.aread()
                         yield json.dumps({"type": "error",
                             "content": f"vLLM returned HTTP {response.status_code}: {body[:200].decode()}"})
+                        return
+                    async for line in response.aiter_lines():
+                        if not line or not line.startswith("data: "):
+                            continue
+                        raw = line[6:]
+                        if raw.strip() == "[DONE]":
+                            elapsed_ms = int((time.time() - start_time) * 1000)
+                            yield json.dumps({
+                                "type": "done",
+                                "response_time_ms": elapsed_ms,
+                                "total_content": full_response,
+                                **done_payload,
+                            })
+                            return
+                        try:
+                            data = json.loads(raw)
+                            token = data["choices"][0].get("delta", {}).get("content", "")
+                            if token:
+                                full_response += token
+                                yield json.dumps({"type": "token", "content": token})
+                        except (json.JSONDecodeError, KeyError, IndexError):
+                            continue
+        elif chat_backend == "anythingllm":
+            # ── AnythingLLM / Generic OpenAI API ─────────────────────────────
+            any_model = _runtime_cfg.anythingllm_chat_model or model
+            host = _runtime_cfg.anythingllm_host.rstrip('/')
+            api_key = _runtime_cfg.anythingllm_api_key or ""
+            # Some AnythingLLM endpoints use /api/v1/openai/chat/completions or /v1/chat/completions
+            url = f"{host}/v1/chat/completions"
+            headers = {}
+            if api_key:
+                headers["Authorization"] = f"Bearer {api_key}"
+            async with httpx.AsyncClient(timeout=600) as client:
+                async with client.stream(
+                    "POST", url,
+                    headers=headers,
+                    json={
+                        "model":       any_model,
+                        "messages":    ollama_messages,
+                        "stream":      True,
+                        "temperature": temperature,
+                        "max_tokens":  max_tokens,
+                    },
+                ) as response:
+                    if response.status_code != 200:
+                        body = await response.aread()
+                        yield json.dumps({"type": "error",
+                            "content": f"AnythingLLM returned HTTP {response.status_code}: {body[:200].decode()}"})
                         return
                     async for line in response.aiter_lines():
                         if not line or not line.startswith("data: "):
@@ -955,8 +1055,13 @@ async def chat_stream(
                                 continue
 
     except httpx.ConnectError:
-        backend_label = "vLLM" if chat_backend == "vllm" else "Ollama"
-        host_label = _runtime_cfg.vllm_host if chat_backend == "vllm" else settings.OLLAMA_HOST
+        if chat_backend == "vllm":
+            backend_label, host_label = "vLLM", _runtime_cfg.vllm_host
+        elif chat_backend == "anythingllm":
+            backend_label, host_label = "AnythingLLM", _runtime_cfg.anythingllm_host
+        else:
+            backend_label, host_label = "Ollama", settings.OLLAMA_HOST
+            
         yield json.dumps({"type": "error",
             "content": f"Cannot reach {backend_label} at {host_label}. Make sure the service is running."})
     except httpx.TimeoutException:

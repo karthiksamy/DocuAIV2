@@ -163,3 +163,40 @@ class WebPage(Base):
     crawled_at  = Column(DateTime(timezone=True), server_default=func.now())
 
     source = relationship("WebSource", back_populates="pages")
+
+
+class CloudSource(Base):
+    __tablename__ = "cloud_sources"
+
+    id              = Column(Integer, primary_key=True, index=True)
+    owner_id        = Column(Integer, ForeignKey("users.id"), nullable=False)
+    provider        = Column(String(50), nullable=False)  # s3, gdrive, dropbox
+    name            = Column(String(200), nullable=False)
+    connection_uri  = Column(String(1000), nullable=False)  # s3://bucket/path or gdrive folder ID
+    credentials     = Column(JSON, nullable=True) # Access keys or OAuth tokens
+    sync_frequency  = Column(String(50), default="manual") # manual, daily, hourly
+    status          = Column(String(20), default="pending") # pending, syncing, error, idle
+    error           = Column(Text, nullable=True)
+    files_synced    = Column(Integer, default=0)
+    created_at      = Column(DateTime(timezone=True), server_default=func.now())
+    last_sync_at    = Column(DateTime(timezone=True), nullable=True)
+
+    owner = relationship("User", backref="cloud_sources")
+    files = relationship("CloudFile", back_populates="source", cascade="all, delete-orphan")
+
+
+class CloudFile(Base):
+    __tablename__ = "cloud_files"
+
+    id               = Column(Integer, primary_key=True, index=True)
+    source_id        = Column(Integer, ForeignKey("cloud_sources.id"), nullable=False)
+    document_id      = Column(Integer, ForeignKey("documents.id"), nullable=True) # Linked local document
+    cloud_file_id    = Column(String(500), nullable=False) # ID in the cloud (e.g., s3 key, drive file id)
+    filename         = Column(String(500), nullable=False)
+    file_size        = Column(Integer, nullable=True)
+    mime_type        = Column(String(100), nullable=True)
+    cloud_updated_at = Column(DateTime(timezone=True), nullable=True)
+    synced_at        = Column(DateTime(timezone=True), server_default=func.now())
+
+    source   = relationship("CloudSource", back_populates="files")
+    document = relationship("Document")
