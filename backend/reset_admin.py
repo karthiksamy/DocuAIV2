@@ -3,12 +3,12 @@ import hashlib
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update
 
-from app.core.database import async_session_maker
+from app.core.database import AsyncSessionLocal as async_session_maker
 from app.core.security import get_password_hash
 from app.models.user import User
 
 async def reset_admin_password():
-    new_password = "admin" # You can change this to whatever you want
+    new_password = "Admin@1234!" # You can change this to whatever you want
     
     # 1. Simulate what the frontend does (SHA-512 hex string)
     sha512_hash = hashlib.sha512(new_password.encode('utf-8')).hexdigest()
