@@ -41,6 +41,17 @@ EMBED_BATCH_SIZE = int(os.getenv("EMBED_BATCH_SIZE", "128"))
 # Max concurrent embedding requests (avoid overwhelming the GPU)
 EMBED_CONCURRENCY = int(os.getenv("EMBED_CONCURRENCY", "4"))
 
+# Average characters per token for safe context-window estimation.
+# English text averages ~4 chars/token; 3.5 gives a small safety margin.
+_CHARS_PER_TOKEN: float = 3.5
+
+
+def _safe_truncate(text: str) -> str:
+    """Truncate text to fit the active embedding model's context window.
+    Context length is read from RECOMMENDED_MODELS via runtime_cfg — no hardcoding."""
+    max_chars = int(runtime_cfg.embed_context_length * _CHARS_PER_TOKEN)
+    return text[:max_chars] if len(text) > max_chars else text
+
 
 # ── Ollama path ────────────────────────────────────────────────────────────────
 
@@ -50,6 +61,7 @@ def _embed_host() -> str:
 
 
 def _ollama_embed_one(client: httpx.Client, host: str, model: str, text: str) -> List[float]:
+    text = _safe_truncate(text)
     """
     Embed a single text via Ollama, compatible with all versions.
 
@@ -150,6 +162,7 @@ async def _embed_one_async_ollama(
     Embed a single text via Ollama (async), compatible with all versions.
     Falls back from /api/embed to legacy /api/embeddings on 400/404.
     """
+    text = _safe_truncate(text)
     host = _embed_host()
     res = await client.post(f"{host}/api/embed", json={"model": model, "input": text})
     if res.status_code in (400, 404, 422):

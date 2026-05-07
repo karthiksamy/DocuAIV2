@@ -708,19 +708,39 @@ export default function ModelsPage() {
     })
   }, [settings, installedList.length, activeReranker])
 
-  // Auto-fill chunk params when default model changes
+  const [embedMaxChunkSize, setEmbedMaxChunkSize] = useState<number | null>(null)
+
+  // Auto-fill chunk params when chat model changes
   const handleDefaultModelChange = async (modelName: string) => {
-    setModelConfig({ ...modelConfig, default_model: modelName })
+    setModelConfig(c => ({ ...c, default_model: modelName }))
     if (!modelName) return
     try {
       const res = await api.get(`/models/defaults/${encodeURIComponent(modelName)}`)
-      setModelConfig({
-        ...modelConfig,
+      setModelConfig(c => ({
+        ...c,
         default_model: modelName,
         chunk_size: res.data.chunk_size,
         chunk_overlap: res.data.chunk_overlap,
         chunking_strategy: res.data.chunking_strategy,
-      })
+      }))
+    } catch { /* keep current */ }
+  }
+
+  // Auto-fill chunk params when embedding model changes (derived from embed context length)
+  const handleEmbeddingModelChange = async (modelName: string) => {
+    setModelConfig(c => ({ ...c, embedding_model: modelName }))
+    if (!modelName) return
+    try {
+      const res = await api.get(`/models/defaults/${encodeURIComponent(modelName)}`)
+      setEmbedMaxChunkSize(res.data.max_chunk_size ?? null)
+      setModelConfig(c => ({
+        ...c,
+        embedding_model: modelName,
+        chunk_size: res.data.chunk_size,
+        chunk_overlap: res.data.chunk_overlap,
+        chunking_strategy: res.data.chunking_strategy,
+        llm_context_size: res.data.context_length ?? c.llm_context_size,
+      }))
     } catch { /* keep current */ }
   }
 
@@ -927,12 +947,17 @@ export default function ModelsPage() {
               </label>
               <select className="input-field w-full text-sm"
                 value={modelConfig.embedding_model}
-                onChange={e => setModelConfig(c => ({ ...c, embedding_model: e.target.value }))}>
+                onChange={e => handleEmbeddingModelChange(e.target.value)}>
                 <option value="">Select an embedding model</option>
                 {embeddingModelOptions.map(model => (
                   <option key={model.name} value={model.name}>{model.display_name} ({model.name})</option>
                 ))}
               </select>
+              {embedMaxChunkSize && (
+                <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
+                  Max chunk size for this model: <strong style={{ color: 'var(--accent)' }}>{embedMaxChunkSize}</strong> tokens
+                </p>
+              )}
             </div>
             <div>
               <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
@@ -988,13 +1013,28 @@ export default function ModelsPage() {
               <div>
                 <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
                   Chunk size (tokens)
+                  {embedMaxChunkSize && (
+                    <span className="ml-1 font-normal" style={{ color: 'var(--text-muted)' }}>
+                      (max {embedMaxChunkSize})
+                    </span>
+                  )}
                 </label>
                 <input
-                  type="number" min={100} max={8000} step={100}
+                  type="number" min={64} max={embedMaxChunkSize ?? 8000} step={32}
                   className="input-field text-sm"
                   value={modelConfig.chunk_size}
-                  onChange={(e: any) => setModelConfig({ ...modelConfig, chunk_size: parseInt(e.target.value) || 1000 })}
+                  style={embedMaxChunkSize && modelConfig.chunk_size > embedMaxChunkSize
+                    ? { borderColor: 'var(--danger)' } : {}}
+                  onChange={(e: any) => {
+                    const v = parseInt(e.target.value) || 64
+                    setModelConfig({ ...modelConfig, chunk_size: embedMaxChunkSize ? Math.min(v, embedMaxChunkSize) : v })
+                  }}
                 />
+                {embedMaxChunkSize && modelConfig.chunk_size > embedMaxChunkSize && (
+                  <p className="text-xs mt-1" style={{ color: 'var(--danger)' }}>
+                    Exceeds model context limit ({embedMaxChunkSize} tokens)
+                  </p>
+                )}
               </div>
               <div>
                 <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>

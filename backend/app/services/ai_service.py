@@ -307,21 +307,55 @@ RECOMMENDED_MODELS = [
 
 from app.core.runtime_config import runtime_cfg as _runtime_cfg
 
+def get_embed_context_length(model_name: str) -> int:
+    """Return the context-window size (tokens) for an embedding model from RECOMMENDED_MODELS."""
+    if not model_name:
+        return 512
+    base = model_name.split(":")[0]
+    meta = next(
+        (r for r in RECOMMENDED_MODELS if r.get("name") == model_name or r.get("name") == base), {}
+    )
+    return meta.get("context_length") or 512
+
+
 def get_model_defaults(model_name: str) -> Dict:
-    """Return recommended chunk_size, chunk_overlap, and chunking_strategy for a model."""
-    name = (model_name or "").lower()
+    """Return recommended chunk_size, chunk_overlap, chunking_strategy, and context_length for a model."""
+    if not model_name:
+        return {"chunk_size": 1000, "chunk_overlap": 200, "chunking_strategy": "recursive", "context_length": None}
+
+    base = model_name.split(":")[0]
+    meta = next(
+        (r for r in RECOMMENDED_MODELS if r.get("name") == model_name or r.get("name") == base), {}
+    )
+
+    # ── Embedding model: derive chunk settings from its context window ────────
+    if meta.get("category") == "embedding":
+        ctx = meta.get("context_length") or 512
+        # Use 70% of context as chunk size (keeps room for special tokens / overlap)
+        chunk_size   = max(64, int(ctx * 0.70))
+        chunk_overlap = max(16, int(chunk_size * 0.15))
+        return {
+            "chunk_size":       chunk_size,
+            "chunk_overlap":    chunk_overlap,
+            "chunking_strategy": "recursive",
+            "context_length":   ctx,
+            "max_chunk_size":   ctx,   # hard upper bound — UI uses this for validation
+        }
+
+    # ── Chat / LLM model: use existing size-based heuristics ─────────────────
+    name = model_name.lower()
     chunk_size, chunk_overlap = _runtime_cfg.chunk_settings_for_model(model_name)
-    # Sentence chunking is better for conversational/small models
     if any(t in name for t in ["1b", "2b", "mini", "tiny", "gemma2:2b", "phi3"]):
         strategy = "sentence"
-    elif any(t in name for t in ["70b", "14b", "command", "nemo", "deepseek", "qwen2.5:14b"]):
-        strategy = "recursive"
     else:
         strategy = "recursive"
+    ctx = meta.get("context_length")
     return {
-        "chunk_size": chunk_size,
-        "chunk_overlap": chunk_overlap,
+        "chunk_size":       chunk_size,
+        "chunk_overlap":    chunk_overlap,
         "chunking_strategy": strategy,
+        "context_length":   ctx,
+        "max_chunk_size":   None,
     }
 
 

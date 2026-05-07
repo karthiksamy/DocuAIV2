@@ -188,6 +188,12 @@ class _RuntimeConfig:
         return self._get().get("anythingllm_embedding_model") or ""
 
     @property
+    def embed_context_length(self) -> int:
+        """Context-window size (tokens) for the active embedding model."""
+        from app.services.ai_service import get_embed_context_length
+        return get_embed_context_length(self.embedding_model)
+
+    @property
     def reranker_model(self) -> str:
         v = self._get().get("reranker_model")
         return (v or "").strip() or env_cfg.RERANKER_MODEL
