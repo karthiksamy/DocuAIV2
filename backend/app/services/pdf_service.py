@@ -25,6 +25,43 @@ from rank_bm25 import BM25Okapi
 from app.services.document_processor import process_and_index_document
 from app.services.vector_store import DOC_TABLE, delete_by_metadata, semantic_search, keyword_search, full_text_search
 
+try:
+    from sentence_transformers import CrossEncoder as _CrossEncoder
+    _RERANKER_AVAILABLE = True
+except ImportError:
+    _RERANKER_AVAILABLE = False
+
+_reranker_model = None
+
+
+def reset_reranker():
+    """Force reload of the reranker on next use (call after settings change)."""
+    global _reranker_model
+    _reranker_model = None
+
+
+def _get_reranker():
+    """
+    Load mixedbread-ai/mxbai-rerank-large-v1 CrossEncoder (open-source).
+    Cached after first load. Returns None if sentence_transformers unavailable.
+    Used by main.py for pre-warm and by search_documents for reranking.
+    """
+    global _reranker_model
+    if _reranker_model is not None:
+        return _reranker_model
+    if not _RERANKER_AVAILABLE:
+        return None
+    try:
+        from app.core.runtime_config import runtime_cfg
+        model_name = runtime_cfg.reranker_model
+        _reranker_model = _CrossEncoder(model_name, max_length=512)
+        structlog.get_logger().info("Reranker ready", model=model_name)
+        return _reranker_model
+    except Exception as e:
+        structlog.get_logger().warning("Reranker load failed — RRF order will be used",
+                                       error=str(e))
+        return None
+
 
 def extract_reference_number(query: str) -> str | None:
     """
@@ -274,14 +311,37 @@ async def search_documents(
             logger.warning("No chunks matched document_id after RRF", document_id=document_id)
             return []
 
+    # ── 5. mxbai-rerank-large-v1 (final precision pass) ─────────────────────
+    # RRF delivers a high-quality candidate pool; the CrossEncoder applies a
+    # neural model trained on passage-pair relevance to re-order within it.
+    # Fallback: if sentence_transformers unavailable, RRF order is used.
+    RERANK_CAP = min(30, len(merged))
+    rerank_pool = merged[:RERANK_CAP]
+    reranker = _get_reranker()
+    reranked = False
+
+    if reranker is not None and len(rerank_pool) > 1:
+        try:
+            pairs = [(query, c["content"][:512]) for c in rerank_pool]
+            scores = await asyncio.to_thread(reranker.predict, pairs)
+            for i, c in enumerate(rerank_pool):
+                c["ce_score"] = float(scores[i])
+            rerank_pool.sort(key=lambda x: x["ce_score"], reverse=True)
+            merged[:RERANK_CAP] = rerank_pool
+            reranked = True
+            logger.info("mxbai reranked", n=RERANK_CAP,
+                        top_score=round(rerank_pool[0]["ce_score"], 3) if rerank_pool else 0)
+        except Exception as e:
+            logger.warning("Reranking failed — using RRF order", error=str(e))
+
     logger.info(
-        "RRF retrieval complete",
+        "Retrieval complete",
         query=query[:60],
         vector_hits=len(vector_results),
         fts_hits=len(fts_results),
         merged_total=len(candidates),
+        reranked=reranked,
         returned=min(n_results, len(merged)),
-        top_score=round(merged[0]["score"], 4) if merged else 0,
         document_id=document_id,
     )
 

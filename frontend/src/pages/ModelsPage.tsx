@@ -665,9 +665,18 @@ export default function ModelsPage() {
     })
   }
 
+  const { data: rerankerData } = useQuery(
+    ['models-reranker'],
+    () => api.get('/models/reranker').then(r => r.data as { models: ModelMeta[]; active: string }),
+    { staleTime: 60000 }
+  )
+  const rerankerModels = rerankerData?.models ?? []
+  const activeReranker = rerankerData?.active ?? ''
+
   type ModelConfig = {
     default_model: string
     embedding_model: string
+    reranker_model: string
     chunk_size: number
     chunk_overlap: number
     chunking_strategy: string
@@ -678,6 +687,7 @@ export default function ModelsPage() {
   const [modelConfig, setModelConfig] = useState<ModelConfig>({
     default_model: currentDefaultModel,
     embedding_model: currentEmbeddingModel,
+    reranker_model: (settings as any).reranker_model || '',
     chunk_size: settings.chunk_size || 1000,
     chunk_overlap: settings.chunk_overlap || 200,
     chunking_strategy: (settings as any).chunking_strategy || 'recursive',
@@ -689,13 +699,14 @@ export default function ModelsPage() {
     setModelConfig({
       default_model: settings.default_model || chatModels[0]?.name || '',
       embedding_model: settings.embedding_model || embeddingModels[0]?.name || '',
+      reranker_model: (settings as any).reranker_model || activeReranker || '',
       chunk_size: settings.chunk_size || 1000,
       chunk_overlap: settings.chunk_overlap || 200,
       chunking_strategy: (settings as any).chunking_strategy || 'recursive',
       llm_context_size: (settings as any).llm_context_size || 8192,
       system_prompt: (settings as any).system_prompt || '',
     })
-  }, [settings, installedList.length])
+  }, [settings, installedList.length, activeReranker])
 
   // Auto-fill chunk params when default model changes
   const handleDefaultModelChange = async (modelName: string) => {
@@ -851,6 +862,7 @@ export default function ModelsPage() {
           {[
             { label: 'Chat model',       value: settings.default_model   || '—' },
             { label: 'Embedding model',  value: settings.embedding_model || '—' },
+            { label: 'Reranker model',   value: (settings as any).reranker_model || activeReranker || '—' },
             { label: 'Chunk size',       value: settings.chunk_size      ?? '—' },
             { label: 'Chunk overlap',    value: settings.chunk_overlap   ?? '—' },
             { label: 'Chunk strategy',   value: (settings as any).chunking_strategy || 'recursive' },
@@ -921,6 +933,56 @@ export default function ModelsPage() {
                   <option key={model.name} value={model.name}>{model.display_name} ({model.name})</option>
                 ))}
               </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                Reranker model <span className="text-xs font-normal opacity-60">(HuggingFace — downloads automatically)</span>
+              </label>
+              <div className="space-y-2">
+                {rerankerModels.map(m => (
+                  <button key={m.name} type="button"
+                    onClick={() => setModelConfig(c => ({ ...c, reranker_model: m.name }))}
+                    className="w-full flex items-center gap-3 p-3 rounded-xl text-left transition-all border"
+                    style={modelConfig.reranker_model === m.name
+                      ? { background: 'rgba(96,165,250,0.1)', borderColor: '#60a5fa80', color: 'var(--text-primary)' }
+                      : { background: 'var(--bg-overlay)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }
+                    }>
+                    <div className="w-7 h-7 rounded-lg flex items-center justify-center flex-shrink-0"
+                      style={{ background: 'rgba(96,165,250,0.15)' }}>
+                      <Layers size={13} style={{ color: '#60a5fa' }} />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <p className="text-xs font-semibold truncate">{m.display_name}</p>
+                      <p className="text-xs truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>{m.description}</p>
+                      <p className="text-xs font-mono mt-0.5 truncate" style={{ color: 'var(--text-muted)', opacity: 0.7 }}>{m.name}</p>
+                    </div>
+                    <div className="flex flex-col items-end gap-1 flex-shrink-0">
+                      <span className="text-xs px-1.5 py-0.5 rounded"
+                        style={{ background: 'var(--bg-overlay)', color: 'var(--text-muted)', border: '1px solid var(--border)' }}>
+                        {formatSize(m.size_gb)}
+                      </span>
+                      {modelConfig.reranker_model === m.name && (
+                        <span className="text-xs px-1.5 py-0.5 rounded-md font-medium"
+                          style={{ background: 'rgba(96,165,250,0.15)', color: '#60a5fa' }}>
+                          Selected
+                        </span>
+                      )}
+                      {m.tags?.includes('multilingual') && (
+                        <span className="text-xs px-1.5 py-0.5 rounded"
+                          style={{ background: 'rgba(251,191,36,0.12)', color: '#fbbf24' }}>
+                          multilingual
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                ))}
+                {rerankerModels.length === 0 && (
+                  <p className="text-xs" style={{ color: 'var(--text-muted)' }}>Loading reranker models…</p>
+                )}
+              </div>
+              <p className="text-xs mt-1.5" style={{ color: 'var(--text-muted)' }}>
+                Models download automatically from HuggingFace on first use. Restart server after changing.
+              </p>
             </div>
             <div className="grid grid-cols-3 gap-3">
               <div>
@@ -1003,6 +1065,7 @@ export default function ModelsPage() {
                   const res = await settingsApi.update({
                     default_model: modelConfig.default_model,
                     embedding_model: modelConfig.embedding_model,
+                    reranker_model: modelConfig.reranker_model || undefined,
                     chunk_size: modelConfig.chunk_size,
                     chunk_overlap: modelConfig.chunk_overlap,
                     chunking_strategy: modelConfig.chunking_strategy,
@@ -1297,7 +1360,8 @@ export default function ModelsPage() {
           <Info size={13} className="inline mr-1.5" />Tips
         </p>
         <ul className="space-y-1 text-xs list-disc list-inside">
-          <li>Pull <strong style={{ color: 'var(--text-secondary)' }}>nomic-embed-text</strong> first — required for document search (RAG)</li>
+          <li>For embedding, pull <strong style={{ color: 'var(--text-secondary)' }}>qllama/bge-small-en-v1.5</strong> (default) or <strong style={{ color: 'var(--text-secondary)' }}>qllama/bge-large-en-v1.5</strong> for higher quality</li>
+          <li>The <strong style={{ color: 'var(--text-secondary)' }}>Reranker model</strong> downloads automatically from HuggingFace on first search — no manual pull needed</li>
           <li>HuggingFace models use the <code className="px-1 rounded" style={{ background: 'var(--bg-overlay)' }}>hf.co/</code> prefix and are pulled via Ollama directly</li>
           <li>For fast responses on limited hardware, use <strong style={{ color: 'var(--text-secondary)' }}>llama3.2</strong> or <strong style={{ color: 'var(--text-secondary)' }}>gemma2:2b</strong></li>
           <li>For best quality, use <strong style={{ color: 'var(--text-secondary)' }}>deepseek-r1:14b</strong> or <strong style={{ color: 'var(--text-secondary)' }}>llama3.1:70b</strong></li>

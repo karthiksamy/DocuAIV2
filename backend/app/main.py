@@ -42,6 +42,7 @@ async def lifespan(app: FastAPI):
             "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS anythingllm_api_key VARCHAR(500)",
             "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS anythingllm_chat_model VARCHAR(200)",
             "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS anythingllm_embedding_model VARCHAR(200)",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS reranker_model VARCHAR(200)",
         ]:
             try:
                 await conn.execute(__import__('sqlalchemy').text(stmt))
@@ -60,13 +61,16 @@ async def lifespan(app: FastAPI):
             "pgvector schema init failed at startup", error=str(e)
         )
 
-    # Build the FTS GIN index (idempotent — no-op if already exists)
-    # This warms the PostgreSQL planner cache for the first RRF query.
+    # Pre-warm the cross-encoder reranker so the first chat request doesn't wait for model load.
     try:
+        import asyncio as _asyncio
+        from app.services.pdf_service import _get_reranker
+        await _asyncio.to_thread(_get_reranker)
         import structlog as _sl
-        _sl.get_logger().info("RRF retrieval ready (vector ANN + PostgreSQL FTS)")
-    except Exception:
-        pass
+        _sl.get_logger().info("Retrieval pipeline ready: vector ANN + FTS + RRF + mxbai reranker")
+    except Exception as e:
+        import structlog as _sl
+        _sl.get_logger().warning("Reranker pre-warm skipped", error=str(e))
 
     yield
     await engine.dispose()

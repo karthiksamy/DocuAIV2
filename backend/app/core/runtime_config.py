@@ -28,6 +28,12 @@ KNOWN_EMBED_DIMS: dict[str, int] = {
     "all-minilm:latest":                                   384,
     "hf.co/nomic-ai/nomic-embed-text-v1.5-GGUF:Q4_0":    768,
     "hf.co/mixedbread-ai/mxbai-embed-large-v1-GGUF:Q4_0": 1024,
+    "qllama/bge-small-en-v1.5":                            384,
+    "qllama/bge-small-en-v1.5:latest":                     384,
+    "qllama/bge-large-en-v1.5":                            1024,
+    "qllama/bge-large-en-v1.5:latest":                     1024,
+    "bge-m3":                                              1024,
+    "bge-m3:latest":                                       1024,
 }
 
 
@@ -57,7 +63,8 @@ class _RuntimeConfig:
                         "llm_correction_enabled, "
                         "chat_backend, embedding_backend, correction_backend, "
                         "vllm_host, vllm_chat_model, vllm_embedding_model, "
-                        "anythingllm_host, anythingllm_api_key, anythingllm_chat_model, anythingllm_embedding_model "
+                        "anythingllm_host, anythingllm_api_key, anythingllm_chat_model, anythingllm_embedding_model, "
+                        "reranker_model "
                         "FROM app_settings WHERE id = 1"
                     )
                     row = cur.fetchone()
@@ -179,6 +186,11 @@ class _RuntimeConfig:
     @property
     def anythingllm_embedding_model(self) -> str:
         return self._get().get("anythingllm_embedding_model") or ""
+
+    @property
+    def reranker_model(self) -> str:
+        v = self._get().get("reranker_model")
+        return (v or "").strip() or env_cfg.RERANKER_MODEL
 
     def chunk_settings_for_model(self, model_name: str | None = None) -> tuple[int, int]:
         name = (model_name or self.default_model or "").lower()

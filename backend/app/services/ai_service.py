@@ -281,6 +281,11 @@ RECOMMENDED_MODELS = [
     {"hub": "ollama", "name": "snowflake-arctic-embed", "display_name": "Snowflake Arctic Embed", "description": "Snowflake's high-quality embedding model for retrieval tasks.",            "size_gb": 0.2,   "category": "embedding", "recommended_for": ["rag", "search"],                           "context_length": 512,    "tags": ["embedding", "quality"]},
     {"hub": "ollama", "name": "all-minilm",         "display_name": "All-MiniLM",            "description": "Microsoft MiniLM — tiny, fast embedding model for RAG.",                       "size_gb": 0.05,  "category": "embedding", "recommended_for": ["rag", "search"],                           "context_length": 512,    "tags": ["embedding", "fast", "microsoft"]},
     {"hub": "ollama", "name": "bge-m3",             "display_name": "BGE-M3",                "description": "BAAI multilingual embedding — high-quality retrieval in many languages.",      "size_gb": 1.2,   "category": "embedding", "recommended_for": ["rag", "multilingual", "search"],           "context_length": 8192,   "tags": ["embedding", "multilingual"]},
+    {"hub": "ollama", "name": "qllama/bge-small-en-v1.5", "display_name": "BGE Small EN v1.5", "description": "BAAI BGE small English embedding — lightweight, fast, great for RAG.",      "size_gb": 0.13,  "category": "embedding", "recommended_for": ["rag", "search"],                           "context_length": 512,    "tags": ["embedding", "fast", "baai", "default"]},
+    {"hub": "ollama", "name": "qllama/bge-large-en-v1.5", "display_name": "BGE Large EN v1.5", "description": "BAAI BGE large English embedding — highest quality English retrieval.",      "size_gb": 0.67,  "category": "embedding", "recommended_for": ["rag", "search", "quality"],                "context_length": 512,    "tags": ["embedding", "quality", "baai"]},
+    # ── Reranker models (sentence_transformers, downloaded from HuggingFace) ──
+    {"hub": "reranker", "name": "mixedbread-ai/mxbai-rerank-large-v1",          "display_name": "MxBai Rerank Large v1",              "description": "mixedbread-ai large cross-encoder — SOTA English reranking for RAG pipelines.",           "size_gb": 0.56,  "category": "reranker",  "recommended_for": ["rag", "search", "reranking"],             "context_length": 512,    "tags": ["reranker", "english", "default"]},
+    {"hub": "reranker", "name": "jina-ai/jina-reranker-v2-base-multilingual",   "display_name": "Jina Reranker v2 Multilingual",      "description": "Jina AI multilingual reranker — supports 100+ languages including Indian languages.",    "size_gb": 0.28,  "category": "reranker",  "recommended_for": ["rag", "multilingual", "reranking"],       "context_length": 1024,   "tags": ["reranker", "multilingual", "jina"]},
     # ── HuggingFace Hub (via Ollama hf.co/ prefix) ───────────────────────────
     {"hub": "huggingface", "name": "hf.co/bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M",          "display_name": "Llama 3.2 3B Instruct (Q4)",        "description": "Meta Llama 3.2 3B — fast instruction-tuned model, good for Q&A.",             "size_gb": 2.0,  "category": "fast",      "recommended_for": ["general", "Q&A"],                        "context_length": 128000, "tags": ["fast", "meta", "instruct"],    "hf_repo": "bartowski/Llama-3.2-3B-Instruct-GGUF"},
     {"hub": "huggingface", "name": "hf.co/bartowski/Meta-Llama-3.1-8B-Instruct-GGUF:Q4_K_M",     "display_name": "Llama 3.1 8B Instruct (Q4)",        "description": "Meta Llama 3.1 8B — great balance of speed and quality for documents.",      "size_gb": 4.9,  "category": "balanced",  "recommended_for": ["policy", "contract", "general"],         "context_length": 128000, "tags": ["balanced", "meta", "instruct"], "hf_repo": "bartowski/Meta-Llama-3.1-8B-Instruct-GGUF"},
@@ -445,8 +450,10 @@ async def browse_huggingface_hub(
 
 def _infer_category(name: str, tags: list) -> str:
     n = name.lower()
-    if "embed" in n:
+    if "embed" in n or ("bge" in n and "coder" not in n):
         return "embedding"
+    if "rerank" in n:
+        return "reranker"
     if any(t in n for t in ["llava", "moondream", "bakllava", "vision", "minicpm-v"]):
         return "vision"
     if any(t in n for t in ["codellama", "codegemma", "starcoder", "codestral", "deepseek-coder", "qwen2.5-coder", "qwen-coder"]):

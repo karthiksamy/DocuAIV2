@@ -160,6 +160,7 @@ export const settingsApi = {
     anythingllm_api_key?: string | null
     anythingllm_chat_model?: string | null
     anythingllm_embedding_model?: string | null
+    reranker_model?: string | null
   }) => api.put('/settings', data),
   uploadLogo: (file: File) => {
     const fd = new FormData()

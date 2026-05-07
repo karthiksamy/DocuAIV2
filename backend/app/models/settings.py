@@ -34,6 +34,9 @@ class AppSettings(Base):
     vllm_chat_model = Column(String(200), nullable=True)                         # HuggingFace model ID for chat
     vllm_embedding_model = Column(String(200), nullable=True)                    # HuggingFace model ID for embeddings
     
+    # Reranker model (sentence_transformers CrossEncoder from HuggingFace)
+    reranker_model = Column(String(200), nullable=True)            # None → use .env RERANKER_MODEL
+
     # AnythingLLM server configuration
     anythingllm_host = Column(String(500), nullable=True)
     anythingllm_api_key = Column(String(500), nullable=True)

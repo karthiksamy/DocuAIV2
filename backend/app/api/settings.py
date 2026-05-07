@@ -57,6 +57,7 @@ class AppSettingsResponse(BaseModel):
     anythingllm_api_key: Optional[str] = None
     anythingllm_chat_model: Optional[str] = None
     anythingllm_embedding_model: Optional[str] = None
+    reranker_model: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -88,6 +89,7 @@ class UpdateSettingsRequest(BaseModel):
     anythingllm_api_key: Optional[str] = None
     anythingllm_chat_model: Optional[str] = None
     anythingllm_embedding_model: Optional[str] = None
+    reranker_model: Optional[str] = None
 
 
 async def _get_or_create_settings(db: AsyncSession) -> AppSettings:
@@ -130,6 +132,7 @@ def _format_settings_response(s: AppSettings) -> dict:
         "anythingllm_api_key":    s.anythingllm_api_key,
         "anythingllm_chat_model": s.anythingllm_chat_model,
         "anythingllm_embedding_model": s.anythingllm_embedding_model,
+        "reranker_model":         runtime_cfg.reranker_model,
     }
 
 
@@ -235,12 +238,19 @@ async def update_settings(
         s.anythingllm_chat_model = data.anythingllm_chat_model.strip() or None
     if data.anythingllm_embedding_model is not None:
         s.anythingllm_embedding_model = data.anythingllm_embedding_model.strip() or None
+    reranker_changed = False
+    if data.reranker_model is not None:
+        s.reranker_model = data.reranker_model.strip() or None
+        reranker_changed = True
 
     s.updated_at = datetime.now(timezone.utc)
     await db.commit()
     await db.refresh(s)
 
     runtime_cfg.invalidate()
+    if reranker_changed:
+        from app.services.pdf_service import reset_reranker
+        reset_reranker()
 
     needs_reindex = (
         data.default_model is not None or

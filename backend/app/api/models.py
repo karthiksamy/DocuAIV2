@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from typing import Optional
 import json
+import asyncio
 import httpx
 
 from app.core.security import get_current_user, get_current_admin
@@ -19,6 +20,7 @@ from app.services.ai_service import (
     browse_ollama_hub,
     browse_huggingface_hub,
     get_model_defaults,
+    RECOMMENDED_MODELS,
 )
 
 router = APIRouter()
@@ -126,6 +128,33 @@ async def remove_model(
     if not success:
         raise HTTPException(500, f"Failed to delete model '{model_name}'")
     return {"message": f"Model '{model_name}' deleted successfully"}
+
+
+@router.get("/reranker")
+async def list_reranker_models(current_user: User = Depends(get_current_user)):
+    """Return available reranker models and which one is currently active."""
+    active = runtime_cfg.reranker_model
+    models = [m for m in RECOMMENDED_MODELS if m.get("hub") == "reranker"]
+    result = []
+    for m in models:
+        m_copy = dict(m)
+        m_copy["active"] = m["name"] == active
+        result.append(m_copy)
+    return {"models": result, "active": active}
+
+
+@router.post("/reranker/warmup")
+async def warmup_reranker(current_user: User = Depends(get_current_user)):
+    """Trigger download/load of the active reranker model (happens in background)."""
+    from app.services.pdf_service import _get_reranker
+    try:
+        reranker = await asyncio.to_thread(_get_reranker)
+        if reranker is not None:
+            return {"status": "ready", "model": runtime_cfg.reranker_model}
+        return {"status": "unavailable", "model": runtime_cfg.reranker_model,
+                "detail": "sentence_transformers not installed"}
+    except Exception as e:
+        return {"status": "error", "model": runtime_cfg.reranker_model, "detail": str(e)}
 
 
 @router.get("/vllm/status")

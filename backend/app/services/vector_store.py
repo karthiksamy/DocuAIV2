@@ -144,12 +144,6 @@ def ensure_schema() -> None:
                     CREATE INDEX IF NOT EXISTS idx_{table}_subcategory
                     ON {table} (subcategory_id);
                 """)
-                # GIN full-text search index — used by full_text_search() for RRF hybrid retrieval.
-                # Expression index on tsvector allows fast FTS without an extra stored column.
-                cur.execute(f"""
-                    CREATE INDEX IF NOT EXISTS idx_{table}_fts
-                    ON {table} USING gin(to_tsvector('english', content));
-                """)
 
             # system_settings — singleton row used by the worker to track reindex progress
             cur.execute("""
@@ -242,6 +236,22 @@ def ensure_schema() -> None:
             """)
 
     logger.info("pgvector schema ready", tables=[DOC_TABLE, WEB_TABLE])
+
+    # FTS GIN index — separate transaction so a failure never blocks the rest of the schema.
+    # to_tsvector('english', ...) requires the English FTS dictionary (standard in PostgreSQL).
+    # Falls back gracefully: full_text_search() returns [] if this index is absent.
+    for table in (DOC_TABLE, WEB_TABLE):
+        try:
+            with _db() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(f"""
+                        CREATE INDEX IF NOT EXISTS idx_{table}_fts
+                        ON {table} USING gin(to_tsvector('english', content));
+                    """)
+            logger.info("FTS GIN index ready", table=table)
+        except Exception as e:
+            logger.warning("FTS GIN index creation failed — full-text search will be unavailable",
+                           table=table, error=str(e))
 
 
 def migrate_embedding_dimension(new_dim: int) -> None:
