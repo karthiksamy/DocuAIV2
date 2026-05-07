@@ -16,7 +16,7 @@ RUN npm config set registry https://registry.npmjs.org/ \
  && npm cache clean --force
 
 # Install deps (with retry safety) — loglevel=error suppresses deprecation warnings
-RUN npm ci --loglevel=error || npm ci --loglevel=error
+RUN npm install --loglevel=error || npm install --loglevel=error
 
 # Copy rest of code
 COPY . .
