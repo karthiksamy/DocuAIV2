@@ -634,7 +634,7 @@ def _rewrite_query_with_history(messages: List[Dict]) -> str:
 
     # Stage 2 — reference number normalisation
     # Legal documents use "204. Title—" format. Appending "204." to the query
-    # boosts BM25 matching for section-header chunks regardless of the reference style used.
+    # boosts BM25 matching for section-header chunks in the RRF merged pool.
     ref_num = extract_reference_number(query)
     if ref_num:
         dot_form = f"{ref_num}."
@@ -712,38 +712,36 @@ async def _unified_search(
         web_above_threshold=sum(1 for c in web_chunks if c.get("score", 0) >= SOURCE_SCORE_THRESHOLD),
     )
 
+    # Include top-10 doc sources and top-5 web sources (RRF already ranked by relevance)
     sources: List[Dict] = []
-    for c in doc_chunks:
-        if c.get("score", 0) >= SOURCE_SCORE_THRESHOLD:
-            sources.append({
-                "type":        "document",
-                "content":     c["content"][:200],
-                "document_id": c["metadata"].get("document_id"),
-                "filename":    c["metadata"].get("filename"),
-                "score":       round(c["score"], 3),
-            })
-    for c in web_chunks:
-        if c.get("score", 0) >= SOURCE_SCORE_THRESHOLD:
-            sources.append({
-                "type":    "web",
-                "content": c["content"][:200],
-                "url":     c.get("url") or c["metadata"].get("url", ""),
-                "title":   c.get("title") or c["metadata"].get("title", ""),
-                "score":   round(c["score"], 3),
-            })
+    for c in doc_chunks[:10]:
+        sources.append({
+            "type":        "document",
+            "content":     c["content"][:200],
+            "document_id": c["metadata"].get("document_id"),
+            "filename":    c["metadata"].get("filename"),
+            "score":       round(c["score"], 4),
+        })
+    for c in web_chunks[:5]:
+        sources.append({
+            "type":    "web",
+            "content": c["content"][:200],
+            "url":     c.get("url") or c["metadata"].get("url", ""),
+            "title":   c.get("title") or c["metadata"].get("title", ""),
+            "score":   round(c["score"], 4),
+        })
 
     sources.sort(key=lambda x: x["score"], reverse=True)
     return doc_chunks, web_chunks, sources
 
-
-MIN_DOC_SCORE = 0.10   # hybrid score threshold — chunks below this contribute no signal
 
 def _build_context_string(doc_chunks: List[Dict], web_chunks: List[Dict]) -> str:
     """
     Assemble ranked chunks into the context block injected into the prompt.
 
     Two guardrails prevent context overflow and noise:
-      1. Score filter  — only chunks scoring >= MIN_DOC_SCORE are included.
+      1. Top-K cap     — at most 15 doc chunks; RRF already ranks by relevance so
+                         low-relevance chunks are naturally at the tail of the list.
       2. Char budget   — total context is capped at (num_ctx - 1800) * 3 chars
                          so the full block always fits inside the model's context window.
     """
@@ -755,8 +753,8 @@ def _build_context_string(doc_chunks: List[Dict], web_chunks: List[Dict]) -> str
     parts: List[str] = []
     used_chars = 0
 
-    # Doc chunks — filter by score, then fill up to char_budget
-    relevant_docs = [c for c in doc_chunks if c.get("score", 0) >= MIN_DOC_SCORE]
+    # Doc chunks — already sorted by RRF score (best first); take top 15 then apply char budget
+    relevant_docs = doc_chunks[:15]
     if relevant_docs:
         parts.append("=== DOCUMENT EXCERPTS ===")
         for i, c in enumerate(relevant_docs, 1):
@@ -959,8 +957,8 @@ async def chat_stream(
     full_response = ""
     done_payload = {
         "sources":   sources,
-        "doc_count": len([c for c in doc_chunks if c.get("score", 0) >= DOC_SCORE_THRESHOLD]),
-        "web_count": len([c for c in web_chunks if c.get("score", 0) >= DOC_SCORE_THRESHOLD]),
+        "doc_count": len(doc_chunks),
+        "web_count": len(web_chunks),
     }
 
     chat_backend = _runtime_cfg.chat_backend

@@ -149,6 +149,34 @@ ipcMain.handle('upload-file', async (_e, { serverUrl, token, filePath, fileName,
   }
 })
 
+// ─── Document status / reindex ───────────────────────────────────────────────
+ipcMain.handle('get-doc-status', async (_e, { serverUrl, token, docId }) => {
+  try {
+    const res = await axios.get(
+      `${serverUrl}/api/documents/${docId}`,
+      { headers: { Authorization: `Bearer ${token}` }, timeout: 10000 }
+    )
+    return { ok: true, data: res.data }
+  } catch (err) {
+    const msg = err.response?.data?.detail || err.message
+    return { ok: false, error: msg, status: err.response?.status }
+  }
+})
+
+ipcMain.handle('reindex-document', async (_e, { serverUrl, token, docId }) => {
+  try {
+    const res = await axios.post(
+      `${serverUrl}/api/documents/${docId}/reindex`,
+      {},
+      { headers: { Authorization: `Bearer ${token}` }, timeout: 10000 }
+    )
+    return { ok: true, data: res.data }
+  } catch (err) {
+    const msg = err.response?.data?.detail || err.message
+    return { ok: false, error: msg, status: err.response?.status }
+  }
+})
+
 // ─── Divisions / Categories / Subcategories ───────────────────────────────────
 ipcMain.handle('get-divisions', async (_e, { serverUrl, token }) => {
   try {
@@ -180,19 +208,3 @@ ipcMain.handle('get-subcategories', async (_e, { serverUrl, token, categoryId })
   }
 })
 
-// ─── Poll status ──────────────────────────────────────────────────────────────
-ipcMain.handle('get-doc-status', async (_e, { serverUrl, token, docId }) => {
-  try {
-    const res = await axios.get(
-      `${serverUrl}/api/documents/${docId}`,
-      { headers: { Authorization: `Bearer ${token}` }, timeout: 10000 }
-    )
-    return {
-      ok: true,
-      isIndexed:   res.data.is_indexed,
-      indexStatus: res.data.index_status,
-    }
-  } catch (err) {
-    return { ok: false, error: err.message, status: err.response?.status }
-  }
-})

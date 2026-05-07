@@ -15,8 +15,9 @@ contextBridge.exposeInMainWorld('api', {
   extendSession: (args) => ipcRenderer.invoke('extend-session', args),
 
   // Documents
-  uploadFile:      (args) => ipcRenderer.invoke('upload-file', args),
-  getDocStatus:    (args) => ipcRenderer.invoke('get-doc-status', args),
+  uploadFile:       (args) => ipcRenderer.invoke('upload-file', args),
+  getDocStatus:     (args) => ipcRenderer.invoke('get-doc-status', args),
+  reindexDocument:  (args) => ipcRenderer.invoke('reindex-document', args),
 
   // Metadata dropdowns
   getDivisions:    (args) => ipcRenderer.invoke('get-divisions', args),

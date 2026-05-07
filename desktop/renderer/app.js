@@ -18,8 +18,8 @@ const EXTENSION_MIN      = 15
 const SESSION_TICK_MS    = 10_000           // check every 10 s
 let   _sessionTimer      = null
 
-const POLL_INTERVAL_MS  = 5000
-const MAX_POLL_ATTEMPTS = 144   // ~12 min
+const POLL_INTERVAL_MS  = 5_000   // poll document status every 5 s
+const MAX_POLL_ATTEMPTS = 72      // give up after ~6 min
 
 let nextId = 0
 
@@ -116,7 +116,7 @@ async function forceLogout() {
 }
 
 function _resetAppState() {
-  state.queue.forEach(i => clearInterval(i.pollTimer))
+  state.queue.forEach(i => { if (i._pollTimer) clearInterval(i._pollTimer) })
   state.queue          = []
   state.staged         = []
   state.token          = null
@@ -292,7 +292,7 @@ async function startUpload() {
     const qItem = {
       id: staged.id, path: staged.path, name: staged.name,
       tags: staged.tags, division_id, category_id, subcategory_id, doc_type,
-      docId: null, status: 'waiting', statusEl: null, pollTimer: null, pollCount: 0,
+      docId: null, status: 'waiting', statusEl: null,
     }
     state.queue.push(qItem)
     addQueueRow(qItem)
@@ -315,6 +315,7 @@ function addQueueRow(item) {
     <span class="qi-icon">${fileIcon(item.name)}</span>
     <span class="qi-name" title="${item.name}">${item.name}</span>
     <span class="qi-status waiting" id="qs-${item.id}">Waiting</span>
+    <span class="qi-action" id="qa-${item.id}"></span>
   `
   $('queue').appendChild(row)
   item.statusEl = $(`qs-${item.id}`)
@@ -357,7 +358,82 @@ async function uploadOne(item) {
       forceLogout(); return
     }
     setStatus(item, 'failed', 'Failed')
+    setActionButton(item, true)
     console.error('[upload]', item.name, result.error)
+  }
+}
+
+async function startPolling(item) {
+  if (item._pollTimer) clearInterval(item._pollTimer)
+  let attempts = 0
+  item._pollTimer = setInterval(async () => {
+    attempts++
+    if (attempts > MAX_POLL_ATTEMPTS) {
+      clearInterval(item._pollTimer)
+      item._pollTimer = null
+      setStatus(item, 'failed', 'Timeout')
+      setActionButton(item, true)
+      return
+    }
+
+    const result = await window.api.getDocStatus({
+      serverUrl: state.serverUrl,
+      token: state.token,
+      docId: item.docId,
+    })
+
+    if (!result.ok) {
+      if (result.status === 401) { forceLogout(); clearInterval(item._pollTimer); return }
+      return  // transient error — retry next tick
+    }
+
+    const doc = result.data
+    if (doc.is_indexed) {
+      clearInterval(item._pollTimer)
+      item._pollTimer = null
+      setStatus(item, 'indexed', 'Indexed ✓')
+      setActionButton(item, false)
+    } else if (doc.index_status === 'failed' || doc.index_status === 'error') {
+      clearInterval(item._pollTimer)
+      item._pollTimer = null
+      setStatus(item, 'failed', 'Failed')
+      setActionButton(item, true)
+    } else {
+      const raw = doc.index_status || 'processing'
+      const label = raw.charAt(0).toUpperCase() + raw.slice(1) + '…'
+      setStatus(item, 'processing', label)
+      setActionButton(item, false)
+    }
+  }, POLL_INTERVAL_MS)
+}
+
+function setActionButton(item, show) {
+  const el = $(`qa-${item.id}`)
+  if (!el) return
+  el.innerHTML = show
+    ? `<button class="btn-reindex" onclick="doReindex(${item.id})">↺ Reindex</button>`
+    : ''
+}
+
+async function doReindex(id) {
+  const item = state.queue.find(i => i.id === id)
+  if (!item || !item.docId) return
+
+  const actionEl = $(`qa-${item.id}`)
+  if (actionEl) actionEl.innerHTML = '<span style="font-size:11px;color:var(--muted)">Requesting…</span>'
+
+  const result = await window.api.reindexDocument({
+    serverUrl: state.serverUrl,
+    token: state.token,
+    docId: item.docId,
+  })
+
+  if (result.ok) {
+    setStatus(item, 'processing', 'Processing…')
+    setActionButton(item, false)
+    startPolling(item)
+  } else {
+    setActionButton(item, true)
   }
 }
 
@@ -371,38 +447,13 @@ function setStatus(item, cls, label) {
   updateSummary()
 }
 
-function startPolling(item) {
-  item.pollTimer = setInterval(async () => {
-    item.pollCount++
-    if (item.pollCount > MAX_POLL_ATTEMPTS) {
-      clearInterval(item.pollTimer)
-      setStatus(item, 'indexed', 'Indexed ✓')
-      return
-    }
-    const r = await window.api.getDocStatus({
-      serverUrl: state.serverUrl, token: state.token, docId: item.docId,
-    })
-    if (!r.ok) {
-      if (r.status === 401) { clearInterval(item.pollTimer); forceLogout() }
-      return
-    }
-    if (r.isIndexed || ['indexed','completed','done'].includes(r.indexStatus)) {
-      clearInterval(item.pollTimer)
-      setStatus(item, 'indexed', 'Indexed ✓')
-    } else if (['failed','error'].includes(r.indexStatus)) {
-      clearInterval(item.pollTimer)
-      setStatus(item, 'failed', 'Failed')
-    }
-  }, POLL_INTERVAL_MS)
-}
 
 function clearDone() {
   state.queue
     .filter(i => i.status === 'indexed' || i.status === 'failed')
     .forEach(i => {
-      clearInterval(i.pollTimer)
-      const el = $(`qi-${i.id}`)
-      if (el) el.remove()
+      if (i._pollTimer) { clearInterval(i._pollTimer); i._pollTimer = null }
+      const el = $(`qi-${i.id}`); if (el) el.remove()
     })
   state.queue = state.queue.filter(i => i.status !== 'indexed' && i.status !== 'failed')
   if (state.queue.length === 0) $('queue-section').style.display = 'none'
@@ -411,13 +462,13 @@ function clearDone() {
 
 function updateSummary() {
   const c = { waiting:0, uploading:0, processing:0, indexed:0, failed:0 }
-  state.queue.forEach(i => c[i.status] = (c[i.status] || 0) + 1)
+  state.queue.forEach(i => { if (i.status in c) c[i.status]++ })
   const parts = []
-  if (c.uploading)  parts.push(`${c.uploading} uploading`)
-  if (c.waiting)    parts.push(`${c.waiting} waiting`)
-  if (c.processing) parts.push(`${c.processing} processing`)
-  if (c.indexed)    parts.push(`${c.indexed} indexed ✓`)
-  if (c.failed)     parts.push(`${c.failed} failed`)
+  if (c.uploading)   parts.push(`${c.uploading} uploading`)
+  if (c.waiting)     parts.push(`${c.waiting} waiting`)
+  if (c.processing)  parts.push(`${c.processing} processing`)
+  if (c.indexed)     parts.push(`${c.indexed} indexed ✓`)
+  if (c.failed)      parts.push(`${c.failed} failed`)
   $('lbl-summary').textContent = parts.join('  ·  ')
 }
 

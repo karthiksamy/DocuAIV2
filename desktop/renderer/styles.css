@@ -274,6 +274,27 @@ html, body {
 .qi-status.indexed    { color: var(--green); }
 .qi-status.failed     { color: var(--red); }
 
+.qi-action {
+  flex-shrink: 0;
+  min-width: 76px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.btn-reindex {
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  color: var(--accent);
+  font-size: 11px;
+  cursor: pointer;
+  padding: 3px 9px;
+  white-space: nowrap;
+  transition: border-color 0.15s, background 0.15s;
+}
+.btn-reindex:hover { border-color: var(--accent); background: rgba(79,127,255,0.08); }
+
 /* Footer */
 .footer-note {
   text-align: center; color: var(--muted); font-size: 11px;

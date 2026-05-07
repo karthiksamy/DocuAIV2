@@ -23,7 +23,7 @@ import numpy as np
 import structlog
 from rank_bm25 import BM25Okapi
 from app.services.document_processor import process_and_index_document
-from app.services.vector_store import DOC_TABLE, delete_by_metadata, semantic_search, keyword_search
+from app.services.vector_store import DOC_TABLE, delete_by_metadata, semantic_search, keyword_search, full_text_search
 
 
 def extract_reference_number(query: str) -> str | None:
@@ -109,9 +109,12 @@ def extract_reference_number(query: str) -> str | None:
 
 logger = structlog.get_logger()
 
-# Score thresholds (applied to hybrid scores, range 0–1)
-DOC_SCORE_THRESHOLD    = 0.10
-SOURCE_SCORE_THRESHOLD = 0.10
+# Score thresholds (applied to RRF scores)
+DOC_SCORE_THRESHOLD    = 0.0   # RRF scores are always > 0; filtering happens via rank cutoff
+SOURCE_SCORE_THRESHOLD = 0.0
+
+# RRF constant — standard value; higher k = gentler rank fusion, lower k = winner-takes-all
+RRF_K = 60
 
 
 def tokenize(text: str) -> List[str]:
@@ -161,19 +164,32 @@ async def search_documents(
     query_vector: Optional[List[float]] = None,
 ) -> List[Dict]:
     """
-    Hybrid search pipeline:
-      pgvector ANN (all chunks, no cap)
-        → BM25 keyword scoring
-        → hybrid re-score (70% vector + 30% BM25)
-        → cross-encoder rerank (all, no cap)
-        → top n_results returned
+    Hybrid RAG search using Reciprocal Rank Fusion (RRF).
+
+    Pipeline
+    --------
+    1. Two independent retrievers run in parallel:
+         a. Vector ANN  (pgvector cosine similarity)      → top-60 by vector score
+         b. Full-text   (PostgreSQL tsvector + plainto_tsquery) → top-60 by ts_rank_cd
+    2. Merge unique candidates from both lists (~120 max).
+    3. BM25 (rank_bm25) over the merged pool → a third ranked list.
+    4. RRF score = Σ 1/(k + rank_i) across all three lists (k=60).
+    5. Sort by RRF score, return top n_results.
+
+    Why RRF instead of weighted hybrid:
+    - Vector search excels at semantic similarity but misses structural labels
+      (section numbers, Roman numeral chapters, named provisions).
+    - Full-text search handles exact/stemmed keyword matching for any query
+      without needing hardcoded patterns.
+    - BM25 over the merged pool provides fine-grained term-frequency signal.
+    - RRF combines all three without requiring any score normalisation.
 
     Scoping priority:
-      1. document_id   — search within a single document
-      2. subcategory_id — search within a sub-category
-      3. division_id + category_id — search within a division/category
-      4. division_id alone — search within an entire division
-      5. owner_id — search all documents owned by user
+      1. document_id    — single document
+      2. subcategory_id — sub-category
+      3. division_id + category_id
+      4. division_id alone
+      5. owner_id       — all documents owned by user
     """
     filters: Optional[dict] = None
     fk, fv = None, None
@@ -189,82 +205,87 @@ async def search_documents(
     elif owner_id is not None:
         fk, fv = "owner_id", str(owner_id)
 
-    # Detect any numbered document reference (section, rule, article, clause, para, …)
-    section_num = extract_reference_number(query)
-
-    # For section-number queries, keyword matching must dominate over vector similarity
-    # because the section number has no semantic relationship to the section title/content
-    if section_num:
-        vector_weight, bm25_weight = 0.3, 0.7
-    else:
-        vector_weight, bm25_weight = 0.7, 0.3
-
-    # pgvector: fetch top-120 ANN candidates — enough for BM25+rerank, avoids full-table scan
-    raw = await asyncio.to_thread(
-        semantic_search, DOC_TABLE, query,
-        n_results=120, filter_key=fk, filter_value=fv, filters=filters,
-        query_vector=query_vector,
+    # ── 1. Parallel dual retrieval ────────────────────────────────────────────
+    vector_results, fts_results = await asyncio.gather(
+        asyncio.to_thread(
+            semantic_search, DOC_TABLE, query,
+            n_results=60, filter_key=fk, filter_value=fv, filters=filters,
+            query_vector=query_vector,
+        ),
+        asyncio.to_thread(
+            full_text_search, DOC_TABLE, query,
+            filter_key=fk, filter_value=fv, filters=filters, n_results=60,
+        ),
     )
 
-    # Supplementary ILIKE search for section numbers — guarantees the target chunk
-    # enters the candidate pool even if its vector similarity score is low.
-    if section_num:
-        text_hits = await asyncio.to_thread(
-            keyword_search, DOC_TABLE, f"{section_num}.",
-            filter_key=fk, filter_value=fv, filters=filters, n_results=20,
-        )
-        existing_ids = {c["chunk_id"] for c in raw}
-        added = 0
-        for hit in text_hits:
-            if hit["chunk_id"] not in existing_ids:
-                raw.append(hit)
-                existing_ids.add(hit["chunk_id"])
-                added += 1
-        if added:
-            logger.info("Section text search added new candidates", section=section_num, added=added)
+    # ── 2. Merge unique candidates ────────────────────────────────────────────
+    # Each chunk gets its rank from whichever lists found it.
+    # Chunks absent from a list are treated as rank=infinity (RRF contribution=0).
+    candidates: Dict[str, Dict] = {}
 
-    if not raw:
-        logger.info("No chunks found in vector search", query=query[:60], document_id=document_id)
+    for rank, c in enumerate(vector_results):
+        cid = c["chunk_id"]
+        if cid not in candidates:
+            candidates[cid] = dict(c)
+        candidates[cid]["vector_rank"] = rank + 1
+
+    for rank, c in enumerate(fts_results):
+        cid = c["chunk_id"]
+        if cid not in candidates:
+            candidates[cid] = dict(c)
+        candidates[cid]["fts_rank"] = rank + 1
+
+    merged = list(candidates.values())
+
+    if not merged:
+        logger.info("No candidates from either retriever", query=query[:60])
         return []
 
-    logger.info(
-        "Vector search returned",
-        count=len(raw),
-        query=query[:60],
-        document_id=document_id,
-        section_query=section_num,
-        unique_docs=len(set(c["metadata"].get("document_id") for c in raw))
-    )
-
-    # Safety filter: if document_id was specified, ensure ALL results are from that document
-    if document_id is not None:
-        raw = [c for c in raw if str(c["metadata"].get("document_id")) == str(document_id)]
-        logger.info("Filtered to document_id", count=len(raw), document_id=document_id)
-        if not raw:
-            logger.warning("No chunks found for specified document_id after filtering", document_id=document_id)
-            return []
-
-    # BM25 keyword scoring over all candidates
-    tokenized   = [tokenize(c["content"]) for c in raw]
+    # ── 3. BM25 over the merged pool ──────────────────────────────────────────
+    tokenized   = [tokenize(c["content"]) for c in merged]
     bm25        = BM25Okapi(tokenized)
     bm25_scores = bm25.get_scores(tokenize(query))
-    max_bm25    = float(np.max(bm25_scores)) if bm25_scores.size > 0 else 1.0
+    # Assign BM25 ranks (highest score = rank 1)
+    bm25_order  = sorted(range(len(merged)), key=lambda i: -float(bm25_scores[i]))
+    bm25_rank   = {merged[idx]["chunk_id"]: rank + 1 for rank, idx in enumerate(bm25_order)}
 
-    for i, c in enumerate(raw):
-        c["vector_score"]  = c["score"]
-        c["keyword_score"] = float(bm25_scores[i]) / max_bm25 if max_bm25 > 0 else 0.0
-        c["hybrid_score"]  = vector_weight * c["vector_score"] + bm25_weight * c["keyword_score"]
+    # ── 4. RRF scoring ────────────────────────────────────────────────────────
+    n_miss = len(merged) + 1   # rank assigned when a list did not retrieve this chunk
+    for c in merged:
+        cid = c["chunk_id"]
+        vr  = c.get("vector_rank", n_miss)
+        fr  = c.get("fts_rank",    n_miss)
+        br  = bm25_rank.get(cid,   n_miss)
+        c["vector_rank"]  = vr
+        c["fts_rank"]     = fr
+        c["bm25_rank"]    = br
+        c["score"] = (
+            1.0 / (RRF_K + vr) +
+            1.0 / (RRF_K + fr) +
+            1.0 / (RRF_K + br)
+        )
 
-    # Use hybrid score as the final ranking signal.
-    # Cross-encoder reranking was removed: it overrode the carefully weighted
-    # hybrid scores with a general-purpose model that doesn't understand
-    # domain-specific numbering (e.g. "Section 204" ↔ "204. Title—"), causing
-    # correctly retrieved chunks to be demoted or filtered out.
-    for c in raw:
-        c["score"] = c["hybrid_score"]
+    merged.sort(key=lambda x: x["score"], reverse=True)
 
-    raw.sort(key=lambda x: x["score"], reverse=True)
-    return raw[:n_results]
+    # ── Safety filter: document_id scope ─────────────────────────────────────
+    if document_id is not None:
+        merged = [c for c in merged if str(c["metadata"].get("document_id")) == str(document_id)]
+        if not merged:
+            logger.warning("No chunks matched document_id after RRF", document_id=document_id)
+            return []
+
+    logger.info(
+        "RRF retrieval complete",
+        query=query[:60],
+        vector_hits=len(vector_results),
+        fts_hits=len(fts_results),
+        merged_total=len(candidates),
+        returned=min(n_results, len(merged)),
+        top_score=round(merged[0]["score"], 4) if merged else 0,
+        document_id=document_id,
+    )
+
+    return merged[:n_results]
 
 
 # ── Delete ────────────────────────────────────────────────────────────────────

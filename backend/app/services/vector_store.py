@@ -144,6 +144,12 @@ def ensure_schema() -> None:
                     CREATE INDEX IF NOT EXISTS idx_{table}_subcategory
                     ON {table} (subcategory_id);
                 """)
+                # GIN full-text search index — used by full_text_search() for RRF hybrid retrieval.
+                # Expression index on tsvector allows fast FTS without an extra stored column.
+                cur.execute(f"""
+                    CREATE INDEX IF NOT EXISTS idx_{table}_fts
+                    ON {table} USING gin(to_tsvector('english', content));
+                """)
 
             # system_settings — singleton row used by the worker to track reindex progress
             cur.execute("""
@@ -617,6 +623,90 @@ def keyword_search(
             "category_id":    row["category_id"],
             "subcategory_id": row["subcategory_id"],
             "score":          0.0,
+        })
+    return results
+
+
+def full_text_search(
+    table: str,
+    query: str,
+    filter_key: Optional[str] = None,
+    filter_value: Optional[Any] = None,
+    filters: Optional[Dict[str, Any]] = None,
+    n_results: int = 60,
+) -> List[Dict]:
+    """
+    PostgreSQL full-text search using tsvector + plainto_tsquery.
+
+    Uses the GIN index on to_tsvector('english', content) for fast retrieval.
+    plainto_tsquery applies English stemming so:
+      - 'delegate' matches 'delegates', 'delegated', 'delegation'
+      - 'XVII' is treated as a literal token (matches Roman numerals)
+      - '204' matches '204' literally (section numbers)
+
+    Results are ranked by ts_rank_cd and returned in descending order.
+    Returns an empty list (not an error) if no FTS matches exist.
+    """
+    _COLUMN_FILTERS = {"division_id", "category_id", "subcategory_id"}
+
+    where_parts = ["to_tsvector('english', content) @@ plainto_tsquery('english', %s)"]
+    where_params: List[Any] = [query]
+
+    if filters:
+        for k, v in filters.items():
+            if k in _COLUMN_FILTERS:
+                where_parts.append(f"{k} = %s")
+                where_params.append(int(v))
+            else:
+                where_parts.append("metadata->>%s = %s")
+                where_params += [str(k), str(v)]
+    elif filter_key is not None and filter_value is not None:
+        if filter_key in _COLUMN_FILTERS:
+            where_parts.append(f"{filter_key} = %s")
+            where_params.append(int(filter_value))
+        else:
+            where_parts.append("metadata->>%s = %s")
+            where_params += [filter_key, str(filter_value)]
+
+    where_sql = "WHERE " + " AND ".join(where_parts)
+
+    # ts_rank_cd in SELECT also needs the query — pass it as the first parameter.
+    all_params = [query] + where_params
+
+    sql = f"""
+        SELECT chunk_id, content, metadata, division_id, category_id, subcategory_id,
+               ts_rank_cd(
+                   to_tsvector('english', content),
+                   plainto_tsquery('english', %s)
+               ) AS fts_score
+        FROM {table}
+        {where_sql}
+        ORDER BY fts_score DESC
+        LIMIT {n_results}
+    """
+
+    try:
+        with _db() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(sql, all_params)
+                rows = cur.fetchall()
+    except Exception:
+        # plainto_tsquery can fail on purely numeric or empty queries — return empty list
+        return []
+
+    results = []
+    for row in rows:
+        meta = row["metadata"]
+        if not isinstance(meta, dict):
+            meta = json.loads(meta)
+        results.append({
+            "chunk_id":       row["chunk_id"],
+            "content":        row["content"],
+            "metadata":       meta,
+            "division_id":    row["division_id"],
+            "category_id":    row["category_id"],
+            "subcategory_id": row["subcategory_id"],
+            "score":          float(row["fts_score"]),
         })
     return results
 
