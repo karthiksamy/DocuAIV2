@@ -17,7 +17,7 @@ from app.models.document import Document
 from app.services.pdf_service import delete_document_from_index
 from app.services.extractor import is_supported, get_file_type, ALLOWED_EXTENSIONS
 from app.services.vector_store import _get_conn, DOC_TABLE, update_chunk_content
-from app.core.runtime_config import cfg as _rcfg
+from app.core.runtime_config import runtime_cfg as _rcfg
 from app.services.document_processor import llm_correct_text
 
 # ── Celery tasks — imported with aliased names to avoid collision ─────────────
