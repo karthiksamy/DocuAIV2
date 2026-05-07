@@ -54,7 +54,14 @@ def _get_reranker():
     try:
         from app.core.runtime_config import runtime_cfg
         model_name = runtime_cfg.reranker_model
-        _reranker_model = _CrossEncoder(model_name, max_length=512)
+        trust_remote = "jina" in model_name.lower()
+        import os as _os
+        hf_token = _os.getenv("HF_TOKEN") or _os.getenv("HUGGING_FACE_HUB_TOKEN") or None
+        _reranker_model = _CrossEncoder(
+            model_name, max_length=512,
+            trust_remote_code=trust_remote,
+            **({"tokenizer_args": {"token": hf_token}, "automodel_args": {"token": hf_token}} if hf_token else {}),
+        )
         structlog.get_logger().info("Reranker ready", model=model_name)
         return _reranker_model
     except Exception as e:
