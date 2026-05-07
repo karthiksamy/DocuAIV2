@@ -210,83 +210,90 @@ export const webSourcesApi = {
 
 
 // Streaming chat
-export const streamChat = async (
+export const streamChat = (
   payload: { session_id?: number; document_id?: number; division_id?: number; category_id?: number; subcategory_id?: number; message: string; model?: string; image?: string },
   onToken: (token: string) => void,
   onDone: (data: { sources: any[]; session_id?: number; response_time_ms: number }) => void,
   onError: (err: string) => void
-): Promise<AbortController> => {
+): AbortController => {
   const token = useAuthStore.getState().accessToken
   const baseUrl = import.meta.env.VITE_API_URL || ''
-  const abortController = new AbortController()
+  const abortController = new AbortController();
 
-  const response = await fetch(`${baseUrl}/chat/stream`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify(payload),
-    signal: abortController.signal,
-  })
-
-  if (!response.ok) {
-    onError(`Request failed: ${response.statusText}`)
-    return abortController
-  }
-
-  const reader = response.body!.getReader()
-  const decoder = new TextDecoder()
-  let sessionId: number | undefined
-  let sources: any[] = []
-  let responseTimeMs = 0
-  let buffer = ''
-  let doneFired = false
-
-  const processLine = (line: string) => {
-    if (!line.startsWith('data: ')) return
+  // Start streaming asynchronously so the AbortController is returned immediately,
+  // allowing the caller to wire it up before any data arrives.
+  (async () => {
+    let response: Response
     try {
-      const data = JSON.parse(line.slice(6))
-      if (data.type === 'session_id') {
-        sessionId = data.session_id
-      } else if (data.type === 'token') {
-        onToken(data.content)
-      } else if (data.type === 'done') {
-        sources = data.sources || []
-        responseTimeMs = data.response_time_ms || 0
-        doneFired = true
-        onDone({ sources, session_id: sessionId, response_time_ms: responseTimeMs })
-      } else if (data.type === 'error') {
-        onError(data.content)
+      response = await fetch(`${baseUrl}/chat/stream`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+        signal: abortController.signal,
+      })
+    } catch (err: any) {
+      if (err.name === 'AbortError') return
+      onError(String(err))
+      return
+    }
+
+    if (!response.ok) {
+      onError(`Request failed: ${response.statusText}`)
+      return
+    }
+
+    const reader = response.body!.getReader()
+    const decoder = new TextDecoder()
+    let sessionId: number | undefined
+    let sources: any[] = []
+    let responseTimeMs = 0
+    let buffer = ''
+    let doneFired = false
+
+    const processLine = (line: string) => {
+      if (!line.startsWith('data: ')) return
+      try {
+        const data = JSON.parse(line.slice(6))
+        if (data.type === 'session_id') {
+          sessionId = data.session_id
+        } else if (data.type === 'token') {
+          onToken(data.content)
+        } else if (data.type === 'done') {
+          sources = data.sources || []
+          responseTimeMs = data.response_time_ms || 0
+          doneFired = true
+          onDone({ sources, session_id: sessionId, response_time_ms: responseTimeMs })
+        } else if (data.type === 'error') {
+          onError(data.content)
+        }
+      } catch {
+        // ignore parse errors on incomplete chunks
       }
-    } catch {
-      // ignore parse errors on incomplete chunks
-    }
-  }
-
-  try {
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-
-      buffer += decoder.decode(value, { stream: true })
-      const lines = buffer.split('\n')
-      buffer = lines.pop() ?? ''
-      for (const line of lines) processLine(line)
     }
 
-    // flush any remaining buffer after stream closes
-    if (buffer) processLine(buffer)
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
 
-    // safety net: if server closed without a done event, still signal completion
-    if (!doneFired) onDone({ sources, session_id: sessionId, response_time_ms: responseTimeMs })
-  } catch (err: any) {
-    if (err.name === 'AbortError') {
-      // Stream was aborted by user
-    } else {
-      throw err
+        buffer += decoder.decode(value, { stream: true })
+        const lines = buffer.split('\n')
+        buffer = lines.pop() ?? ''
+        for (const line of lines) processLine(line)
+      }
+
+      if (buffer) processLine(buffer)
+
+      if (!doneFired) onDone({ sources, session_id: sessionId, response_time_ms: responseTimeMs })
+    } catch (err: any) {
+      if (err.name !== 'AbortError') {
+        onError(String(err))
+      }
     }
-  }
+  })()
 
   return abortController
 }

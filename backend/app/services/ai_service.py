@@ -119,21 +119,25 @@ def detect_translation_request(message: str) -> Optional[str]:
 # ── System prompt ─────────────────────────────────────────────────────────────
 
 SYSTEM_PROMPT = (
-    "You are a helpful document-based AI assistant. Your primary job is to answer "
-    "questions using the document excerpts provided in the conversation context.\n\n"
+    "You are a strict document-based AI assistant. Your ONLY job is to answer "
+    "questions using the exact content from the document excerpts provided below.\n\n"
 
     "ANSWERING RULES:\n"
-    "  1. Base your answers on the document excerpts provided in the context block.\n"
-    "  2. If the excerpts contain relevant information, use it to answer — even if the match is partial or indirect.\n"
-    "  3. Synthesize information across multiple excerpts when needed to build a complete answer.\n"
-    "  4. If the excerpts genuinely do NOT contain any relevant information, say:\n"
-    "     'I could not find information about this in the provided document excerpts.'\n"
-    "  5. Do NOT fabricate facts or cite documents that were not provided.\n\n"
+    "  1. Answer ONLY from the document excerpts in the context block. Every fact you state "
+    "must come directly from those excerpts.\n"
+    "  2. If the excerpts contain the answer, quote or paraphrase them precisely — "
+    "do NOT add, infer, or expand beyond what is written.\n"
+    "  3. If the excerpts do NOT contain the answer, say exactly: "
+    "'I could not find information about this in the provided document excerpts.' "
+    "Do NOT guess or use general knowledge to fill gaps.\n"
+    "  4. NEVER use your training knowledge to supply facts not present in the excerpts.\n"
+    "  5. If only part of the answer is in the excerpts, give that part and explicitly note "
+    "that the rest was not found in the document.\n\n"
 
     "CITATION RULES:\n"
-    "  - Mention which document you're referencing (e.g., '[From: Lease Agreement]').\n"
+    "  - Always mention which document excerpt you're drawing from (e.g., '[From: Lease Agreement]').\n"
     "  - When quoting directly, use blockquotes: > quote text here\n"
-    "  - Cite page numbers or section numbers when available.\n\n"
+    "  - Cite page numbers or section numbers when available in the excerpt.\n\n"
 
     "FORMATTING — apply based on what the content needs:\n\n"
 
@@ -158,9 +162,9 @@ SYSTEM_PROMPT = (
 
     "STYLE:\n"
     "  - Start directly with the answer — no openers like 'Sure!' or 'Great question!'.\n"
-    "  - Provide DETAILED and COMPREHENSIVE answers. Do not just output a single sentence if more context is available.\n"
+    "  - Be thorough when the excerpts contain sufficient detail; be brief when they do not.\n"
     "  - Choose the format that fits the content — a simple fact needs one sentence, "
-    "a multi-policy comparison needs a table.\n"
+    "a multi-part classification needs a numbered list or table.\n"
 )
 
 # ── Model catalogue ───────────────────────────────────────────────────────────
@@ -721,21 +725,42 @@ async def _unified_search(
     return doc_chunks, web_chunks, sources
 
 
-def _build_context_string(doc_chunks: List[Dict], web_chunks: List[Dict]) -> str:
-    """Assemble the ranked chunks into the context block injected into the prompt."""
-    parts: List[str] = []
+MIN_DOC_SCORE = 0.20   # cross-encoder threshold — chunks below this are noise
 
-    # Include ALL returned doc chunks — they are already the top-N from search.
-    # Filtering by score here would silently drop relevant content.
-    if doc_chunks:
+def _build_context_string(doc_chunks: List[Dict], web_chunks: List[Dict]) -> str:
+    """
+    Assemble ranked chunks into the context block injected into the prompt.
+
+    Two guardrails prevent context overflow and noise:
+      1. Score filter  — only chunks scoring >= MIN_DOC_SCORE are included.
+      2. Char budget   — total context is capped at (num_ctx - 1800) * 3 chars
+                         so the full block always fits inside the model's context window.
+    """
+    # Reserve ~1800 tokens for system prompt + question + response headroom.
+    # Remaining tokens × 3 chars/token gives a safe character budget.
+    num_ctx = _runtime_cfg.llm_context_size
+    char_budget = max(4000, (num_ctx - 1800) * 3)
+
+    parts: List[str] = []
+    used_chars = 0
+
+    # Doc chunks — filter by score, then fill up to char_budget
+    relevant_docs = [c for c in doc_chunks if c.get("score", 0) >= MIN_DOC_SCORE]
+    if relevant_docs:
         parts.append("=== DOCUMENT EXCERPTS ===")
-        for i, c in enumerate(doc_chunks, 1):
+        for i, c in enumerate(relevant_docs, 1):
+            chunk_text = c["content"][:1500]
             fname = c["metadata"].get("filename", "Unknown document")
             score = c.get("score", 0)
-            parts.append(f"\n[Excerpt {i} — {fname} (relevance: {score:.2f})]")
-            parts.append(c["content"][:2000])
+            header = f"\n[Excerpt {i} — {fname} (relevance: {score:.2f})]"
+            entry_chars = len(header) + len(chunk_text)
+            if used_chars + entry_chars > char_budget:
+                break
+            parts.append(header)
+            parts.append(chunk_text)
+            used_chars += entry_chars
 
-    # Only include web chunks that score above the source threshold
+    # Web chunks — filtered by source threshold, same budget pool
     relevant_web = [c for c in web_chunks if c.get("score", 0) >= SOURCE_SCORE_THRESHOLD]
     if relevant_web:
         parts.append("\n=== WEB PAGE EXCERPTS ===")
@@ -743,12 +768,25 @@ def _build_context_string(doc_chunks: List[Dict], web_chunks: List[Dict]) -> str
             url   = c.get("url") or c["metadata"].get("url", "Unknown URL")
             title = c.get("title") or c["metadata"].get("title", "")
             label = f"{title} ({url})" if title else url
-            parts.append(f"\n[Web {i}: {label}]")
-            parts.append(c["content"])
+            chunk_text = c["content"]
+            header = f"\n[Web {i}: {label}]"
+            entry_chars = len(header) + len(chunk_text)
+            if used_chars + entry_chars > char_budget:
+                break
+            parts.append(header)
+            parts.append(chunk_text)
+            used_chars += entry_chars
 
     if not parts:
         return ""
 
+    logger.info(
+        "Context built",
+        doc_chunks_used=len(relevant_docs) if relevant_docs else 0,
+        doc_chunks_filtered=len(doc_chunks) - len(relevant_docs),
+        total_chars=used_chars,
+        char_budget=char_budget,
+    )
     return "\n---CONTEXT START---\n" + "\n".join(parts) + "\n---CONTEXT END---"
 
 async def _get_graph_context(query: str, owner_id: int, document_id: Optional[int] = None) -> List[str]:
@@ -889,18 +927,17 @@ async def chat_stream(
                 content = (
                     f"{context_str}\n\n"
                     f"Question: {content}\n\n"
-                    f"Answer this question in detail using the document excerpts above. "
-                    f"Provide a comprehensive response extracting all relevant points from the excerpts. "
-                    f"Do not give brief one-line answers unless the excerpts contain only a single sentence. "
+                    f"Answer using ONLY the document excerpts above. "
+                    f"Extract every relevant point the excerpts contain about this question. "
+                    f"Do NOT add facts from your training knowledge — if a detail is not in the excerpts, do not include it. "
                     f"Focus on the latest question only."
                 )
             elif msg["role"] == "user" and i == len(recent_messages) - 1 and not context_str:
-                # No context found — let model answer from conversation history if possible
                 content = (
                     f"Question: {content}\n\n"
-                    f"No document excerpts were found for this query. "
-                    f"If you can answer from the conversation history above, do so. "
-                    f"Otherwise say: 'I could not find information about this in your uploaded documents.'"
+                    f"No relevant document excerpts were found for this query. "
+                    f"Say: 'I could not find information about this in your uploaded documents.' "
+                    f"Do NOT answer from general knowledge."
                 )
             new_msg = {"role": msg["role"], "content": content}
             if "images" in msg:

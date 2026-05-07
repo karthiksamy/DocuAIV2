@@ -251,7 +251,7 @@ export default function ChatPage() {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages])
 
-  const handleSend = async () => {
+  const handleSend = () => {
     if ((!input.trim() && !selectedImage) || isStreaming) return
     const userText = input.trim()
     const currentImage = selectedImage
@@ -262,67 +262,62 @@ export default function ChatPage() {
     setMessages(prev => [...prev, { role: 'assistant', content: '', isStreaming: true }])
     setIsStreaming(true)
 
-    try {
-      const abortController = await streamChat(
-        {
-          session_id: activeSession || undefined,
-          document_id: selectedDoc || undefined,
-          division_id: selectedDivision || undefined,
-          category_id: selectedCategory || undefined,
-          subcategory_id: selectedSubcategory || undefined,
-          message: userText,
-          model: selectedModel,
-          image: currentImage || undefined,
-        },
-        (token) => {
-          setMessages(prev => {
-            const updated = [...prev]
-            const lastIdx = updated.length - 1
-            if (updated[lastIdx]?.role === 'assistant') {
-              updated[lastIdx] = { ...updated[lastIdx], content: updated[lastIdx].content + token, isStreaming: true }
-            }
-            return updated
-          })
-        },
-        (data) => {
-          setMessages(prev => {
-            const updated = [...prev]
-            const lastIdx = updated.length - 1
-            if (updated[lastIdx]?.role === 'assistant') {
-              updated[lastIdx] = {
-                ...updated[lastIdx],
-                isStreaming: false,
-                sources: data.sources,
-              }
-            }
-            return updated
-          })
-          if (data.session_id && !activeSession) {
-            setActiveSession(data.session_id)
-            navigate(`/chat/${data.session_id}`, { replace: true })
-            refetchSessions()
+    abortControllerRef.current = streamChat(
+      {
+        session_id: activeSession || undefined,
+        document_id: selectedDoc || undefined,
+        division_id: selectedDivision || undefined,
+        category_id: selectedCategory || undefined,
+        subcategory_id: selectedSubcategory || undefined,
+        message: userText,
+        model: selectedModel,
+        image: currentImage || undefined,
+      },
+      (token) => {
+        setMessages(prev => {
+          const updated = [...prev]
+          const lastIdx = updated.length - 1
+          if (updated[lastIdx]?.role === 'assistant') {
+            updated[lastIdx] = { ...updated[lastIdx], content: updated[lastIdx].content + token, isStreaming: true }
           }
-          setIsStreaming(false)
-          abortControllerRef.current = null
-        },
-        (err) => {
-          toast.error(err)
-          setMessages(prev => {
-            const updated = [...prev]
-            const last = updated[updated.length - 1]
-            if (last?.role === 'assistant') {
-              updated[updated.length - 1] = { ...last, content: 'Sorry, an error occurred.', isStreaming: false }
+          return updated
+        })
+      },
+      (data) => {
+        setMessages(prev => {
+          const updated = [...prev]
+          const lastIdx = updated.length - 1
+          if (updated[lastIdx]?.role === 'assistant') {
+            updated[lastIdx] = {
+              ...updated[lastIdx],
+              isStreaming: false,
+              sources: data.sources,
             }
-            return updated
-          })
-          setIsStreaming(false)
+          }
+          return updated
+        })
+        if (data.session_id && !activeSession) {
+          setActiveSession(data.session_id)
+          navigate(`/chat/${data.session_id}`, { replace: true })
+          refetchSessions()
         }
-      )
-      abortControllerRef.current = abortController
-    } catch (err) {
-      toast.error('Failed to send message')
-      setIsStreaming(false)
-    }
+        setIsStreaming(false)
+        abortControllerRef.current = null
+      },
+      (err) => {
+        toast.error(err)
+        setMessages(prev => {
+          const updated = [...prev]
+          const last = updated[updated.length - 1]
+          if (last?.role === 'assistant') {
+            updated[updated.length - 1] = { ...last, content: 'Sorry, an error occurred.', isStreaming: false }
+          }
+          return updated
+        })
+        setIsStreaming(false)
+        abortControllerRef.current = null
+      }
+    )
   }
 
   const handleStop = () => {
