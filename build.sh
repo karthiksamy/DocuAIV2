@@ -5,7 +5,7 @@
 # Usage:
 #   bash build.sh              → build backend + worker + frontend (normal)
 #   bash build.sh --base       → build GPU base image only (run once / on ML changes)
-#   bash build.sh --all        → build base + app + all OCR microservices
+#   bash build.sh --all        → build base + app + all OCR microservices + desktop
 #   bash build.sh --ocr        → build image-OCR microservices (easyocr, tesseract, surya, doctr)
 #   bash build.sh --pdf        → build PDF-extraction microservices (mineru, docling, pandoc)
 #   bash build.sh --services   → build all OCR microservices (--ocr + --pdf)
@@ -205,6 +205,7 @@ case "$1" in
         build_services
         build_ocr_services
         build_pdf_services
+        build_desktop
         ;;
     "")
         if ! docker image inspect docuai-worker-base:latest &>/dev/null; then
