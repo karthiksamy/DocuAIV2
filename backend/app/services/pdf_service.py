@@ -24,7 +24,66 @@ import numpy as np
 import structlog
 from rank_bm25 import BM25Okapi
 from app.services.document_processor import process_and_index_document
-from app.services.vector_store import DOC_TABLE, delete_by_metadata, semantic_search
+from app.services.vector_store import DOC_TABLE, delete_by_metadata, semantic_search, keyword_search
+
+
+def extract_reference_number(query: str) -> str | None:
+    """
+    Generalized detector for any numbered item reference in a document query.
+
+    Matches patterns like:
+      - Section / Sec / S. 204
+      - Rule / R. 204
+      - Article / Art. 204
+      - Clause / Cl. 204
+      - Para / Paragraph 204
+      - Regulation / Reg / Regn 204
+      - Chapter / Ch / Chap 204
+      - Schedule / Sch 204
+      - Sub-section / Sub-rule / Sub-clause / Sub-para 204
+      - Part 204, Order 204, Notification 204, Form 204
+      - Appendix 204, Annexure 204, Annex 204
+      - "204 of the Act / Rules / Regulations"  (number-first format)
+      - "204(1)", "204(a)"                       (with sub-section notation)
+
+    Returns the leading integer as a string, or None if no reference found.
+    """
+    # Explicit prefix pattern (most reliable)
+    prefix_match = re.search(
+        r'\b(?:'
+        r'section|sec'
+        r'|rule'
+        r'|article|art'
+        r'|clause|cl'
+        r'|para(?:graph)?'
+        r'|regulation|reg(?:n)?'
+        r'|chapter|ch(?:ap)?'
+        r'|schedule|sch'
+        r'|sub-?(?:section|rule|clause|para(?:graph)?|reg(?:ulation)?)'
+        r'|part'
+        r'|order'
+        r'|notification'
+        r'|form'
+        r'|appendix|annex(?:ure)?'
+        r'|item'
+        r'|s(?=\s*\.?\s*\d)'   # bare "s." short-form
+        r'|r(?=\s*\.?\s*\d)'   # bare "r." short-form
+        r')\.?\s*(\d+)',
+        query, re.IGNORECASE,
+    )
+    if prefix_match:
+        return prefix_match.group(1)
+
+    # Number-first format: "204 of the Act / Rules / Regulations / Code"
+    suffix_match = re.search(
+        r'\b(\d{1,5})\s*(?:\(\s*\d+\s*\)|\(\s*[a-z]\s*\))?\s+'
+        r'of\s+(?:the\s+)?(?:act|rules?|regulations?|code|order|bye-?laws?)',
+        query, re.IGNORECASE,
+    )
+    if suffix_match:
+        return suffix_match.group(1)
+
+    return None
 
 logger = structlog.get_logger()
 
@@ -117,12 +176,39 @@ async def search_documents(
     elif owner_id is not None:
         fk, fv = "owner_id", str(owner_id)
 
+    # Detect any numbered document reference (section, rule, article, clause, para, …)
+    section_num = extract_reference_number(query)
+
+    # For section-number queries, keyword matching must dominate over vector similarity
+    # because the section number has no semantic relationship to the section title/content
+    if section_num:
+        vector_weight, bm25_weight = 0.3, 0.7
+    else:
+        vector_weight, bm25_weight = 0.7, 0.3
+
     # pgvector: fetch top-120 ANN candidates — enough for BM25+rerank, avoids full-table scan
     raw = await asyncio.to_thread(
         semantic_search, DOC_TABLE, query,
         n_results=120, filter_key=fk, filter_value=fv, filters=filters,
         query_vector=query_vector,
     )
+
+    # Supplementary ILIKE search for section numbers — guarantees the target chunk
+    # enters the candidate pool even if its vector similarity score is low.
+    if section_num:
+        text_hits = await asyncio.to_thread(
+            keyword_search, DOC_TABLE, f"{section_num}.",
+            filter_key=fk, filter_value=fv, filters=filters, n_results=20,
+        )
+        existing_ids = {c["chunk_id"] for c in raw}
+        added = 0
+        for hit in text_hits:
+            if hit["chunk_id"] not in existing_ids:
+                raw.append(hit)
+                existing_ids.add(hit["chunk_id"])
+                added += 1
+        if added:
+            logger.info("Section text search added new candidates", section=section_num, added=added)
 
     if not raw:
         logger.info("No chunks found in vector search", query=query[:60], document_id=document_id)
@@ -133,6 +219,7 @@ async def search_documents(
         count=len(raw),
         query=query[:60],
         document_id=document_id,
+        section_query=section_num,
         unique_docs=len(set(c["metadata"].get("document_id") for c in raw))
     )
 
@@ -144,7 +231,7 @@ async def search_documents(
             logger.warning("No chunks found for specified document_id after filtering", document_id=document_id)
             return []
 
-    # BM25 keyword scoring over the 200 candidates
+    # BM25 keyword scoring over all candidates
     tokenized   = [tokenize(c["content"]) for c in raw]
     bm25        = BM25Okapi(tokenized)
     bm25_scores = bm25.get_scores(tokenize(query))
@@ -153,7 +240,7 @@ async def search_documents(
     for i, c in enumerate(raw):
         c["vector_score"]  = c["score"]
         c["keyword_score"] = float(bm25_scores[i]) / max_bm25 if max_bm25 > 0 else 0.0
-        c["hybrid_score"]  = 0.7 * c["vector_score"] + 0.3 * c["keyword_score"]
+        c["hybrid_score"]  = vector_weight * c["vector_score"] + bm25_weight * c["keyword_score"]
 
     raw.sort(key=lambda x: x["hybrid_score"], reverse=True)
 

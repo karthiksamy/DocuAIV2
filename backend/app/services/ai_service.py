@@ -22,6 +22,7 @@ import structlog
 from app.core.config import settings
 from app.services.pdf_service import (
     search_documents,
+    extract_reference_number,
     DOC_SCORE_THRESHOLD,
     SOURCE_SCORE_THRESHOLD,
 )
@@ -628,12 +629,22 @@ def _rewrite_query_with_history(messages: List[Dict]) -> str:
     if not user_message:
         return user_message
 
-    # Stage 1
+    # Stage 1 — abbreviation expansion
     query = _expand_abbreviation(user_message, messages)
 
-    # Stage 2 — only if query is still short and vague
+    # Stage 2 — reference number normalisation
+    # Legal documents use "204. Title—" format. Appending "204." to the query
+    # boosts BM25 matching for section-header chunks regardless of the reference style used.
+    ref_num = extract_reference_number(query)
+    if ref_num:
+        dot_form = f"{ref_num}."
+        if dot_form not in query:
+            query = query + f" {dot_form}"
+            logger.info("Reference number dot-notation appended", number=ref_num, query=query[:80])
+
+    # Stage 3 — only if query is still short and vague
     words    = query.strip().split()
-    is_specific_reference = bool(re.search(r'\b(section|clause|article|rule|sec)\s*\d+', query, re.I))
+    is_specific_reference = bool(extract_reference_number(query))
     is_vague = len(words) <= 10 and not any(
         w[0].isupper() for w in words if len(w) > 3
     )

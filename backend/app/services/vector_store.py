@@ -556,6 +556,71 @@ def semantic_search(
     return results
 
 
+def keyword_search(
+    table: str,
+    pattern: str,
+    filter_key: Optional[str] = None,
+    filter_value: Optional[Any] = None,
+    filters: Optional[Dict[str, Any]] = None,
+    n_results: int = 20,
+) -> List[Dict]:
+    """
+    ILIKE text search — used as supplementary retrieval for section/clause number queries.
+    Finds chunks whose content contains the literal pattern (e.g. '204.').
+    Returns list[dict] with score=0.0 (score is assigned later by hybrid reranking).
+    """
+    _COLUMN_FILTERS = {"division_id", "category_id", "subcategory_id"}
+
+    where_parts = ["content ILIKE %s"]
+    params: List[Any] = [f"%{pattern}%"]
+
+    if filters:
+        for k, v in filters.items():
+            if k in _COLUMN_FILTERS:
+                where_parts.append(f"{k} = %s")
+                params.append(int(v))
+            else:
+                where_parts.append("metadata->>%s = %s")
+                params += [str(k), str(v)]
+    elif filter_key is not None and filter_value is not None:
+        if filter_key in _COLUMN_FILTERS:
+            where_parts.append(f"{filter_key} = %s")
+            params.append(int(filter_value))
+        else:
+            where_parts.append("metadata->>%s = %s")
+            params += [filter_key, str(filter_value)]
+
+    where_sql = "WHERE " + " AND ".join(where_parts)
+
+    sql = f"""
+        SELECT chunk_id, content, metadata, division_id, category_id, subcategory_id
+        FROM {table}
+        {where_sql}
+        LIMIT {n_results}
+    """
+
+    with _db() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(sql, params)
+            rows = cur.fetchall()
+
+    results = []
+    for row in rows:
+        meta = row["metadata"]
+        if not isinstance(meta, dict):
+            meta = json.loads(meta)
+        results.append({
+            "chunk_id":       row["chunk_id"],
+            "content":        row["content"],
+            "metadata":       meta,
+            "division_id":    row["division_id"],
+            "category_id":    row["category_id"],
+            "subcategory_id": row["subcategory_id"],
+            "score":          0.0,
+        })
+    return results
+
+
 def count_chunks(
     table: str,
     filter_key: Optional[str] = None,
