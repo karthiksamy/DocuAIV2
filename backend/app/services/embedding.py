@@ -50,17 +50,20 @@ def _embed_host() -> str:
 
 
 def embed_texts_with_model(texts: List[str], model: str) -> List[List[float]]:
-    """Embed texts via Ollama using an explicit model name."""
+    """Embed texts via Ollama using an explicit model name (one request per text)."""
     if not texts:
         return []
     host = _embed_host()
+    results = []
     with httpx.Client(timeout=180) as client:
-        res = client.post(
-            f"{host}/api/embed",
-            json={"model": model, "input": texts if len(texts) > 1 else texts[0]},
-        )
-        res.raise_for_status()
-        return res.json()["embeddings"]
+        for text in texts:
+            res = client.post(
+                f"{host}/api/embed",
+                json={"model": model, "input": text},
+            )
+            res.raise_for_status()
+            results.append(res.json()["embeddings"][0])
+    return results
 
 
 # ── vLLM path ──────────────────────────────────────────────────────────────────
@@ -118,19 +121,19 @@ def embed_texts(texts: List[str]) -> List[List[float]]:
 
 # ── Batch / concurrent embedding ──────────────────────────────────────────────
 
-async def _embed_batch_async_ollama(
+async def _embed_one_async_ollama(
     client: httpx.AsyncClient,
-    batch: List[str],
+    text: str,
     model: str,
-) -> List[List[float]]:
-    """Embed a single batch via Ollama (async)."""
+) -> List[float]:
+    """Embed a single text via Ollama (async). Uses a string, never an array."""
     host = _embed_host()
     res = await client.post(
         f"{host}/api/embed",
-        json={"model": model, "input": batch if len(batch) > 1 else batch[0]},
+        json={"model": model, "input": text},
     )
     res.raise_for_status()
-    return res.json()["embeddings"]
+    return res.json()["embeddings"][0]
 
 
 async def _embed_batch_async_vllm(
@@ -172,68 +175,70 @@ async def _embed_batch_async_anythingllm(
 
 async def embed_texts_concurrent(texts: List[str]) -> List[List[float]]:
     """
-    High-throughput embedding: splits texts into batches of EMBED_BATCH_SIZE
-    and sends them concurrently (up to EMBED_CONCURRENCY in parallel).
+    High-throughput embedding via concurrent individual requests.
 
-    This is the preferred entry point for bulk embedding (Stage 5 / upsert).
-    Falls back to serial embed_texts() if the async event loop is unavailable.
+    Ollama strategy: one text per request, EMBED_CONCURRENCY requests in parallel.
+    Sending arrays to /api/embed is unreliable across Ollama versions — individual
+    string requests are universally compatible.
+
+    vLLM / AnythingLLM strategy: batched requests (EMBED_BATCH_SIZE texts each),
+    also run concurrently since those servers support batch input efficiently.
     """
     if not texts:
         return []
 
     t0 = time.perf_counter()
     backend = runtime_cfg.embedding_backend
-    batches = [texts[i:i + EMBED_BATCH_SIZE] for i in range(0, len(texts), EMBED_BATCH_SIZE)]
 
     logger.info(
         "Concurrent embedding start",
         total_texts=len(texts),
-        batch_size=EMBED_BATCH_SIZE,
-        num_batches=len(batches),
         concurrency=EMBED_CONCURRENCY,
         backend=backend,
     )
 
     sem = asyncio.Semaphore(EMBED_CONCURRENCY)
-    all_embeddings: List[List[float]] = [None] * len(batches)  # type: ignore
-
-    async def _process_batch(idx: int, batch: List[str]):
-        async with sem:
-            bt = time.perf_counter()
-            if backend == "vllm":
-                result = await _embed_batch_async_vllm(client, batch)
-            elif backend == "anythingllm":
-                result = await _embed_batch_async_anythingllm(client, batch)
-            else:
-                model = runtime_cfg.embedding_model
-                result = await _embed_batch_async_ollama(client, batch, model)
-            all_embeddings[idx] = result
-            logger.debug(
-                "Batch embedded",
-                batch_idx=idx + 1,
-                batch_size=len(batch),
-                elapsed=f"{time.perf_counter() - bt:.2f}s",
-            )
+    results: List[List[float]] = [None] * len(texts)  # type: ignore
 
     async with httpx.AsyncClient(timeout=180) as client:
-        await asyncio.gather(*[
-            _process_batch(i, batch) for i, batch in enumerate(batches)
-        ])
+        if backend in ("vllm", "anythingllm"):
+            # Batch-based concurrency for servers that support array input
+            batches = [texts[i:i + EMBED_BATCH_SIZE] for i in range(0, len(texts), EMBED_BATCH_SIZE)]
+            batch_results: List[List[List[float]]] = [None] * len(batches)  # type: ignore
 
-    # Flatten in order
-    flat: List[List[float]] = []
-    for batch_result in all_embeddings:
-        flat.extend(batch_result)
+            async def _process_batch(b_idx: int, batch: List[str]):
+                async with sem:
+                    if backend == "vllm":
+                        batch_results[b_idx] = await _embed_batch_async_vllm(client, batch)
+                    else:
+                        batch_results[b_idx] = await _embed_batch_async_anythingllm(client, batch)
+
+            await asyncio.gather(*[_process_batch(i, b) for i, b in enumerate(batches)])
+
+            flat: List[List[float]] = []
+            for br in batch_results:
+                flat.extend(br)
+            results = flat
+
+        else:
+            # Ollama: one text per request, concurrently — avoids array-input 400 errors
+            model = runtime_cfg.embedding_model
+
+            async def _embed_one(idx: int, text: str):
+                async with sem:
+                    results[idx] = await _embed_one_async_ollama(client, text, model)
+
+            await asyncio.gather(*[_embed_one(i, t) for i, t in enumerate(texts)])
 
     elapsed = time.perf_counter() - t0
     logger.info(
         "Concurrent embedding done",
         total_texts=len(texts),
-        total_vectors=len(flat),
+        total_vectors=len(results),
         elapsed=f"{elapsed:.2f}s",
         texts_per_sec=f"{len(texts) / max(elapsed, 0.001):.1f}",
     )
-    return flat
+    return results
 
 
 def probe_embed_dim(model: str) -> int:
