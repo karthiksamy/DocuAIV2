@@ -15,6 +15,7 @@ Environment variables (all optional — fall back to defaults shown):
 """
 
 import asyncio
+import hashlib
 import os
 import sys
 
@@ -25,6 +26,12 @@ from app.core.database import AsyncSessionLocal, engine, Base
 from app.core.security import get_password_hash
 from app.models.user import User  # noqa: F401  (registers model with Base)
 from app.models.document import Document, ChatSession, ChatMessage  # noqa: F401
+
+
+def _hash_for_storage(plain: str) -> str:
+    """Frontend sends SHA-512(password); mirror that before bcrypt."""
+    sha = hashlib.sha512(plain.encode()).hexdigest()
+    return get_password_hash(sha)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -77,7 +84,7 @@ async def ensure_admin(db: AsyncSession | None = None) -> bool:
             email=ADMIN_EMAIL,
             username=ADMIN_USERNAME,
             full_name=ADMIN_FULL_NAME,
-            hashed_password=get_password_hash(ADMIN_PASSWORD),
+            hashed_password=_hash_for_storage(ADMIN_PASSWORD),
             role="admin",
             is_active=True,
         )
