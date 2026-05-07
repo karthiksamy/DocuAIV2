@@ -61,7 +61,10 @@ def _get_reranker():
         if hf_token:
             kwargs["model_kwargs"] = {"token": hf_token}
             kwargs["processor_kwargs"] = {"token": hf_token}
-        _reranker_model = _CrossEncoder(model_name, max_length=512, **kwargs)
+        import warnings
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message=".*torch_dtype.*")
+            _reranker_model = _CrossEncoder(model_name, max_length=512, **kwargs)
         structlog.get_logger().info("Reranker ready", model=model_name)
         return _reranker_model
     except Exception as e:
