@@ -1,0 +1,130 @@
+# ============================================================
+# DocuAI Environment Configuration
+# ============================================================
+
+VITE_API_URL=/api
+
+# ── PostgreSQL ────────────────────────────────────────────────
+POSTGRES_USER=<PostgreSQL Username>
+POSTGRES_PASSWORD=<PostgreSQL Password>
+POSTGRES_DB=docuai
+
+# Direct psycopg2 connection (used by vector_store.py for pgvector)
+POSTGRES_HOST=db
+POSTGRES_PORT=5432
+
+#REDIS_URL=redis://localhost:6379
+
+# ── Security ──────────────────────────────────────────────────
+SECRET_KEY=<SECRET_KEY>
+# Internal token stamped by Nginx on every proxy request — backend rejects any
+# request missing this header (prevents direct API access, disables Postman/curl).
+# Generate: python -c "import secrets; print(secrets.token_urlsafe(32))"
+INTERNAL_API_TOKEN=<INTERNAL_API_TOKEN>
+ALGORITHM=HS256
+ACCESS_TOKEN_EXPIRE_MINUTES=60
+REFRESH_TOKEN_EXPIRE_DAYS=7
+
+# ── AI / Ollama ───────────────────────────────────────────────
+OLLAMA_HOST=http://host.docker.internal:11434
+DEFAULT_MODEL=llama3.2
+EMBEDDING_MODEL=nomic-embed-text
+
+# Optional: second Ollama on a different port for embeddings only
+# so embedding and chat never queue on the same Ollama process.
+# Start: OLLAMA_HOST=0.0.0.0:11435 ollama serve
+#        OLLAMA_HOST=localhost:11435 ollama pull nomic-embed-text
+#OLLAMA_EMBED_HOST=http://host.docker.internal:11435
+
+# ── AI / AnythingLLM (optional — fully local, no GPU required) ───────────────
+# Runs as an OpenAI-compatible proxy that routes all inference to local Ollama.
+# No data leaves the machine.
+#
+# Start with: docker compose --profile anythingllm up -d
+# First-time setup: open http://localhost:3001 and complete the workspace wizard.
+# Then go to Admin → AI Backends and switch any function to "AnythingLLM".
+#
+# Internal Docker URL used by the backend (do not change unless running externally):
+ANYTHINGLLM_HOST=http://svc-anythingllm:3001/api/openai
+#
+# JWT secret used by AnythingLLM internally — change to any random string:
+ANYTHINGLLM_JWT_SECRET=change-this-anythingllm-jwt-secret
+
+# ── AI / vLLM (optional GPU inference server) ────────────────
+# Start with: docker compose --profile vllm up -d
+# vLLM serves ONE model at a time via OpenAI-compatible API (/v1/chat/completions, /v1/embeddings).
+# Admin can assign which functions use vLLM vs Ollama under Admin → AI Backends.
+
+# URL the backend uses to reach the vLLM container (internal docker network).
+# If running vLLM outside Docker, set to e.g. http://host.docker.internal:8000
+VLLM_HOST=http://svc-vllm:8000
+
+# HuggingFace model ID to load when the vLLM container starts.
+# The container downloads the model automatically on first run.
+# Examples:
+#   mistralai/Mistral-7B-Instruct-v0.3   (default, ~14 GB, needs ~16 GB VRAM)
+#   meta-llama/Llama-3.1-8B-Instruct     (needs HF_TOKEN for gated access)
+#   Qwen/Qwen2.5-7B-Instruct             (no token required)
+#   BAAI/bge-large-en-v1.5               (embedding model)
+VLLM_MODEL=Qwen/Qwen2.5-7B-Instruct
+
+# Optional: override the maximum context window (tokens). Lower = less VRAM.
+VLLM_MAX_MODEL_LEN=2048
+
+# HuggingFace access token — required for gated models (Llama 3, Mistral, Gemma).
+# Already set below; vLLM also reads this automatically via HUGGING_FACE_HUB_TOKEN.
+# Generate at: https://huggingface.co/settings/tokens
+# HF_TOKEN is set further down in this file.
+
+MISTRAL_API_KEY=
+MISTRAL_OCR_MODEL=mistral-ocr-latest
+MISTRAL_VISION_MODEL=pixtral-12b-2409
+
+# ── Vision / OCR engine ───────────────────────────────────────
+# Active engine for scanned pages: surya (default) | tesseract | easyocr | doctr | qwen_vl | mistral
+# Admin can change this via the Settings page — value is stored in DB and overrides this env var.
+# Docling is always tried FIRST for PDFs (layout-aware); this engine is the per-page OCR fallback.
+VISION_OCR_ENGINE=surya
+OCR_ENGINE=surya
+
+# Qwen-VL via Ollama (pull with: ollama pull qwen2.5vl:7b)
+QWEN_VL_MODEL=qwen2.5vl:7b
+
+# ── OCR microservice URLs ─────────────────────────────────────
+# Leave blank to disable a service; default values match docker-compose service names.
+# Start services with: docker compose --profile ocr up   (image OCR)
+#                      docker compose --profile pdf up   (PDF extraction)
+#                      docker compose --profile full up  (all services)
+EASYOCR_SERVICE_URL=http://svc-easyocr:8000
+TESSERACT_SERVICE_URL=http://svc-tesseract:8000
+SURYA_SERVICE_URL=http://svc-surya:8000
+DOCTR_SERVICE_URL=http://svc-doctr:8000
+MINERU_SERVICE_URL=http://svc-mineru:8000
+DOCLING_SERVICE_URL=http://svc-docling:8000
+PANDOC_SERVICE_URL=http://svc-pandoc:8000
+
+# ── Redis ─────────────────────────────────────────────────────
+REDIS_URL=redis://redis:6379
+
+# ── File Upload ───────────────────────────────────────────────
+UPLOAD_DIR=/app/uploads
+MAX_UPLOAD_SIZE_MB=100
+# All supported file types (ChromaDB limit of pdf-only is removed)
+ALLOWED_EXTENSIONS=pdf,docx,doc,odt,rtf,txt,md,csv,json,xlsx,xls,pptx,ppt,html,epub,eml,msg,png,jpg,jpeg,tiff,bmp
+
+# ── CORS ──────────────────────────────────────────────────────
+FRONTEND_URL=http://localhost:3000
+
+HF_TOKEN=<HF_TOKEN>
+
+# In ~/DocuAI/.env — Docling only for PDFs ≤ this many pages (default: 80)
+DOCLING_MAX_PAGES=80
+
+# Stage 4 — LLM OCR correction size limit.
+# Documents larger than this (in characters) skip LLM correction — Ollama is serial
+# so correction time grows linearly: 148 pages ≈ 296 000 chars ≈ 247 chunks ≈ 60 min.
+# 40 000 chars ≈ 20 pages.  Set to 0 to always run correction regardless of size.
+#LLM_CORRECTION_MAX_CHARS=40000   # default: ~20 pages
+#LLM_CORRECTION_MAX_CHARS=0       # always run (original behaviour, no limit)
+#LLM_CORRECTION_MAX_CHARS=80000   # allow up to ~40 pages
+LLM_CORRECTION_MAX_CHARS=40000
