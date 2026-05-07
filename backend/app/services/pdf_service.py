@@ -64,6 +64,8 @@ def _get_reranker():
         import warnings
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", message=".*torch_dtype.*")
+            warnings.filterwarnings("ignore", category=FutureWarning)
+            warnings.filterwarnings("ignore", category=DeprecationWarning)
             _reranker_model = _CrossEncoder(model_name, max_length=512, **kwargs)
         structlog.get_logger().info("Reranker ready", model=model_name)
         return _reranker_model
