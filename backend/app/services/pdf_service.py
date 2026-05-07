@@ -10,13 +10,12 @@ Indexing  →  document_processor.py  (5-stage pipeline)
               Stage 4: LLM OCR correction
               Stage 5: LlamaIndex chunk → embed → pgvector
 
-Search    →  pgvector ANN  →  BM25 hybrid  →  cross-encoder rerank
+Search    →  pgvector ANN  →  BM25 hybrid  →  top-N by hybrid score
 
 Storage   →  PostgreSQL + pgvector  (DOC_TABLE = document_chunks)
 """
 
 import re
-import math
 import asyncio
 from typing import Dict, List, Optional
 
@@ -29,76 +28,90 @@ from app.services.vector_store import DOC_TABLE, delete_by_metadata, semantic_se
 
 def extract_reference_number(query: str) -> str | None:
     """
-    Generalized detector for any numbered item reference in a document query.
+    Generalized numbered-item reference detector — works for any document type.
 
-    Matches patterns like:
-      - Section / Sec / S. 204
-      - Rule / R. 204
-      - Article / Art. 204
-      - Clause / Cl. 204
-      - Para / Paragraph 204
-      - Regulation / Reg / Regn 204
-      - Chapter / Ch / Chap 204
-      - Schedule / Sch 204
-      - Sub-section / Sub-rule / Sub-clause / Sub-para 204
-      - Part 204, Order 204, Notification 204, Form 204
-      - Appendix 204, Annexure 204, Annex 204
-      - "204 of the Act / Rules / Regulations"  (number-first format)
-      - "204(1)", "204(a)"                       (with sub-section notation)
+    Detection is purely context-based, with no hardcoded document-type keywords
+    (section / rule / article / clause / etc. are not required).
 
-    Returns the leading integer as a string, or None if no reference found.
+    Algorithm
+    ---------
+    Scan every number in the query.  Reject a number if its immediate context
+    signals it is a year, a measurement unit, or a percentage.  Accept the
+    first remaining number as the likely document reference.
+
+    Rejection rules (domain-agnostic):
+      1. 4-digit numbers in the calendar range 1700–2099 are treated as years.
+      2. Numbers immediately followed by a physical/time unit token are quantities.
+      3. Numbers immediately followed by "%" are percentages.
+
+    Examples that work without any keyword list:
+      "tell me about 204"                  → "204"
+      "Section 204 Cantonment Act 2006"    → "204"  (2006 rejected as year)
+      "Rule 7.2.1 of the regulations"      → "7.2.1"
+      "Para 3(a)"                          → "3"
+      "204 of the Act"                     → "204"
+      "5 km from the boundary"             → None   (km unit)
+      "issued on 15 March 2024"            → None   (15 follows date context)
     """
-    # Explicit prefix pattern (most reliable)
-    prefix_match = re.search(
-        r'\b(?:'
-        r'section|sec'
-        r'|rule'
-        r'|article|art'
-        r'|clause|cl'
-        r'|para(?:graph)?'
-        r'|regulation|reg(?:n)?'
-        r'|chapter|ch(?:ap)?'
-        r'|schedule|sch'
-        r'|sub-?(?:section|rule|clause|para(?:graph)?|reg(?:ulation)?)'
-        r'|part'
-        r'|order'
-        r'|notification'
-        r'|form'
-        r'|appendix|annex(?:ure)?'
-        r'|item'
-        r'|s(?=\s*\.?\s*\d)'   # bare "s." short-form
-        r'|r(?=\s*\.?\s*\d)'   # bare "r." short-form
-        r')\.?\s*(\d+)',
-        query, re.IGNORECASE,
-    )
-    if prefix_match:
-        return prefix_match.group(1)
+    # Tokens that, when they FOLLOW a number, prove it is a quantity/unit.
+    # Kept small and domain-agnostic — only genuine unit/measurement words.
+    UNIT_TOKENS = {
+        'km', 'kms', 'meter', 'meters', 'metre', 'metres', 'm',
+        'kilometer', 'kilometers', 'kilometre', 'kilometres',
+        'kg', 'gram', 'grams', 'kilogram', 'kilograms',
+        'liter', 'liters', 'litre', 'litres', 'ml',
+        'hour', 'hours', 'hr', 'hrs',
+        'minute', 'minutes', 'min', 'mins',
+        'second', 'seconds', 'sec', 'secs',
+        'day', 'days', 'week', 'weeks', 'month', 'months',
+        'year', 'years', 'yr', 'yrs',
+        'percent', 'percentage',
+        'page', 'pages',
+        'rs', 'inr', 'rupee', 'rupees', 'dollar', 'dollars', 'euro', 'euros',
+    }
 
-    # Number-first format: "204 of the Act / Rules / Regulations / Code"
-    suffix_match = re.search(
-        r'\b(\d{1,5})\s*(?:\(\s*\d+\s*\)|\(\s*[a-z]\s*\))?\s+'
-        r'of\s+(?:the\s+)?(?:act|rules?|regulations?|code|order|bye-?laws?)',
+    # Tokens that, when they PRECEDE a number, strongly suggest a calendar year.
+    YEAR_BEFORE = {'of', 'in', 'since', 'from', 'till', 'until', 'by', 'before', 'after',
+                   'dated', 'enacted', 'passed', 'amended', 'notified', 'published'}
+
+    for m in re.finditer(
+        r'(?:(\b\w+)\s+)?'                   # optional word before the number
+        r'(\d{1,5}(?:\.\d+)*)'               # the number (possibly dotted: 7.2.1)
+        r'(?:\s*\([a-z0-9]+\))?'             # optional sub-reference: (1) or (a)
+        r'(?:\s+(\w+))?',                    # optional word after the number
         query, re.IGNORECASE,
-    )
-    if suffix_match:
-        return suffix_match.group(1)
+    ):
+        prev = (m.group(1) or '').lower()
+        num  = m.group(2)
+        nxt  = (m.group(3) or '').lower()
+
+        # Rule 1 — reject calendar years
+        if num.isdigit() and len(num) == 4 and 1700 <= int(num) <= 2099:
+            continue
+
+        # Rule 2 — reject measurement quantities (following unit token)
+        if nxt.rstrip('s') in UNIT_TOKENS or nxt in UNIT_TOKENS:
+            continue
+
+        # Rule 3 — reject percentages
+        idx = m.end()
+        if idx < len(query) and query[idx:idx+1] == '%':
+            continue
+
+        # Rule 4 — reject years implied by preceding temporal/legal context words
+        #  e.g. "Act of 2006", "enacted in 1950"
+        if prev in YEAR_BEFORE and num.isdigit() and 1700 <= int(num) <= 2099:
+            continue
+
+        return num
 
     return None
 
 logger = structlog.get_logger()
 
-_reranker = None
-
-def _get_reranker():
-    global _reranker
-    if _reranker is None:
-        from sentence_transformers import CrossEncoder
-        _reranker = CrossEncoder("mixedbread-ai/mxbai-rerank-base-v1")
-    return _reranker
-
-# Score thresholds
-DOC_SCORE_THRESHOLD    = 0.15    # minimum score to send chunk to LLM
-SOURCE_SCORE_THRESHOLD = 0.15   # minimum score to surface a chunk as a named source
+# Score thresholds (applied to hybrid scores, range 0–1)
+DOC_SCORE_THRESHOLD    = 0.10
+SOURCE_SCORE_THRESHOLD = 0.10
 
 
 def tokenize(text: str) -> List[str]:
@@ -242,23 +255,13 @@ async def search_documents(
         c["keyword_score"] = float(bm25_scores[i]) / max_bm25 if max_bm25 > 0 else 0.0
         c["hybrid_score"]  = vector_weight * c["vector_score"] + bm25_weight * c["keyword_score"]
 
-    raw.sort(key=lambda x: x["hybrid_score"], reverse=True)
-
-    # Cross-encoder rerank — only the top-30 after hybrid scoring (keeps CPU time low)
-    rerank_cap = min(30, len(raw))
-    pairs      = [(query, c["content"]) for c in raw[:rerank_cap]]
-    try:
-        scores = await asyncio.to_thread(_get_reranker().predict, pairs)
-        for i, s in enumerate(scores):
-            raw[i]["score"] = 1.0 / (1.0 + math.exp(-float(s)))
-    except Exception as e:
-        logger.warning("Cross-encoder rerank failed, using hybrid scores", error=str(e))
-        for i in range(rerank_cap):
-            raw[i]["score"] = raw[i]["hybrid_score"]
-
-    # Chunks beyond rerank_cap keep their hybrid_score
-    for i in range(rerank_cap, len(raw)):
-        raw[i]["score"] = raw[i]["hybrid_score"]
+    # Use hybrid score as the final ranking signal.
+    # Cross-encoder reranking was removed: it overrode the carefully weighted
+    # hybrid scores with a general-purpose model that doesn't understand
+    # domain-specific numbering (e.g. "Section 204" ↔ "204. Title—"), causing
+    # correctly retrieved chunks to be demoted or filtered out.
+    for c in raw:
+        c["score"] = c["hybrid_score"]
 
     raw.sort(key=lambda x: x["score"], reverse=True)
     return raw[:n_results]

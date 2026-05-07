@@ -736,7 +736,7 @@ async def _unified_search(
     return doc_chunks, web_chunks, sources
 
 
-MIN_DOC_SCORE = 0.20   # cross-encoder threshold — chunks below this are noise
+MIN_DOC_SCORE = 0.10   # hybrid score threshold — chunks below this contribute no signal
 
 def _build_context_string(doc_chunks: List[Dict], web_chunks: List[Dict]) -> str:
     """
