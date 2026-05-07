@@ -503,7 +503,7 @@ async def get_available_models() -> List[Dict]:
             "description":     meta.get("description", ""),
             "size_gb":         round(size_bytes / 1e9, 1),
             "size_bytes":      size_bytes,
-            "category":        meta.get("category", "other"),
+            "category":        meta.get("category") or _infer_category(name, details.get("tags", [])),
             "tags":            meta.get("tags", []),
             "recommended_for": meta.get("recommended_for", []),
             "context_length":  meta.get("context_length"),
