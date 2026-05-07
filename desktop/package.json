@@ -2,8 +2,11 @@
   "name": "docuai-uploader",
   "version": "1.0.0",
   "description": "DocuAI Desktop Uploader",
-  "author": "DocuAI",
-  "email": "itdivision-dgde@gov.in",
+  "homepage": "https://github.com/docuai/docuai-uploader",
+  "author": {
+    "name": "DocuAI",
+    "email": "itdivision-dgde@gov.in"
+  },
   "main": "main.js",
   "scripts": {
     "start": "electron .",
@@ -52,6 +55,7 @@
       ],
       "icon": "assets/icon.png",
       "category": "Office",
+      "maintainer": "DocuAI <itdivision-dgde@gov.in>",
       "description": "DocuAI Desktop Uploader — connect to your DocuAI server to upload documents",
       "desktop": {
         "Name": "DocuAI Uploader",
