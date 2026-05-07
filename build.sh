@@ -210,13 +210,24 @@ build_pdf_services() {
 
 # ── Desktop Electron app ──────────────────────────────────────────────────────
 build_desktop() {
+    DESKTOP_DIR="$(cd "$(dirname "$0")/desktop" && pwd)"
+    DOWNLOADS_DIR="$DESKTOP_DIR/dist/downloads"
+
+    # Skip if installers already exist — rebuilding takes several minutes and
+    # is only needed when desktop source (main.js, renderer/, package.json) changes.
+    # To force a rebuild: rm -rf desktop/dist/downloads && bash build.sh --desktop
+    local existing
+    existing=$(find "$DOWNLOADS_DIR" -maxdepth 1 \( -name "*.exe" -o -name "*.AppImage" -o -name "*.deb" \) 2>/dev/null | wc -l)
+    if [[ $existing -gt 0 ]]; then
+        echo "[desktop] Installers already built (${existing} file(s) in desktop/dist/downloads/) — skipping."
+        echo "          To force rebuild: rm -rf desktop/dist/downloads && bash build.sh --desktop"
+        return 0
+    fi
+
     echo "──────────────────────────────────────────────────────────────────────"
     echo "Building DocuAI Desktop Utility (Electron)"
     echo "  Outputs: Windows .exe, Linux .AppImage, Linux .deb"
     echo "──────────────────────────────────────────────────────────────────────"
-
-    DESKTOP_DIR="$(cd "$(dirname "$0")/desktop" && pwd)"
-    DOWNLOADS_DIR="$DESKTOP_DIR/dist/downloads"
 
     # ── 1. Node.js ─────────────────────────────────────────────────────────────
     if ! command -v node &>/dev/null; then
