@@ -117,10 +117,10 @@ async def search_documents(
     elif owner_id is not None:
         fk, fv = "owner_id", str(owner_id)
 
-    # pgvector: fetch top-80 ANN candidates — enough for BM25+rerank, avoids full-table scan
+    # pgvector: fetch top-120 ANN candidates — enough for BM25+rerank, avoids full-table scan
     raw = await asyncio.to_thread(
         semantic_search, DOC_TABLE, query,
-        n_results=80, filter_key=fk, filter_value=fv, filters=filters,
+        n_results=120, filter_key=fk, filter_value=fv, filters=filters,
         query_vector=query_vector,
     )
 
@@ -157,8 +157,8 @@ async def search_documents(
 
     raw.sort(key=lambda x: x["hybrid_score"], reverse=True)
 
-    # Cross-encoder rerank — only the top-20 after hybrid scoring (keeps CPU time low)
-    rerank_cap = min(20, len(raw))
+    # Cross-encoder rerank — only the top-30 after hybrid scoring (keeps CPU time low)
+    rerank_cap = min(30, len(raw))
     pairs      = [(query, c["content"]) for c in raw[:rerank_cap]]
     try:
         scores = await asyncio.to_thread(_get_reranker().predict, pairs)

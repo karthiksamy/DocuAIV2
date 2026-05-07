@@ -858,7 +858,7 @@ async def chat_stream(
                 division_id=division_id,
                 category_id=category_id,
                 subcategory_id=subcategory_id,
-                doc_results=15,
+                doc_results=20,
                 web_results=6,
             )
             # Add Graph context

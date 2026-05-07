@@ -1,8 +1,13 @@
 const { app, BrowserWindow, ipcMain, dialog } = require('electron')
 const path = require('path')
 const fs = require('fs')
+const crypto = require('crypto')
 const axios = require('axios')
 const FormData = require('form-data')
+
+function sha512hex(str) {
+  return crypto.createHash('sha512').update(str).digest('hex')
+}
 
 function createWindow() {
   const win = new BrowserWindow({
@@ -70,7 +75,7 @@ ipcMain.handle('login', async (_e, { serverUrl, username, password }) => {
     // Backend uses OAuth2PasswordRequestForm — must be multipart/form-data
     const form = new FormData()
     form.append('username', username)
-    form.append('password', password)
+    form.append('password', sha512hex(password))
     const res = await axios.post(
       `${serverUrl}/api/auth/login`,
       form,
