@@ -84,6 +84,13 @@ http {
             proxy_set_header Host $host;
         }
 
+        # ── Desktop app downloads ─────────────────────────────────────────────
+        location /downloads/ {
+            alias /srv/downloads/;
+            autoindex off;
+            add_header Content-Disposition "attachment";
+        }
+
         # ── Rate limit exceeded response ──────────────────────────────────────
         error_page 429 /429.json;
         location = /429.json {

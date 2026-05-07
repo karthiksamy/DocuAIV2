@@ -4,7 +4,7 @@ import { useDropzone } from 'react-dropzone'
 import {
   Upload, FileText, Trash2, RefreshCw, Search,
   CheckCircle2, Clock, X, Plus, MessageSquare, Loader2, Layers, Tag, AlertTriangle,
-  Eye, ChevronLeft, ChevronRight, Edit3, Save, RotateCcw,
+  Eye, ChevronLeft, ChevronRight, Edit3, Save, RotateCcw, Monitor, Download,
 } from 'lucide-react'
 import { documentsApi, divisionsApi } from '../services/api'
 import { useNavigate, Link } from 'react-router-dom'
@@ -462,9 +462,61 @@ function ChunkViewerModal({ doc, onClose }: { doc: Document; onClose: () => void
   )
 }
 
+const DESKTOP_DOWNLOADS = [
+  { label: 'Windows Installer',    file: 'DocuAI Uploader Setup 1.0.0.exe',       icon: '🪟', hint: 'Windows 10 / 11 (64-bit)' },
+  { label: 'Linux AppImage',       file: 'DocuAI Uploader-1.0.0.AppImage',         icon: '🐧', hint: 'Universal Linux — chmod +x then run' },
+  { label: 'Ubuntu / Debian Package', file: 'docuai-uploader_1.0.0_amd64.deb',    icon: '📦', hint: 'sudo dpkg -i docuai-uploader*.deb' },
+]
+
+function DesktopDownloadModal({ onClose }: { onClose: () => void }) {
+  const base = window.location.origin
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-card" style={{ maxWidth: 460 }} onClick={e => e.stopPropagation()}>
+        <div className="flex items-center justify-between mb-5">
+          <div className="flex items-center gap-2">
+            <Monitor size={18} style={{ color: 'var(--accent)' }} />
+            <h2 className="text-lg font-semibold" style={{ color: 'var(--text-primary)' }}>Desktop Utility</h2>
+          </div>
+          <button onClick={onClose} className="btn-ghost p-1"><X size={16} /></button>
+        </div>
+
+        <p className="text-sm mb-4" style={{ color: 'var(--text-secondary)' }}>
+          Upload documents directly from your computer without opening a browser.
+          Enter your server URL and credentials on first launch.
+        </p>
+
+        <div className="space-y-2">
+          {DESKTOP_DOWNLOADS.map(({ label, file, icon, hint }) => (
+            <a
+              key={file}
+              href={`${base}/downloads/${encodeURIComponent(file)}`}
+              download={file}
+              className="flex items-center gap-3 p-3 rounded-xl border transition-all duration-150 hover:opacity-80"
+              style={{ borderColor: 'var(--border)', background: 'var(--surface-2)', textDecoration: 'none' }}
+            >
+              <span className="text-2xl">{icon}</span>
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-medium" style={{ color: 'var(--text-primary)' }}>{label}</p>
+                <p className="text-xs" style={{ color: 'var(--text-muted)' }}>{hint}</p>
+              </div>
+              <Download size={15} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+            </a>
+          ))}
+        </div>
+
+        <p className="text-xs mt-4" style={{ color: 'var(--text-muted)' }}>
+          Files are placed on the server by the admin. Contact your admin if a download link returns 404.
+        </p>
+      </div>
+    </div>
+  )
+}
+
 export default function DocumentsPage() {
   const { settings } = useSettingsStore()
   const [showUpload, setShowUpload] = useState(false)
+  const [showDesktopDownload, setShowDesktopDownload] = useState(false)
   const [chunkViewDoc, setChunkViewDoc] = useState<Document | null>(null)
   const [search, setSearch] = useState('')
   const [divisionFilter, setDivisionFilter] = useState<number | null>(null)
@@ -531,6 +583,7 @@ export default function DocumentsPage() {
     <div className="p-6 max-w-7xl mx-auto space-y-6 animate-fade-in">
       {showUpload && <UploadModal onClose={() => setShowUpload(false)} />}
       {chunkViewDoc && <ChunkViewerModal doc={chunkViewDoc} onClose={() => setChunkViewDoc(null)} />}
+      {showDesktopDownload && <DesktopDownloadModal onClose={() => setShowDesktopDownload(false)} />}
 
       {/* Model setup guard */}
       {(!settings.default_model || !settings.embedding_model) && (
@@ -559,9 +612,14 @@ export default function DocumentsPage() {
             {stats?.total ?? 0} documents · {stats?.indexed ?? 0} indexed · {stats?.total_size_mb ?? 0} MB
           </p>
         </div>
-        <button onClick={() => setShowUpload(true)} className="btn-primary flex items-center gap-2 text-sm">
-          <Plus size={15} /> Upload Documents
-        </button>
+        <div className="flex items-center gap-2">
+          <button onClick={() => setShowDesktopDownload(true)} className="btn-secondary flex items-center gap-2 text-sm">
+            <Monitor size={15} /> Desktop Utility
+          </button>
+          <button onClick={() => setShowUpload(true)} className="btn-primary flex items-center gap-2 text-sm">
+            <Plus size={15} /> Upload Documents
+          </button>
+        </div>
       </div>
 
       {/* Filters */}

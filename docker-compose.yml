@@ -181,6 +181,7 @@ services:
       INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-change-this-internal-token}
     volumes:
       - ./nginx/nginx.conf.template:/etc/nginx/nginx.conf.template:ro
+      - ./desktop/dist/downloads:/srv/downloads:ro
     # envsubst replaces only ${INTERNAL_API_TOKEN}; all other nginx $vars are left intact
     command: >
       /bin/sh -c "envsubst '$$INTERNAL_API_TOKEN' < /etc/nginx/nginx.conf.template > /etc/nginx/nginx.conf

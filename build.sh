@@ -9,6 +9,7 @@
 #   bash build.sh --ocr        → build image-OCR microservices (easyocr, tesseract, surya, doctr)
 #   bash build.sh --pdf        → build PDF-extraction microservices (mineru, docling, pandoc)
 #   bash build.sh --services   → build all OCR microservices (--ocr + --pdf)
+#   bash build.sh --desktop    → build Electron desktop app (Windows .exe + Linux .AppImage/.deb)
 #   bash build.sh backend      → build a specific compose service
 #
 # Optional AI backends (pre-built images — no build step):
@@ -97,6 +98,90 @@ build_pdf_services() {
     echo "PDF-extraction microservices built."
 }
 
+# ── Desktop Electron app ──────────────────────────────────────────────────────
+build_desktop() {
+    echo "──────────────────────────────────────────────────────────────────────"
+    echo "Building DocuAI Desktop Utility (Electron)"
+    echo "  Outputs: Windows .exe, Linux .AppImage, Linux .deb"
+    echo "──────────────────────────────────────────────────────────────────────"
+
+    DESKTOP_DIR="$(cd "$(dirname "$0")/desktop" && pwd)"
+    DOWNLOADS_DIR="$DESKTOP_DIR/dist/downloads"
+
+    # ── 1. Node.js ─────────────────────────────────────────────────────────────
+    if ! command -v node &>/dev/null; then
+        echo "[desktop] Installing Node.js LTS..."
+        curl -fsSL https://deb.nodesource.com/setup_lts.x | sudo -E bash - >/dev/null 2>&1
+        sudo apt-get install -y nodejs >/dev/null 2>&1
+        echo "[desktop] Node.js $(node --version) installed."
+    else
+        echo "[desktop] Node.js $(node --version) found."
+    fi
+
+    # ── 2. Wine (for Windows cross-build) ──────────────────────────────────────
+    if ! command -v wine &>/dev/null; then
+        echo "[desktop] Installing Wine for Windows cross-build..."
+        sudo dpkg --add-architecture i386 >/dev/null 2>&1
+        sudo apt-get update -qq >/dev/null 2>&1
+        sudo apt-get install -y wine wine32 wine64 2>/dev/null || \
+        sudo apt-get install -y wine wine64 2>/dev/null || \
+        sudo apt-get install -y wine 2>/dev/null || true
+        if command -v wine &>/dev/null; then
+            echo "[desktop] Wine $(wine --version) installed."
+        else
+            echo "[desktop] WARNING: Wine install failed — Windows build will be unsigned/skipped."
+        fi
+    else
+        echo "[desktop] Wine $(wine --version) found."
+    fi
+
+    # ── 3. npm install ─────────────────────────────────────────────────────────
+    cd "$DESKTOP_DIR"
+    if [[ ! -d node_modules ]] || [[ package.json -nt node_modules/.package-lock.json ]]; then
+        echo "[desktop] Installing npm dependencies..."
+        npm install --silent || { echo "[desktop] ERROR: npm install failed"; exit 1; }
+    else
+        echo "[desktop] npm dependencies up to date."
+    fi
+
+    # ── 4. Build Linux (AppImage + deb) ────────────────────────────────────────
+    echo "[desktop] Building Linux packages..."
+    npm run build:linux || { echo "[desktop] ERROR: Linux build failed"; exit 1; }
+
+    # ── 5. Build Windows installer ─────────────────────────────────────────────
+    echo "[desktop] Building Windows installer..."
+    if command -v wine &>/dev/null; then
+        npm run build:win || echo "[desktop] WARNING: Windows build failed (non-fatal)"
+    else
+        echo "[desktop] Skipping Windows build (Wine not available)"
+    fi
+
+    # ── 6. Copy installers to downloads/ ───────────────────────────────────────
+    echo "[desktop] Copying installers to downloads/..."
+    mkdir -p "$DOWNLOADS_DIR"
+    # Copy all installer formats, ignore errors for missing types
+    find "$DESKTOP_DIR/dist" -maxdepth 1 \
+        \( -name "*.exe" -o -name "*.AppImage" -o -name "*.deb" \) \
+        -exec cp -f {} "$DOWNLOADS_DIR/" \; 2>/dev/null || true
+
+    BUILT=$(ls -1 "$DOWNLOADS_DIR" 2>/dev/null | wc -l)
+    if [[ $BUILT -eq 0 ]]; then
+        echo "[desktop] WARNING: No installer files found in dist/"
+    else
+        echo "[desktop] $BUILT installer(s) ready in desktop/dist/downloads/:"
+        ls -lh "$DOWNLOADS_DIR"
+    fi
+
+    # ── 7. Reload nginx to pick up new files ───────────────────────────────────
+    if docker ps --format '{{.Names}}' 2>/dev/null | grep -q "docuai_nginx"; then
+        echo "[desktop] Reloading nginx..."
+        docker compose -f "$(dirname "$0")/docker-compose.yml" exec nginx nginx -s reload 2>/dev/null || \
+        docker compose -f "$(dirname "$0")/docker-compose.yml" restart nginx || true
+    fi
+
+    echo "[desktop] ✓ Desktop build complete."
+}
+
 # ── Entry point ───────────────────────────────────────────────────────────────
 case "$1" in
     --base)
@@ -111,6 +196,9 @@ case "$1" in
     --services)
         build_ocr_services
         build_pdf_services
+        ;;
+    --desktop)
+        build_desktop
         ;;
     --all)
         build_base

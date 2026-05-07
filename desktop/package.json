@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "description": "DocuAI Desktop Uploader",
   "author": "DocuAI",
+  "email": "itdivision-dgde@gov.in",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
