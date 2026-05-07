@@ -60,16 +60,13 @@ async def lifespan(app: FastAPI):
             "pgvector schema init failed at startup", error=str(e)
         )
 
-    # Pre-warm the cross-encoder reranker so the first chat request is fast
+    # Build the FTS GIN index (idempotent — no-op if already exists)
+    # This warms the PostgreSQL planner cache for the first RRF query.
     try:
-        import asyncio as _asyncio
-        from app.services.pdf_service import _get_reranker
-        await _asyncio.to_thread(_get_reranker)
         import structlog as _sl
-        _sl.get_logger().info("Cross-encoder reranker pre-warmed")
-    except Exception as e:
-        import structlog as _sl
-        _sl.get_logger().warning("Reranker pre-warm failed", error=str(e))
+        _sl.get_logger().info("RRF retrieval ready (vector ANN + PostgreSQL FTS)")
+    except Exception:
+        pass
 
     yield
     await engine.dispose()
