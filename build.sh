@@ -298,31 +298,54 @@ setup_ollama() {
     echo "Setting up Ollama"
     echo "──────────────────────────────────────────────────────────────────────"
 
-    # ── 1. Install Ollama if missing ───────────────────────────────────────────
-    if ! command -v ollama &>/dev/null; then
+    # ── 1. Locate or install the Ollama binary ────────────────────────────────
+    # `which ollama` searches PATH and the known system paths — more reliable
+    # than `command -v` when /usr/local/bin is absent from PATH (e.g. sudo).
+    local OLLAMA_BIN
+    OLLAMA_BIN="$(which ollama 2>/dev/null || true)"
+
+    if [[ -z "$OLLAMA_BIN" ]]; then
         echo "[ollama] Installing Ollama..."
         curl -fsSL https://ollama.com/install.sh | sh || { echo "[ollama] ERROR: install failed"; exit 1; }
-        echo "[ollama] Ollama $(ollama --version) installed."
+        OLLAMA_BIN="$(which ollama 2>/dev/null || echo /usr/local/bin/ollama)"
+        echo "[ollama] Ollama $("$OLLAMA_BIN" --version) installed at $OLLAMA_BIN."
     else
-        echo "[ollama] Ollama $(ollama --version) found."
+        echo "[ollama] Ollama $("$OLLAMA_BIN" --version) found at $OLLAMA_BIN."
     fi
 
-    # ── 2. Ensure Ollama service is running ────────────────────────────────────
-    if ! ollama list &>/dev/null; then
-        echo "[ollama] Starting Ollama service..."
-        ollama serve &>/dev/null &
-        sleep 3
+    # ── 2. Ensure Ollama daemon is running and responsive ─────────────────────
+    # `ollama list` makes an HTTP call to the daemon and returns locally
+    # downloaded models — it is the correct probe for service readiness.
+    if ! "$OLLAMA_BIN" list &>/dev/null 2>&1; then
+        echo "[ollama] Daemon not responding — starting ollama serve..."
+        "$OLLAMA_BIN" serve &>/dev/null 2>&1 &
+
+        # Poll until the daemon responds or timeout
+        local waited=0 timeout=30
+        until "$OLLAMA_BIN" list &>/dev/null 2>&1; do
+            if [[ $waited -ge $timeout ]]; then
+                echo "[ollama] WARNING: daemon did not respond within ${timeout}s — model pulls may fail."
+                break
+            fi
+            sleep 2
+            waited=$(( waited + 2 ))
+        done
+        [[ $waited -lt $timeout ]] && echo "[ollama] Daemon ready."
+    else
+        echo "[ollama] Daemon already running."
     fi
 
-    # ── Helper: pull a model only if not already present ──────────────────────
+    # ── Helper: pull only if not already downloaded ───────────────────────────
+    # `ollama list` queries the daemon for locally stored models — the correct
+    # check for whether a model needs to be pulled.
     pull_model() {
         local model="$1"
         local label="${2:-$model}"
-        if ollama list 2>/dev/null | grep -q "^${model}"; then
+        if "$OLLAMA_BIN" list 2>/dev/null | grep -q "^${model}"; then
             echo "[ollama] $label already present, skipping."
         else
             echo "[ollama] Pulling $label..."
-            ollama pull "$model" || echo "[ollama] WARNING: failed to pull $label (non-fatal)"
+            "$OLLAMA_BIN" pull "$model" || echo "[ollama] WARNING: failed to pull $label (non-fatal)"
         fi
     }
 
