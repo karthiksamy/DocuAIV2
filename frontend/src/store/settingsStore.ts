@@ -24,6 +24,10 @@ const DEFAULTS: AppSettings = {
   vllm_host: null,
   vllm_chat_model: null,
   vllm_embedding_model: null,
+  anythingllm_host: null,
+  anythingllm_api_key: null,
+  anythingllm_chat_model: null,
+  anythingllm_embedding_model: null,
 }
 
 interface SettingsState {

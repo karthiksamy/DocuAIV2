@@ -756,6 +756,37 @@ async def _correct_chunk(client: httpx.AsyncClient, chunk: str) -> str:
             corrected = r.json()["choices"][0]["message"]["content"].strip()
             return corrected if corrected else chunk
 
+        elif backend == "anythingllm":
+            host = runtime_cfg.anythingllm_host
+            model = runtime_cfg.anythingllm_chat_model
+            api_key = runtime_cfg.anythingllm_api_key
+            if not host:
+                logger.warning("Stage 4: anythingllm_host not configured, skipping correction")
+                return chunk
+            if not model:
+                logger.warning("Stage 4: anythingllm_chat_model not configured, skipping correction")
+                return chunk
+            headers = {"Content-Type": "application/json"}
+            if api_key:
+                headers["Authorization"] = f"Bearer {api_key}"
+            r = await client.post(
+                f"{host.rstrip('/')}/v1/chat/completions",
+                headers=headers,
+                json={
+                    "model":       model,
+                    "messages":    [{"role": "user", "content": _CORRECTION_PROMPT + chunk}],
+                    "stream":      False,
+                    "temperature": 0.0,
+                    "max_tokens":  _LLM_MAX_TOKENS,
+                },
+                timeout=90,
+            )
+            if r.status_code != 200:
+                logger.warning("Stage 4: AnythingLLM non-200", status=r.status_code, body=r.text[:300])
+                return chunk
+            corrected = r.json()["choices"][0]["message"]["content"].strip()
+            return corrected if corrected else chunk
+
         else:
             # Ollama path
             r = await client.post(

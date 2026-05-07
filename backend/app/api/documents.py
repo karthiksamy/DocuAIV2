@@ -17,6 +17,8 @@ from app.models.document import Document
 from app.services.pdf_service import delete_document_from_index
 from app.services.extractor import is_supported, get_file_type, ALLOWED_EXTENSIONS
 from app.services.vector_store import _get_conn, DOC_TABLE, update_chunk_content
+from app.core.runtime_config import cfg as _rcfg
+from app.services.document_processor import llm_correct_text
 
 # ── Celery tasks — imported with aliased names to avoid collision ─────────────
 # documents.py defines its own route functions called `reindex_document` and
@@ -295,16 +297,22 @@ async def update_document_chunk(
     doc = result.scalar_one_or_none()
     if not doc:
         raise HTTPException(404, "Document not found")
-    
+
+    content = request.content
+    llm_corrected = False
+    if _rcfg.llm_correction_enabled:
+        content = await llm_correct_text(content)
+        llm_corrected = True
+
     # Update the chunk
     success = await asyncio.to_thread(
-        update_chunk_content, DOC_TABLE, chunk_id, request.content
+        update_chunk_content, DOC_TABLE, chunk_id, content
     )
-    
+
     if not success:
         raise HTTPException(404, "Chunk not found")
-    
-    return {"message": "Chunk updated successfully"}
+
+    return {"message": "Chunk updated successfully", "llm_corrected": llm_corrected, "content": content}
 
 
 @router.post("/{doc_id}/reindex")

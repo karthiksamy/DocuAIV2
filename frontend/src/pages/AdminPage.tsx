@@ -868,25 +868,33 @@ function BackendToggle({
 }
 
 function AiBackendsPanel() {
-  const { settings, setSettings } = useSettingsStore()
+  const { settings, setSettings, loaded } = useSettingsStore()
   const token = useAuthStore(s => s.accessToken)
   const qc = useQueryClient()
   const BASE_URL = (import.meta.env.VITE_API_URL as string) || ''
 
-  const [form, setForm] = useState({
-    chat_backend: (settings.chat_backend || 'ollama') as 'ollama' | 'vllm' | 'anythingllm',
-    embedding_backend: (settings.embedding_backend || 'ollama') as 'ollama' | 'vllm' | 'anythingllm',
-    correction_backend: (settings.correction_backend || 'ollama') as 'ollama' | 'vllm' | 'anythingllm',
-    vllm_host: settings.vllm_host || '',
-    vllm_chat_model: settings.vllm_chat_model || '',
-    vllm_embedding_model: settings.vllm_embedding_model || '',
-    anythingllm_host: settings.anythingllm_host || '',
-    anythingllm_api_key: settings.anythingllm_api_key || '',
-    anythingllm_chat_model: settings.anythingllm_chat_model || '',
-    anythingllm_embedding_model: settings.anythingllm_embedding_model || '',
-    default_model: settings.default_model || '',
-    embedding_model: settings.embedding_model || '',
+  const buildForm = (s: typeof settings) => ({
+    chat_backend: (s.chat_backend || 'ollama') as 'ollama' | 'vllm' | 'anythingllm',
+    embedding_backend: (s.embedding_backend || 'ollama') as 'ollama' | 'vllm' | 'anythingllm',
+    correction_backend: (s.correction_backend || 'ollama') as 'ollama' | 'vllm' | 'anythingllm',
+    vllm_host: s.vllm_host || '',
+    vllm_chat_model: s.vllm_chat_model || '',
+    vllm_embedding_model: s.vllm_embedding_model || '',
+    anythingllm_host: s.anythingllm_host || '',
+    anythingllm_api_key: s.anythingllm_api_key || '',
+    anythingllm_chat_model: s.anythingllm_chat_model || '',
+    anythingllm_embedding_model: s.anythingllm_embedding_model || '',
+    default_model: s.default_model || '',
+    embedding_model: s.embedding_model || '',
   })
+
+  const [form, setForm] = useState(() => buildForm(settings))
+
+  // Re-sync form when fresh settings arrive from the server after mount
+  useEffect(() => {
+    if (loaded) setForm(buildForm(settings))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loaded])
   const [saving, setSaving] = useState(false)
   const [vllmStatus, setVllmStatus] = useState<{ running: boolean; models: string[]; error?: string } | null>(null)
   const [checking, setChecking] = useState(false)

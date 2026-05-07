@@ -305,8 +305,12 @@ function ChunkViewerModal({ doc, onClose }: { doc: Document; onClose: () => void
   const updateChunkMutation = useMutation({
     mutationFn: ({ chunkId, content }: { chunkId: string; content: string }) =>
       documentsApi.updateChunk(doc.id, chunkId, content),
-    onSuccess: () => {
-      toast.success('Chunk updated successfully')
+    onSuccess: (res) => {
+      if (res.data?.llm_corrected) {
+        toast.success('Chunk saved with LLM correction applied')
+      } else {
+        toast.success('Chunk updated successfully')
+      }
       refetch()
       setEditingChunk(null)
       setEditContent('')
