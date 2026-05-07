@@ -41,15 +41,40 @@ EMBED_BATCH_SIZE = int(os.getenv("EMBED_BATCH_SIZE", "128"))
 # Max concurrent embedding requests (avoid overwhelming the GPU)
 EMBED_CONCURRENCY = int(os.getenv("EMBED_CONCURRENCY", "4"))
 
-# Average characters per token for safe context-window estimation.
-# English text averages ~4 chars/token; 3.5 gives a small safety margin.
-_CHARS_PER_TOKEN: float = 3.5
+def _estimate_chars_per_token(text: str, ctx_length: int) -> float:
+    """
+    Estimate chars-per-token for safe truncation based on script type.
+
+    Latin/ASCII text (English):
+      - BERT/WordPiece: ~2.0 chars/token for small-context models
+      - GPT/BPE (large-context): ~3.5 chars/token
+
+    Non-Latin scripts (Indian, Arabic, CJK, etc.):
+      - Each Unicode code point is often split into multiple subword tokens
+        by BERT tokenizers that have limited non-Latin vocabulary.
+      - Indian scripts (Devanagari, Tamil, etc.): 0.5–1.0 chars/token
+      - We use 0.5 (very conservative) to prevent context overflow.
+    """
+    sample = text[:200]
+    non_latin_chars = sum(
+        1 for ch in sample
+        if not ch.isspace() and ord(ch) > 0x024F  # beyond Extended Latin
+    )
+    is_non_latin = non_latin_chars > len([c for c in sample if not c.isspace()]) * 0.3
+
+    if ctx_length <= 512:
+        return 0.5 if is_non_latin else 2.0
+    else:
+        return 1.5 if is_non_latin else 3.5
 
 
 def _safe_truncate(text: str) -> str:
-    """Truncate text to fit the active embedding model's context window.
-    Context length is read from RECOMMENDED_MODELS via runtime_cfg — no hardcoding."""
-    max_chars = int(runtime_cfg.embed_context_length * _CHARS_PER_TOKEN)
+    """Truncate text to the embedding model's context window.
+    Context length from RECOMMENDED_MODELS via runtime_cfg — no hardcoded dict.
+    Ratio adapts to script type: Indian/non-Latin text needs far fewer chars per token."""
+    ctx = runtime_cfg.embed_context_length
+    cpt = _estimate_chars_per_token(text, ctx)
+    max_chars = int(ctx * cpt)
     return text[:max_chars] if len(text) > max_chars else text
 
 

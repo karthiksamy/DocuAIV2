@@ -331,15 +331,23 @@ def get_model_defaults(model_name: str) -> Dict:
     # ── Embedding model: derive chunk settings from its context window ────────
     if meta.get("category") == "embedding":
         ctx = meta.get("context_length") or 512
-        # Use 70% of context as chunk size (keeps room for special tokens / overlap)
-        chunk_size   = max(64, int(ctx * 0.70))
-        chunk_overlap = max(16, int(chunk_size * 0.15))
+        # English/Latin ratio (conservative safe baseline for chunk size suggestion).
+        # embedding.py _safe_truncate adapts further per-text based on detected script.
+        chars_per_tok = 2.0 if ctx <= 512 else 3.5
+        max_safe_chars = int(ctx * chars_per_tok)
+        # Suggest 60% of the safe char budget converted to approximate LLM tokens (÷4)
+        chunk_size    = max(64,  int(max_safe_chars * 0.60 / 4))
+        chunk_overlap = max(16,  int(chunk_size * 0.15))
         return {
             "chunk_size":       chunk_size,
             "chunk_overlap":    chunk_overlap,
             "chunking_strategy": "recursive",
             "context_length":   ctx,
-            "max_chunk_size":   ctx,   # hard upper bound — UI uses this for validation
+            "max_chunk_size":   int(max_safe_chars / 4),
+            "note": (
+                "For Indian/non-Latin documents use smaller chunk sizes — "
+                "the embedding service auto-truncates per script type."
+            ),
         }
 
     # ── Chat / LLM model: use existing size-based heuristics ─────────────────
