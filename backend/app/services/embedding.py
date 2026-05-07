@@ -49,20 +49,40 @@ def _embed_host() -> str:
     return settings.OLLAMA_EMBED_HOST.strip() or settings.OLLAMA_HOST
 
 
+def _ollama_embed_one(client: httpx.Client, host: str, model: str, text: str) -> List[float]:
+    """
+    Embed a single text via Ollama, compatible with all versions.
+
+    Tries the newer /api/embed endpoint first (Ollama >= 0.1.26).
+    On 400/404 falls back to the legacy /api/embeddings endpoint
+    (Ollama < 0.1.26) which uses 'prompt' instead of 'input'.
+    """
+    res = client.post(f"{host}/api/embed", json={"model": model, "input": text})
+    if res.status_code in (400, 404, 422):
+        logger.debug("Falling back to legacy /api/embeddings", status=res.status_code,
+                     body=res.text[:200], model=model)
+        res = client.post(f"{host}/api/embeddings", json={"model": model, "prompt": text})
+    if not res.is_success:
+        logger.error("Ollama embed failed", status=res.status_code,
+                     body=res.text[:300], model=model, host=host)
+    res.raise_for_status()
+    data = res.json()
+    # /api/embed  → {"embeddings": [[...]]}
+    # /api/embeddings → {"embedding": [...]}
+    if "embeddings" in data:
+        return data["embeddings"][0]
+    return data["embedding"]
+
+
 def embed_texts_with_model(texts: List[str], model: str) -> List[List[float]]:
-    """Embed texts via Ollama using an explicit model name (one request per text)."""
+    """Embed texts via Ollama, one request per text (version-compatible)."""
     if not texts:
         return []
     host = _embed_host()
     results = []
     with httpx.Client(timeout=180) as client:
         for text in texts:
-            res = client.post(
-                f"{host}/api/embed",
-                json={"model": model, "input": text},
-            )
-            res.raise_for_status()
-            results.append(res.json()["embeddings"][0])
+            results.append(_ollama_embed_one(client, host, model, text))
     return results
 
 
@@ -126,14 +146,22 @@ async def _embed_one_async_ollama(
     text: str,
     model: str,
 ) -> List[float]:
-    """Embed a single text via Ollama (async). Uses a string, never an array."""
+    """
+    Embed a single text via Ollama (async), compatible with all versions.
+    Falls back from /api/embed to legacy /api/embeddings on 400/404.
+    """
     host = _embed_host()
-    res = await client.post(
-        f"{host}/api/embed",
-        json={"model": model, "input": text},
-    )
+    res = await client.post(f"{host}/api/embed", json={"model": model, "input": text})
+    if res.status_code in (400, 404, 422):
+        res = await client.post(f"{host}/api/embeddings", json={"model": model, "prompt": text})
+    if not res.is_success:
+        logger.error("Ollama embed failed (async)", status=res.status_code,
+                     body=res.text[:300], model=model, host=host)
     res.raise_for_status()
-    return res.json()["embeddings"][0]
+    data = res.json()
+    if "embeddings" in data:
+        return data["embeddings"][0]
+    return data["embedding"]
 
 
 async def _embed_batch_async_vllm(

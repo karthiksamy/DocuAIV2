@@ -27,7 +27,7 @@ class Settings(BaseSettings):
     # AI — Ollama (used for chat, embedding, and OCR correction)
     OLLAMA_HOST: str = "http://localhost:11434"
     DEFAULT_MODEL: str = "llama3.2"
-    EMBEDDING_MODEL: str = "qllama/bge-small-en-v1.5:latest"
+    EMBEDDING_MODEL: str = "qllama/bge-large-en-v1.5:latest"
 
     # Optional second Ollama instance for embeddings only.
     # Leave blank to share OLLAMA_HOST for both chat and embedding.
