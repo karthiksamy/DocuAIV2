@@ -57,11 +57,11 @@ def _get_reranker():
         trust_remote = "jina" in model_name.lower()
         import os as _os
         hf_token = _os.getenv("HF_TOKEN") or _os.getenv("HUGGING_FACE_HUB_TOKEN") or None
-        _reranker_model = _CrossEncoder(
-            model_name, max_length=512,
-            trust_remote_code=trust_remote,
-            **({"tokenizer_args": {"token": hf_token}, "automodel_args": {"token": hf_token}} if hf_token else {}),
-        )
+        kwargs: dict = {"trust_remote_code": trust_remote}
+        if hf_token:
+            kwargs["model_kwargs"] = {"token": hf_token}
+            kwargs["processor_kwargs"] = {"token": hf_token}
+        _reranker_model = _CrossEncoder(model_name, max_length=512, **kwargs)
         structlog.get_logger().info("Reranker ready", model=model_name)
         return _reranker_model
     except Exception as e:
