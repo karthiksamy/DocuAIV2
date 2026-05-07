@@ -10,6 +10,7 @@
 #   bash build.sh --pdf        → build PDF-extraction microservices (mineru, docling, pandoc)
 #   bash build.sh --services   → build all OCR microservices (--ocr + --pdf)
 #   bash build.sh --desktop    → build Electron desktop app (Windows .exe + Linux .AppImage/.deb)
+#   bash build.sh --ollama     → install Ollama + pull required and optional models
 #   bash build.sh backend      → build a specific compose service
 #
 # Optional AI backends (pre-built images — no build step):
@@ -182,6 +183,57 @@ build_desktop() {
     echo "[desktop] ✓ Desktop build complete."
 }
 
+# ── Ollama install + model pulls ──────────────────────────────────────────────
+setup_ollama() {
+    echo "──────────────────────────────────────────────────────────────────────"
+    echo "Setting up Ollama"
+    echo "──────────────────────────────────────────────────────────────────────"
+
+    # ── 1. Install Ollama if missing ───────────────────────────────────────────
+    if ! command -v ollama &>/dev/null; then
+        echo "[ollama] Installing Ollama..."
+        curl -fsSL https://ollama.com/install.sh | sh || { echo "[ollama] ERROR: install failed"; exit 1; }
+        echo "[ollama] Ollama $(ollama --version) installed."
+    else
+        echo "[ollama] Ollama $(ollama --version) found."
+    fi
+
+    # ── 2. Ensure Ollama service is running ────────────────────────────────────
+    if ! ollama list &>/dev/null; then
+        echo "[ollama] Starting Ollama service..."
+        ollama serve &>/dev/null &
+        sleep 3
+    fi
+
+    # ── Helper: pull a model only if not already present ──────────────────────
+    pull_model() {
+        local model="$1"
+        local label="${2:-$model}"
+        if ollama list 2>/dev/null | grep -q "^${model}"; then
+            echo "[ollama] $label already present, skipping."
+        else
+            echo "[ollama] Pulling $label..."
+            ollama pull "$model" || echo "[ollama] WARNING: failed to pull $label (non-fatal)"
+        fi
+    }
+
+    # ── 3. Required models ─────────────────────────────────────────────────────
+    echo "[ollama] Pulling required models..."
+    pull_model "llama3.2"         "llama3.2 (default chat model ~2 GB)"
+    pull_model "nomic-embed-text" "nomic-embed-text (RAG embeddings ~300 MB)"
+
+    # ── 4. Optional models ─────────────────────────────────────────────────────
+    echo "[ollama] Pulling optional models (failures are non-fatal)..."
+    pull_model "mistral"          "mistral"
+    pull_model "deepseek-r1:7b"   "deepseek-r1:7b"
+    pull_model "qwen2.5:7b"       "qwen2.5:7b"
+    pull_model "qwen2.5vl:7b"     "qwen2.5vl:7b (vision)"
+
+    echo "[ollama] ✓ Ollama setup complete."
+    echo "  Installed models:"
+    ollama list 2>/dev/null || true
+}
+
 # ── Entry point ───────────────────────────────────────────────────────────────
 case "$1" in
     --base)
@@ -200,12 +252,16 @@ case "$1" in
     --desktop)
         build_desktop
         ;;
+    --ollama)
+        setup_ollama
+        ;;
     --all)
         build_base
         build_services
         build_ocr_services
         build_pdf_services
         build_desktop
+        setup_ollama
         ;;
     "")
         if ! docker image inspect docuai-worker-base:latest &>/dev/null; then
