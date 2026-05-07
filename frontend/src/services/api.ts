@@ -1,4 +1,5 @@
 import axios from 'axios'
+import { sha512 } from 'js-sha512'
 import { useAuthStore } from '../store/authStore'
 
 const BASE_URL = import.meta.env.VITE_API_URL || ''
@@ -27,11 +28,8 @@ api.interceptors.response.use(
   }
 )
 
-async function hashPassword(message: string): Promise<string> {
-  const msgBuffer = new TextEncoder().encode(message);
-  const hashBuffer = await crypto.subtle.digest('SHA-512', msgBuffer);
-  const hashArray = Array.from(new Uint8Array(hashBuffer));
-  return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+function hashPassword(message: string): string {
+  return sha512(message)
 }
 
 // Auth
@@ -39,7 +37,7 @@ export const authApi = {
   login: async (username: string, password: string) => {
     const form = new FormData()
     form.append('username', username)
-    form.append('password', await hashPassword(password))
+    form.append('password', hashPassword(password))
     return api.post('/auth/login', form, {
       headers: { 'Content-Type': 'multipart/form-data' },
     })
@@ -177,10 +175,10 @@ export const settingsApi = {
 
 // User self-service
 export const userApi = {
-  changePassword: async (current_password: string, new_password: string) =>
-    api.post('/users/me/change-password', { 
-      current_password: await hashPassword(current_password), 
-      new_password: await hashPassword(new_password) 
+  changePassword: (current_password: string, new_password: string) =>
+    api.post('/users/me/change-password', {
+      current_password: hashPassword(current_password),
+      new_password: hashPassword(new_password)
     }),
 }
 
@@ -188,12 +186,12 @@ export const userApi = {
 export const adminApi = {
   stats: () => api.get('/admin/stats'),
   users: () => api.get('/admin/users'),
-  createUser: async (data: { email: string; username: string; full_name: string; password: string; role: string }) =>
-    api.post('/admin/users', { ...data, password: await hashPassword(data.password) }),
+  createUser: (data: { email: string; username: string; full_name: string; password: string; role: string }) =>
+    api.post('/admin/users', { ...data, password: hashPassword(data.password) }),
   updateUser: (id: number, data: { role?: string; is_active?: boolean; full_name?: string; email?: string; username?: string }) =>
     api.patch(`/admin/users/${id}`, data),
-  resetPassword: async (id: number, new_password: string) =>
-    api.post(`/admin/users/${id}/reset-password`, { new_password: await hashPassword(new_password) }),
+  resetPassword: (id: number, new_password: string) =>
+    api.post(`/admin/users/${id}/reset-password`, { new_password: hashPassword(new_password) }),
   forceLogout: (id: number) => api.post(`/admin/users/${id}/force-logout`),
   unblockUser: (id: number) => api.post(`/admin/users/${id}/unblock`),
   deleteUser: (id: number) =>

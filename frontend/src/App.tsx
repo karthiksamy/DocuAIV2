@@ -25,8 +25,20 @@ function PrivateRoute({ children }: { children: React.ReactNode }) {
 function AdminRoute({ children }: { children: React.ReactNode }) {
   const user = useAuthStore((s) => s.user)
   if (!user) return <Navigate to="/login" replace />
-  if (user.role !== 'admin') return <Navigate to="/dashboard" replace />
+  if (user.role !== 'admin') return <Navigate to="/chat" replace />
   return <>{children}</>
+}
+
+function AdminOnlyRoute({ children }: { children: React.ReactNode }) {
+  const user = useAuthStore((s) => s.user)
+  if (!user) return <Navigate to="/login" replace />
+  if (user.role !== 'admin') return <Navigate to="/chat" replace />
+  return <>{children}</>
+}
+
+function RootRedirect() {
+  const user = useAuthStore((s) => s.user)
+  return <Navigate to={user?.role === 'admin' ? '/dashboard' : '/chat'} replace />
 }
 
 export default function App() {
@@ -73,15 +85,15 @@ export default function App() {
             </PrivateRoute>
           }
         >
-          <Route index element={<Navigate to="/dashboard" replace />} />
-          <Route path="dashboard" element={<DashboardPage />} />
-          <Route path="documents" element={<DocumentsPage />} />
-          <Route path="/web-sources" element={<WebSourcesPage />} />
-          <Route path="/cloud-sync" element={<CloudSyncPage />} />
-          <Route path="/extraction" element={<ExtractionPage />} />
+          <Route index element={<RootRedirect />} />
+          <Route path="dashboard" element={<AdminOnlyRoute><DashboardPage /></AdminOnlyRoute>} />
+          <Route path="documents" element={<AdminOnlyRoute><DocumentsPage /></AdminOnlyRoute>} />
+          <Route path="/web-sources" element={<AdminOnlyRoute><WebSourcesPage /></AdminOnlyRoute>} />
+          <Route path="/cloud-sync" element={<AdminOnlyRoute><CloudSyncPage /></AdminOnlyRoute>} />
+          <Route path="/extraction" element={<AdminOnlyRoute><ExtractionPage /></AdminOnlyRoute>} />
           <Route path="chat" element={<ChatPage />} />
           <Route path="chat/:sessionId" element={<ChatPage />} />
-          <Route path="models" element={<ModelsPage />} />
+          <Route path="models" element={<AdminOnlyRoute><ModelsPage /></AdminOnlyRoute>} />
           <Route
             path="admin"
             element={

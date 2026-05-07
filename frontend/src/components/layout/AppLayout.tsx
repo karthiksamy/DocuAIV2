@@ -11,13 +11,13 @@ import { SessionCountdownBadge } from '../SessionTimeoutManager'
 import clsx from 'clsx'
 
 const navItems = [
-  { to: '/dashboard', icon: LayoutDashboard, label: 'Dashboard' },
-  { to: '/documents', icon: FileText, label: 'Documents' },
-  { to: '/chat', icon: MessageSquare, label: 'Chat' },
-  { to: '/models', icon: Cpu, label: 'Models' },
-  { to: '/web-sources', icon: Globe, label: 'Web Sources' },
-  { to: '/cloud-sync', icon: Cloud, label: 'Cloud Sync' },
-  { to: '/extraction', icon: Database, label: 'Extraction' },
+  { to: '/dashboard', icon: LayoutDashboard, label: 'Dashboard', adminOnly: true },
+  { to: '/documents', icon: FileText, label: 'Documents', adminOnly: true },
+  { to: '/chat', icon: MessageSquare, label: 'Chat', adminOnly: false },
+  { to: '/models', icon: Cpu, label: 'Models', adminOnly: true },
+  { to: '/web-sources', icon: Globe, label: 'Web Sources', adminOnly: true },
+  { to: '/cloud-sync', icon: Cloud, label: 'Cloud Sync', adminOnly: true },
+  { to: '/extraction', icon: Database, label: 'Extraction', adminOnly: true },
 ]
 
 export default function AppLayout() {
@@ -89,7 +89,7 @@ export default function AppLayout() {
 
         {/* Nav */}
         <nav className="flex-1 p-2 space-y-0.5 overflow-y-auto">
-          {navItems.map(({ to, icon: Icon, label }) => (
+          {navItems.filter(item => !item.adminOnly || user?.role === 'admin').map(({ to, icon: Icon, label }) => (
             <NavLink
               key={to}
               to={to}
