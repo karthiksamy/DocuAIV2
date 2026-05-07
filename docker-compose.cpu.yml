@@ -1,0 +1,49 @@
+# docker-compose.cpu.yml — CPU-only override
+#
+# Automatically applied by build.sh and docuai.sh when no NVIDIA GPU is detected.
+# Removes GPU reservations so Docker Compose does not require the NVIDIA runtime.
+#
+# Manual usage (GPU-less machine):
+#   docker compose -f docker-compose.yml -f docker-compose.cpu.yml up -d
+#
+# Notes:
+#   - All services still function; OCR and ML tasks run on CPU (slower).
+#   - EasyOCR is explicitly set to CPU mode via EASYOCR_GPU=false.
+#   - The worker is built from Dockerfile.worker.cpu (requirements.gpu.txt + CPU torch, no CUDA).
+
+services:
+  worker:
+    image: docuai-worker:latest
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.worker.cpu
+    deploy:
+      resources:
+        reservations:
+          devices: []
+
+  svc-easyocr:
+    environment:
+      EASYOCR_GPU: "false"
+    deploy:
+      resources:
+        reservations:
+          devices: []
+
+  svc-surya:
+    deploy:
+      resources:
+        reservations:
+          devices: []
+
+  svc-doctr:
+    deploy:
+      resources:
+        reservations:
+          devices: []
+
+  svc-mineru:
+    deploy:
+      resources:
+        reservations:
+          devices: []

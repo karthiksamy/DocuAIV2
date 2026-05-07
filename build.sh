@@ -38,7 +38,105 @@ export DOCKER_BUILDKIT=1
 export COMPOSE_DOCKER_CLI_BUILD=1
 export BUILDKIT_PROGRESS=plain
 
-echo "Building with BuildKit (docker driver) enabled..."
+# Set by check_requirements(); all build functions read this flag.
+GPU_AVAILABLE=0
+
+# ── System requirements check ────────────────────────────────────────────────
+check_requirements() {
+    local errors=0
+    echo "──────────────────────────────────────────────────────────────────────"
+    echo "Checking system requirements..."
+    echo "──────────────────────────────────────────────────────────────────────"
+
+    # ── Docker ─────────────────────────────────────────────────────────────────
+    if ! command -v docker &>/dev/null; then
+        echo "  [FAIL] Docker not found."
+        echo "         Install: https://docs.docker.com/get-docker/"
+        errors=$((errors + 1))
+    else
+        echo "  [OK]   Docker: $(docker --version)"
+    fi
+
+    # ── Docker Compose v2 ──────────────────────────────────────────────────────
+    if ! docker compose version &>/dev/null 2>&1; then
+        echo "  [FAIL] Docker Compose v2 not found."
+        echo "         Update Docker Desktop or install the Compose plugin."
+        errors=$((errors + 1))
+    else
+        echo "  [OK]   Docker Compose: $(docker compose version 2>/dev/null | head -1)"
+    fi
+
+    # ── RAM (minimum 16 GB) ────────────────────────────────────────────────────
+    local ram_kb ram_gb
+    ram_kb=$(grep MemTotal /proc/meminfo 2>/dev/null | awk '{print $2}')
+    if [[ -n "$ram_kb" ]]; then
+        ram_gb=$(( ram_kb / 1024 / 1024 ))
+        if [[ $ram_gb -lt 16 ]]; then
+            echo "  [WARN] RAM: ${ram_gb} GB — minimum 16 GB required; application may be unstable."
+        else
+            echo "  [OK]   RAM: ${ram_gb} GB"
+        fi
+    fi
+
+    # ── Disk space (minimum 100 GB free, 1 TB recommended) ────────────────────
+    # Docker images alone use ~60-80 GB (GPU base, worker, OCR microservices,
+    # BuildKit cache). Ollama models add 2-20 GB. 1 TB gives comfortable room
+    # for document uploads and database growth.
+    local free_gb
+    free_gb=$(df -BG "$(dirname "$0")" 2>/dev/null | awk 'NR==2 {gsub(/G/,""); print $4}')
+    if [[ -n "$free_gb" ]]; then
+        if [[ $free_gb -lt 100 ]]; then
+            echo "  [WARN] Free disk: ${free_gb} GB — minimum 100 GB needed for Docker images + models."
+            echo "         1 TB recommended: Docker images ~60-80 GB, Ollama models ~2-20 GB,"
+            echo "         plus space for document uploads and database growth."
+        else
+            echo "  [OK]   Free disk: ${free_gb} GB"
+        fi
+    fi
+
+    # ── OS / architecture ──────────────────────────────────────────────────────
+    local arch
+    arch=$(uname -m)
+    if [[ "$arch" != "x86_64" ]]; then
+        echo "  [WARN] Architecture: $arch — only x86_64 is fully tested."
+    else
+        echo "  [OK]   Architecture: $arch"
+    fi
+
+    # ── GPU detection ──────────────────────────────────────────────────────────
+    if command -v nvidia-smi &>/dev/null && nvidia-smi &>/dev/null 2>&1; then
+        local gpu_name
+        gpu_name=$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1)
+        # Check NVIDIA Container Toolkit is configured in Docker
+        if docker info 2>/dev/null | grep -qi "nvidia"; then
+            GPU_AVAILABLE=1
+            echo "  [OK]   GPU: ${gpu_name} (NVIDIA Container Toolkit configured)"
+        else
+            echo "  [WARN] GPU: ${gpu_name} found but NVIDIA Container Toolkit not configured in Docker."
+            echo "         To enable GPU: sudo nvidia-ctk runtime configure --runtime=docker"
+            echo "                        sudo systemctl restart docker"
+            echo "         Proceeding in CPU-only mode."
+        fi
+    else
+        echo "  [INFO] GPU: not detected — building in CPU-only mode."
+        echo "         All services will function on CPU; OCR and ML tasks will be slower."
+    fi
+
+    echo "──────────────────────────────────────────────────────────────────────"
+
+    if [[ $errors -gt 0 ]]; then
+        echo "ERROR: $errors critical requirement(s) not met. Fix the above issues and re-run."
+        exit 1
+    fi
+
+    if [[ $GPU_AVAILABLE -eq 0 ]]; then
+        echo "CPU-only mode active:"
+        echo "  - Worker will be built from Dockerfile.worker.cpu (requirements.gpu.txt + CPU torch)"
+        echo "  - Use docker-compose.cpu.yml override for 'docker compose' commands:"
+        echo "    docker compose -f docker-compose.yml -f docker-compose.cpu.yml up -d"
+        echo ""
+    fi
+}
 
 # ── Base image ────────────────────────────────────────────────────────────────
 build_base() {
@@ -64,13 +162,24 @@ build_services() {
         -t docuai-backend:latest \
         backend/ || exit 1
 
-    echo "[2/3] Building GPU worker image (FROM docuai-worker-base)..."
-    # docker compose build would use the external buildx builder which cannot
-    # resolve local images. Build directly with docker build instead.
-    docker build \
-        -f backend/Dockerfile.gpu \
-        -t docuai-worker:latest \
-        backend/ || exit 1
+    if [[ $GPU_AVAILABLE -eq 1 ]]; then
+        echo "[2/3] Building GPU worker image (FROM docuai-worker-base)..."
+        # docker compose build would use the external buildx builder which cannot
+        # resolve local images. Build directly with docker build instead.
+        docker build \
+            -f backend/Dockerfile.gpu \
+            -t docuai-worker:latest \
+            backend/ || exit 1
+    else
+        echo "[2/3] Building CPU worker image (no GPU — using Dockerfile.worker.cpu)..."
+        # Dockerfile.worker.cpu installs requirements.gpu.txt on a plain Python
+        # base so the Celery worker has all its ML packages (transformers,
+        # sentence-transformers, LlamaIndex, reranker) running on CPU.
+        docker build \
+            -f backend/Dockerfile.worker.cpu \
+            -t docuai-worker:latest \
+            backend/ || exit 1
+    fi
 
     echo "[3/3] Building frontend..."
     docker build \
@@ -235,9 +344,16 @@ setup_ollama() {
 }
 
 # ── Entry point ───────────────────────────────────────────────────────────────
+echo "Building with BuildKit (docker driver) enabled..."
+check_requirements
+
 case "$1" in
     --base)
-        build_base
+        if [[ $GPU_AVAILABLE -eq 0 ]]; then
+            echo "Skipping GPU base image — no GPU detected (CPU-only mode)."
+        else
+            build_base
+        fi
         ;;
     --ocr)
         build_ocr_services
@@ -256,7 +372,11 @@ case "$1" in
         setup_ollama
         ;;
     --all)
-        build_base
+        if [[ $GPU_AVAILABLE -eq 1 ]]; then
+            build_base
+        else
+            echo "Skipping GPU base image — no GPU detected (CPU-only mode)."
+        fi
         build_services
         build_ocr_services
         build_pdf_services
@@ -264,9 +384,11 @@ case "$1" in
         setup_ollama
         ;;
     "")
-        if ! docker image inspect docuai-worker-base:latest &>/dev/null; then
-            echo "WARNING: docuai-worker-base not found — building base first..."
-            build_base
+        if [[ $GPU_AVAILABLE -eq 1 ]]; then
+            if ! docker image inspect docuai-worker-base:latest &>/dev/null; then
+                echo "WARNING: docuai-worker-base not found — building base first..."
+                build_base
+            fi
         fi
         build_services
         ;;

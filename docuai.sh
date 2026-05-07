@@ -23,7 +23,20 @@ set -euo pipefail
 # ── Paths ──────────────────────────────────────────────────────────────────────
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DESKTOP_DIR="$SCRIPT_DIR/desktop"
-COMPOSE="sudo docker compose"
+
+# ── GPU detection — set compose files accordingly ─────────────────────────────
+# If NVIDIA GPU is present AND the Container Toolkit is configured in Docker,
+# use the standard docker-compose.yml (GPU reservations active).
+# Otherwise use the cpu override which strips all GPU reservation blocks so
+# OCR and ML services start normally on CPU (slower, but fully functional).
+if command -v nvidia-smi &>/dev/null && nvidia-smi &>/dev/null 2>&1 \
+   && docker info 2>/dev/null | grep -qi "nvidia"; then
+    GPU_MODE=1
+    COMPOSE="sudo docker compose"
+else
+    GPU_MODE=0
+    COMPOSE="sudo docker compose -f ${SCRIPT_DIR}/docker-compose.yml -f ${SCRIPT_DIR}/docker-compose.cpu.yml"
+fi
 
 # ── Colors ─────────────────────────────────────────────────────────────────────
 R='\033[0;31m'   # red
@@ -47,6 +60,11 @@ header() {
   echo "  ╔══════════════════════════════════════════╗"
   echo "  ║          DocuAI  —  Manager              ║"
   echo "  ╚══════════════════════════════════════════╝${N}"
+  if [[ $GPU_MODE -eq 1 ]]; then
+    echo -e "  ${G}GPU mode${N}  — NVIDIA GPU detected, CUDA-accelerated services active"
+  else
+    echo -e "  ${Y}CPU mode${N}  — no GPU detected, all services run on CPU (OCR will be slower)"
+  fi
   echo ""
 }
 

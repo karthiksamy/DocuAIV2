@@ -169,12 +169,104 @@ Upload (any file type)
 
 ---
 
-## Prerequisites
+## System Requirements
 
-- Docker & Docker Compose v2+
-- NVIDIA GPU + NVIDIA Container Toolkit (for the Celery worker)
-- Ollama installed on the **host** machine
-- 8 GB+ RAM (16 GB recommended)
+`build.sh` checks these requirements automatically before building and switches to the correct mode.
+
+### CPU-only
+
+| Component | Minimum | Recommended |
+|-----------|---------|-------------|
+| OS | Ubuntu 20.04 / Debian 11 / Windows 10 (WSL2) | Ubuntu 22.04 LTS |
+| Architecture | x86_64 | x86_64 |
+| CPU | 4 cores | 8+ cores |
+| RAM | **16 GB** | 32 GB |
+| Storage | **1 TB HDD** | 1 TB SSD |
+| Docker | 24.0+ with Compose v2 | Latest |
+| Ollama | Any recent release | Latest |
+
+In CPU-only mode everything works — OCR, ML processing, chat, and embeddings all run on CPU. Expect significantly slower document indexing for scanned PDFs and images.
+
+### GPU-accelerated (recommended)
+
+| Component | Minimum | Recommended |
+|-----------|---------|-------------|
+| OS | Ubuntu 20.04 / Debian 11 / Windows 10 (WSL2) | Ubuntu 22.04 LTS |
+| Architecture | x86_64 | x86_64 |
+| CPU | 4 cores | 8+ cores |
+| RAM | **16 GB** | 32 GB |
+| Storage | **1 TB HDD** | 1 TB SSD |
+| GPU (NVIDIA) | **6 GB VRAM** | 8 GB+ VRAM (RTX 3080 / A10 or better) |
+| NVIDIA Driver | ≥ 525 (CUDA 12.1) | ≥ 550 (CUDA 12.4) |
+| NVIDIA Container Toolkit | Required | Required |
+| Docker | 24.0+ with Compose v2 | Latest |
+| Ollama | Any recent release | Latest |
+
+With a GPU: OCR microservices (Surya, EasyOCR, docTR), layout analysis, and ML reranking run on CUDA — typically 5–10× faster than CPU for large document batches.
+
+### Why 1 TB storage?
+
+Docker images and ML model downloads are the main consumers. The breakdown differs between CPU-only and GPU machines.
+
+**CPU-only system**
+
+| Item | Approximate size |
+|------|-----------------|
+| Docker image — worker (CPU torch + `requirements.gpu.txt`) | ~5 GB |
+| Docker images — backend, frontend, nginx | ~3 GB |
+| Docker images — OCR microservices (surya, easyocr, doctr, tesseract, docling, mineru, pandoc) | ~15 GB |
+| Docker BuildKit layer cache | ~15–25 GB |
+| Ollama models — required (llama3.2 + nomic-embed-text) | ~2.5 GB |
+| Ollama models — optional (mistral, deepseek-r1:7b, qwen2.5:7b, qwen2.5vl:7b) | ~20 GB |
+| HuggingFace model cache (reranker, sentence-transformers) | ~2–5 GB |
+| PostgreSQL data + pgvector index | grows with documents |
+| Document uploads | grows with usage |
+| **Total (all images + required models)** | **~45–55 GB minimum** |
+| **Total (all images + all optional models + data)** | **~150 GB+** |
+
+**GPU system**
+
+| Item | Approximate size |
+|------|-----------------|
+| Docker image — GPU base (CUDA 12.4 + PyTorch 2.6) | ~12 GB |
+| Docker images — worker (FROM GPU base), backend, frontend, nginx | ~8 GB |
+| Docker images — OCR microservices (surya, easyocr, doctr, tesseract, docling, mineru, pandoc) | ~15 GB |
+| Docker BuildKit layer cache | ~20–40 GB |
+| Ollama models — required (llama3.2 + nomic-embed-text) | ~2.5 GB |
+| Ollama models — optional (mistral, deepseek-r1:7b, qwen2.5:7b, qwen2.5vl:7b) | ~20 GB |
+| HuggingFace model cache (reranker, sentence-transformers) | ~2–5 GB |
+| PostgreSQL data + pgvector index | grows with documents |
+| Document uploads | grows with usage |
+| **Total (all images + required models)** | **~60–80 GB minimum** |
+| **Total (all images + all optional models + data)** | **~200 GB+** |
+
+1 TB provides comfortable headroom on both CPU and GPU machines for document uploads, database growth, and future model additions without running out of space mid-operation.
+
+### build.sh auto-detection
+
+`build.sh` runs a requirements check at startup and automatically selects the right mode:
+
+```
+[OK]   Docker: Docker version 26.1.3
+[OK]   Docker Compose: Docker Compose version v2.27.1
+[OK]   RAM: 16 GB
+[OK]   Free disk: 1024 GB
+[OK]   Architecture: x86_64
+[OK]   GPU: NVIDIA GeForce RTX 3080 (NVIDIA Container Toolkit configured)
+```
+
+**CPU-only output:**
+```
+[INFO] GPU: not detected — building in CPU-only mode.
+       All services will function on CPU; OCR and ML tasks will be slower.
+
+CPU-only mode active:
+  - Worker will be built from Dockerfile.worker.cpu (requirements.gpu.txt + CPU torch)
+  - Use docker-compose.cpu.yml override for 'docker compose' commands:
+    docker compose -f docker-compose.yml -f docker-compose.cpu.yml up -d
+```
+
+**Critical failures** (missing Docker or Docker Compose v2) stop the build immediately. RAM and disk warnings are non-fatal.
 
 ---
 
@@ -200,7 +292,9 @@ cp .env.example .env
 # Edit .env — set OLLAMA_HOST, POSTGRES_PASSWORD, SECRET_KEY, INTERNAL_API_TOKEN
 ```
 
-### 2. NVIDIA Container Toolkit (GPU worker)
+### 2. NVIDIA Container Toolkit (GPU only — skip if CPU-only)
+
+> **CPU-only machines:** skip this step entirely. `build.sh` detects the absence of a GPU and builds everything in CPU mode automatically.
 
 ```bash
 curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
@@ -245,22 +339,43 @@ ollama pull qwen2.5vl:7b       # for Qwen-VL OCR engine
 
 ### 4. Build
 
+`build.sh` runs `check_requirements` automatically — GPU presence is detected and the correct build path is selected with no manual steps needed.
+
 ```bash
 chmod +x build.sh
 
 # Normal build (backend + worker + frontend)
+# GPU present  → worker built from Dockerfile.gpu (CUDA)
+# GPU absent   → worker built from Dockerfile.cpu (CPU-only, no CUDA)
 ./build.sh
 
 # Build everything including OCR services, desktop app, and Ollama setup
 ./build.sh --all
 
 # Individual targets
-./build.sh --base      # GPU base image (run once or on ML dep changes)
+./build.sh --base      # GPU base image only — skipped automatically in CPU-only mode
 ./build.sh --ocr       # OCR microservices (easyocr, tesseract, surya, doctr)
 ./build.sh --pdf       # PDF microservices (mineru, docling, pandoc)
 ./build.sh --desktop   # Electron desktop app (Windows .exe + Linux .AppImage/.deb)
 ./build.sh --ollama    # Install Ollama + pull required and optional models
 ./build.sh backend     # Rebuild a single compose service
+```
+
+**Starting services on a CPU-only machine** — use the CPU override file to strip GPU reservations from the compose stack:
+
+```bash
+# CPU-only startup
+docker compose -f docker-compose.yml -f docker-compose.cpu.yml up -d
+
+# CPU-only with OCR microservices
+docker compose -f docker-compose.yml -f docker-compose.cpu.yml --profile ocr up -d
+```
+
+On a GPU machine the standard commands apply as-is:
+
+```bash
+docker compose up -d
+docker compose --profile ocr up -d
 ```
 
 **Optional AI backend images** (pre-built, no build step needed):
@@ -394,13 +509,18 @@ Services are grouped into profiles so you only start what you need:
 | `vllm` | core + svc-vllm | GPU inference server (requires NVIDIA GPU) |
 
 ```bash
-# Examples
+# GPU machine
 docker compose up -d                               # core only
 docker compose --profile ocr up -d                # core + OCR
 docker compose --profile pdf up -d                # core + PDF
 docker compose --profile full up -d               # everything
 docker compose --profile anythingllm up -d        # core + AnythingLLM
-docker compose --profile vllm up -d               # core + vLLM
+docker compose --profile vllm up -d               # core + vLLM (GPU required)
+
+# CPU-only machine — add the cpu override file to every command
+docker compose -f docker-compose.yml -f docker-compose.cpu.yml up -d
+docker compose -f docker-compose.yml -f docker-compose.cpu.yml --profile ocr up -d
+docker compose -f docker-compose.yml -f docker-compose.cpu.yml --profile full up -d
 ```
 
 ---
@@ -852,6 +972,8 @@ cp data/postgres.enc /backup/postgres-$(date +%Y%m%d).enc
 | OCR producing empty pages | Primary engine returned nothing; Tesseract fallback ran. Check `docker compose logs worker \| grep "fallback"` |
 | `PermissionError at /app/models/huggingface` | `data/huggingface` owned by root — fix: `docker run --rm -v "$(pwd)/data/huggingface:/fix" --user root --entrypoint sh redis:7-alpine -c "chown -R 1000:1000 /fix"` |
 | GPU not detected in worker | Install NVIDIA Container Toolkit: `sudo nvidia-ctk runtime configure --runtime=docker` |
+| `could not select device driver "" with capabilities: [[gpu]]` | No GPU or NVIDIA runtime not configured — use CPU override: `docker compose -f docker-compose.yml -f docker-compose.cpu.yml up -d` |
+| CPU-only: services crash on startup with GPU error | Make sure `docker-compose.cpu.yml` is included in every `docker compose` command on GPU-less machines |
 | Ollama not reachable | Use `OLLAMA_HOST=http://host.docker.internal:11434` — `localhost` resolves to container |
 | Ollama errors during upload + chat | Route chat to AnythingLLM or vLLM (Admin → AI Backends) so embedding and chat don't compete |
 | AnythingLLM not reachable from DocuAI | Ensure `ANYTHINGLLM_HOST` includes the path prefix: `http://svc-anythingllm:3001/api/openai` |

@@ -1,0 +1,106 @@
+# syntax=docker/dockerfile:1.4
+# ── CPU worker image — Celery worker without CUDA ────────────────────────────
+# Used automatically by build.sh and docuai.sh when no NVIDIA GPU is detected.
+#
+# Installs requirements.gpu.txt on a standard Python base so the Celery worker
+# has all its ML/AI packages (transformers, sentence-transformers, LlamaIndex,
+# reranker, etc.) running on CPU instead of GPU.
+# torch installs the CPU build from PyPI (no CUDA pinning).
+#
+# Do NOT use this for production GPU machines — use Dockerfile.gpu instead.
+
+FROM python:3.10-slim
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV PIP_NO_CACHE_DIR=0
+ENV PIP_CACHE_DIR=/root/.cache/pip
+
+# ── Global pip config — prevents SSL/MTU failures on WSL2 ────────────────────
+RUN mkdir -p /root/.config/pip && printf '\
+[global]\n\
+trusted-host =\n\
+    pypi.org\n\
+    files.pythonhosted.org\n\
+    pypi.python.org\n\
+retries = 5\n\
+timeout = 120\n\
+' > /root/.config/pip/pip.conf
+
+# ── System packages — same set as Dockerfile.cpu ─────────────────────────────
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends \
+        build-essential \
+        libpq-dev \
+        poppler-utils \
+        tesseract-ocr \
+        libgl1 \
+        libglib2.0-0 \
+        libgomp1 \
+        curl \
+        git \
+        wget \
+        gosu \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# ── Base-level packages that Dockerfile.gpu.base pre-installs ────────────────
+# requirements.gpu.txt deliberately omits torch/numpy/scipy/scikit-learn
+# because they come from docuai-worker-base. We must install them explicitly
+# here since we start from a plain python:3.10-slim base with no CUDA.
+RUN --mount=type=cache,target=/root/.cache/pip,id=docuai-worker-cpu-pip,sharing=locked \
+    pip install --upgrade pip && \
+    pip install \
+        "numpy>=2.0,<3" \
+        "scipy>=1.10.0,<2" \
+        "scikit-learn>=1.3.0,<2" \
+        huggingface_hub
+
+# ── PyTorch CPU build ─────────────────────────────────────────────────────────
+# Explicit CPU wheel so this layer is stable regardless of which machine builds
+# the image (a GPU build host would otherwise resolve the CUDA wheel).
+RUN --mount=type=cache,target=/root/.cache/pip,id=docuai-worker-cpu-pip,sharing=locked \
+    pip install \
+        torch==2.6.0+cpu \
+        torchvision==0.21.0+cpu \
+        --index-url https://download.pytorch.org/whl/cpu \
+        --no-deps
+
+# ── ML / AI packages (requirements.gpu.txt) ──────────────────────────────────
+# torch is already present above; requirements.gpu.txt adds transformers,
+# sentence-transformers, LlamaIndex, reranker (einops), and all app deps.
+COPY requirements.gpu.txt /app/requirements.gpu.txt
+RUN --mount=type=cache,target=/root/.cache/pip,id=docuai-worker-cpu-pip,sharing=locked \
+    pip install -r /app/requirements.gpu.txt
+
+# ── App code ──────────────────────────────────────────────────────────────────
+COPY . /app
+RUN mkdir -p /app/uploads
+
+# ── Non-root user ─────────────────────────────────────────────────────────────
+RUN useradd -m -u 1000 appuser && chown -R appuser:appuser /app
+
+# ── Entrypoint ────────────────────────────────────────────────────────────────
+RUN printf '#!/bin/sh\n\
+set -e\n\
+fix_dir() {\n\
+    mkdir -p "$1"\n\
+    chown -R appuser:appuser "$1" 2>/dev/null || chmod -R 777 "$1"\n\
+}\n\
+fix_dir "/app/models"\n\
+fix_dir "${HF_HOME:-/app/models/huggingface}"\n\
+fix_dir "${UPLOAD_DIR:-/app/uploads}"\n\
+fix_dir "/models"\n\
+if command -v gosu >/dev/null 2>&1; then\n\
+    exec gosu appuser "$@"\n\
+else\n\
+    exec su -s /bin/sh appuser -c '"'"'exec "$0" "$@"'"'"' -- "$@"\n\
+fi\n\
+' > /entrypoint.sh && chmod +x /entrypoint.sh
+
+ENV HF_HOME=/app/models/huggingface
+
+ENTRYPOINT ["/entrypoint.sh"]
+CMD ["celery", "-A", "app.worker", "worker", "--loglevel=info", "--concurrency=1", "--pool=solo"]
