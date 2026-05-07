@@ -9,7 +9,16 @@ function sha512hex(str) {
   return crypto.createHash('sha512').update(str).digest('hex')
 }
 
+function _iconPath() {
+  const png = path.join(__dirname, 'assets', 'icon.png')
+  const ico = path.join(__dirname, 'assets', 'icon.ico')
+  if (process.platform === 'win32' && fs.existsSync(ico)) return ico
+  if (fs.existsSync(png)) return png
+  return undefined
+}
+
 function createWindow() {
+  const iconPath = _iconPath()
   const win = new BrowserWindow({
     width: 720,
     height: 700,
@@ -18,6 +27,7 @@ function createWindow() {
     frame: false,
     titleBarStyle: 'hidden',
     backgroundColor: '#0f0f1a',
+    ...(iconPath ? { icon: iconPath } : {}),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,

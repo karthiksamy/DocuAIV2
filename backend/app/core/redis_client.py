@@ -52,7 +52,7 @@ async def is_user_blocked(user_id: int) -> bool:
     try:
         r = _get_redis()
         return bool(await r.exists(f"{BLOCKLIST_PREFIX}{user_id}"))
-    except Exception as e:
+    except BaseException as e:
         logger.warning("redis is_user_blocked failed", error=str(e))
         return False
 

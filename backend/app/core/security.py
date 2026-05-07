@@ -78,9 +78,13 @@ async def get_current_user(
     if user is None or not user.is_active:
         raise credentials_exception
 
-    # Check token blocklist (force-logout by admin)
-    from app.core.redis_client import is_user_blocked
-    if await is_user_blocked(int(user_id)):
+    # Check token blocklist (force-logout by admin). Redis failure → allow through.
+    try:
+        from app.core.redis_client import is_user_blocked
+        blocked = await is_user_blocked(int(user_id))
+    except BaseException:
+        blocked = False
+    if blocked:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Session terminated by administrator",

@@ -113,7 +113,6 @@ async def logout(
     payload = decode_token_payload(token)
     jti = payload.get("jti")
     if jti:
-        from app.core.redis_client import get_redis_client
         try:
             exp = payload.get("exp", 0)
             ttl = max(int(exp - datetime.now(timezone.utc).timestamp()), 60)
