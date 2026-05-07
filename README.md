@@ -150,8 +150,8 @@ Upload (any file type)
 | Markdown → text | Pandoc |
 | Deep learning | PyTorch 2.6 + CUDA 12.4 |
 | Layout analysis | YOLOv8 DocLayNet |
-| Search | pgvector ANN + BM25 + cross-encoder rerank |
-| Auth | JWT (access 60 min + refresh 7 days, session extension × 4) |
+| Search | pgvector ANN + BM25 + cross-encoder rerank (ms-marco / Jina / mxbai) |
+| Auth | JWT (access 60 min + refresh 7 days, session extension × 4); email-or-username login |
 | Infrastructure | Docker Compose + Nginx + BuildKit cache |
 | Management | `./docuai.sh` — interactive start/stop/status/logs |
 
@@ -219,6 +219,16 @@ docker run --rm --gpus all nvidia/cuda:12.4.1-base-ubuntu22.04 nvidia-smi
 
 ### 3. Ollama
 
+**Automated (recommended):**
+
+```bash
+bash build.sh --ollama
+# Installs Ollama if missing, then pulls required + optional models
+# Skips models that are already present — safe to re-run
+```
+
+**Manual:**
+
 ```bash
 curl -fsSL https://ollama.com/install.sh | sh
 
@@ -237,7 +247,20 @@ ollama pull qwen2.5vl:7b       # for Qwen-VL OCR engine
 
 ```bash
 chmod +x build.sh
-./build.sh          # uses BuildKit cache — much faster on rebuilds
+
+# Normal build (backend + worker + frontend)
+./build.sh
+
+# Build everything including OCR services, desktop app, and Ollama setup
+./build.sh --all
+
+# Individual targets
+./build.sh --base      # GPU base image (run once or on ML dep changes)
+./build.sh --ocr       # OCR microservices (easyocr, tesseract, surya, doctr)
+./build.sh --pdf       # PDF microservices (mineru, docling, pandoc)
+./build.sh --desktop   # Electron desktop app (Windows .exe + Linux .AppImage/.deb)
+./build.sh --ollama    # Install Ollama + pull required and optional models
+./build.sh backend     # Rebuild a single compose service
 ```
 
 **Optional AI backend images** (pre-built, no build step needed):
@@ -432,6 +455,20 @@ No additional setup — Ollama is used for everything out of the box. All three 
 
 ---
 
+## Desktop Utility Download
+
+The Documents page includes a **Desktop Utility** button that opens a download modal with direct links to the native desktop app installer for each platform:
+
+| Platform | Format | Served from |
+|----------|--------|-------------|
+| Windows  | `.exe` (NSIS installer) | `/downloads/` via Nginx |
+| Linux    | `.AppImage` (portable) | `/downloads/` via Nginx |
+| Linux    | `.deb` (Debian/Ubuntu package) | `/downloads/` via Nginx |
+
+Build the desktop app with `bash build.sh --desktop` — installers are placed in `desktop/dist/downloads/` and served automatically via the Nginx static file route.
+
+---
+
 ## Document Chunk Editing
 
 Indexed document chunks can be viewed and edited directly from the Documents page:
@@ -452,6 +489,11 @@ If **LLM Correction** is enabled in **Admin → AI Settings**, the edited text i
 - Switching backends takes effect immediately — no restart needed (settings are cached for 30 seconds)
 - Admin configures backends from **Admin → AI Backends**
 
+### Login Flexibility
+
+- Users can sign in with either their **username** or **email address** — whichever they prefer
+- Passwords are hashed client-side (SHA-512) before transmission and stored as `bcrypt(sha512(plain))` — plain-text passwords never leave the browser
+
 ### Multimodal Vision-Language Chat
 
 - Attach images directly in the chat interface for visual analysis and contextual Q&A alongside your documents.
@@ -460,7 +502,9 @@ If **LLM Correction** is enabled in **Admin → AI Settings**, the edited text i
 ### High-Performance Reindexing & RAG Pipeline
 
 - **Memory-Safe GPU Reindexing**: Uses Celery task isolation, manual garbage collection, and aggressive caching to prevent VRAM exhaustion and OOM crashes during heavy document indexing.
-- **Accurate Retrieval**: Fine-tuned cross-encoder reranking (`ms-marco-MiniLM-L-6-v2`) and expanded embedding sizes ensure high-quality, relevant context injection for RAG interactions.
+- **Accurate Retrieval**: Hybrid vector + BM25 search with cross-encoder reranking ensures high-quality, relevant context injection for RAG interactions.
+- **Multilingual Embeddings**: Embedding retry-with-halving handles Indian and CJK scripts where character-to-token ratios are lower than Latin text — automatically retries with progressively shorter text on Ollama context-length errors.
+- **Flexible Reranker**: Swap the cross-encoder model via `RERANKER_MODEL` env var. Tested with `ms-marco-MiniLM-L-6-v2`, `jinaai/jina-reranker-v2-base-multilingual`, and `mixedbread-ai/mxbai-rerank-large-v1`. Degrades gracefully to RRF order if the model fails to load.
 
 ### OCR Engine Selection
 
@@ -524,7 +568,11 @@ Query
   │
   ▼ BM25 keyword scoring  (hybrid: 70% vector + 30% keyword)
   │
-  ▼ Cross-encoder rerank  (ms-marco-MiniLM-L-6-v2)
+  ▼ Cross-encoder rerank
+  │   Default: ms-marco-MiniLM-L-6-v2 (fast, English)
+  │   Multilingual: jinaai/jina-reranker-v2-base-multilingual (100+ languages)
+  │   Alternative: mixedbread-ai/mxbai-rerank-large-v1
+  │   Falls back to RRF order if model fails to load
   │
   ▼ Top results → LLM context → streaming response (via configured chat backend)
 ```
@@ -708,10 +756,15 @@ DocuAI/
 ./docuai.sh desktop                  # launch Electron desktop app
 
 # ── Build ─────────────────────────────────────────────────────────────────────
-./build.sh                           # all services (BuildKit cache)
-./build.sh backend
-./build.sh worker
-sudo docker compose build svc-surya  # rebuild one microservice
+./build.sh                           # backend + worker + frontend (BuildKit cache)
+./build.sh --all                     # base + app + OCR services + desktop + Ollama
+./build.sh --base                    # GPU base image only (run once / ML dep changes)
+./build.sh --ocr                     # OCR microservices
+./build.sh --pdf                     # PDF microservices
+./build.sh --desktop                 # Electron desktop app (Windows + Linux)
+./build.sh --ollama                  # Install Ollama + pull required/optional models
+./build.sh backend                   # rebuild a single compose service
+sudo docker compose build svc-surya  # rebuild one microservice directly
 
 # ── AI Backend Profiles ───────────────────────────────────────────────────────
 docker compose --profile anythingllm up -d    # start AnythingLLM (no GPU needed)
@@ -814,6 +867,11 @@ cp data/postgres.enc /backup/postgres-$(date +%Y%m%d).enc
 | Rate limit 429 on login | > 5 login attempts/min per IP — wait 1 min or adjust `login_zone` in `nginx.conf.template` |
 | DNS failure during build | Add `{"dns":["8.8.8.8","8.8.4.4"]}` to `/etc/docker/daemon.json` and restart Docker |
 | Packages re-downloading every build | Use `./build.sh` (BuildKit cache) instead of `docker compose build` |
+| Ollama 500 "context length exceeded" on Indian/CJK text | Expected — embedding retries with half the text up to 4 times automatically. If all retries fail, the chunk is too large; reduce `CHUNK_SIZE` |
+| Reranker fails to load (`jina-ai/…` not found) | Correct org name is `jinaai/` (no hyphen): `jinaai/jina-reranker-v2-base-multilingual`. Falls back to RRF order automatically |
+| `No module named 'einops'` in worker | Jina reranker requires einops — rebuild worker: `./build.sh worker` |
+| Login 401 for existing users | Users can log in with email or username. Ensure the password hasn't expired (Admin → Branding & Security) |
+| Desktop installers not available at `/downloads/` | Run `bash build.sh --desktop` first, then restart/reload nginx: `docker compose restart nginx` |
 
 ---
 
