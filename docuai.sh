@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 # ============================================================
 #  DocuAI — Management Script
-#  Usage:  ./docuai.sh            (interactive menu)
-#          ./docuai.sh start      (start full stack)
-#          ./docuai.sh start core (core only)
-#          ./docuai.sh start ocr  (core + OCR services)
+#  Usage:  ./docuai.sh                    (interactive menu)
+#          ./docuai.sh start              (start full stack)
+#          ./docuai.sh start core         (core only)
+#          ./docuai.sh start ocr          (core + OCR services)
+#          ./docuai.sh start anythingllm  (AnythingLLM — no GPU needed)
+#          ./docuai.sh start vllm         (vLLM GPU inference server)
 #          ./docuai.sh stop
+#          ./docuai.sh stop anythingllm
 #          ./docuai.sh stop vllm
 #          ./docuai.sh restart
+#          ./docuai.sh restart anythingllm
 #          ./docuai.sh restart vllm
 #          ./docuai.sh status
 #          ./docuai.sh logs [service]
@@ -108,6 +112,7 @@ show_status() {
     [docuai_svc_mineru]="MinerU           "
     [docuai_svc_pandoc]="Pandoc           "
     [docuai_svc_vllm]="vLLM Server      "
+    [docuai_anythingllm]="AnythingLLM      "
   )
 
   local core=(docuai_postgres docuai_redis docuai_backend docuai_worker docuai_frontend docuai_nginx)
@@ -132,8 +137,11 @@ show_status() {
   done
 
   echo ""
-  echo -e "  ${D}vLLM Service${N}"
+  echo -e "  ${D}AI Backend Services${N}"
   local s h badge
+  s=$(container_state "docuai_anythingllm"); h=$(container_health "docuai_anythingllm")
+  badge=$(status_badge "$s" "$h")
+  printf "    %-22s%b\n" "${NAMES[docuai_anythingllm]}" "$badge"
   s=$(container_state "docuai_svc_vllm"); h=$(container_health "docuai_svc_vllm")
   badge=$(status_badge "$s" "$h")
   printf "    %-22s%b\n" "${NAMES[docuai_svc_vllm]}" "$badge"
@@ -216,6 +224,11 @@ cmd_start() {
       echo -e "\n  ${ARROW} Starting ${W}core + PDF services${N}…\n"
       $COMPOSE --profile pdf up -d
       ;;
+    anythingllm)
+      echo -e "\n  ${ARROW} Starting ${W}AnythingLLM service${N}…\n"
+      $COMPOSE --profile anythingllm up -d svc-anythingllm
+      echo -e "\n  ${TICK} AnythingLLM started — open ${C}http://localhost:3001${N} for first-time setup."
+      ;;
     vllm)
       echo -e "\n  ${ARROW} Starting ${W}vLLM service${N}…\n"
       $COMPOSE --profile vllm up -d svc-vllm
@@ -265,28 +278,30 @@ cmd_start() {
 cmd_stop() {
   cd "$SCRIPT_DIR"
   local mode="${1:-full}"
-  cd "$SCRIPT_DIR"
-  if [[ "$mode" == "vllm" ]]; then
-    echo -e "\n  ${ARROW} Stopping ${W}vLLM service${N}…\n"
-    $COMPOSE --profile vllm stop svc-vllm
-    echo -e "\n  ${TICK} vLLM service stopped.\n"
-  else
-    echo -e "\n  ${ARROW} Stopping all services…\n"
-    $COMPOSE --profile full down
-    echo -e "\n  ${TICK} All services stopped.\n"
-  fi
+  case "$mode" in
+    anythingllm)
+      echo -e "\n  ${ARROW} Stopping ${W}AnythingLLM service${N}…\n"
+      $COMPOSE --profile anythingllm stop svc-anythingllm
+      echo -e "\n  ${TICK} AnythingLLM service stopped.\n"
+      ;;
+    vllm)
+      echo -e "\n  ${ARROW} Stopping ${W}vLLM service${N}…\n"
+      $COMPOSE --profile vllm stop svc-vllm
+      echo -e "\n  ${TICK} vLLM service stopped.\n"
+      ;;
+    *)
+      echo -e "\n  ${ARROW} Stopping all services…\n"
+      $COMPOSE --profile full --profile anythingllm --profile vllm down
+      echo -e "\n  ${TICK} All services stopped.\n"
+      ;;
+  esac
 }
 
 # ── Restart ────────────────────────────────────────────────────────────────────
 cmd_restart() {
   local mode="${1:-full}"
-  if [[ "$mode" == "vllm" ]]; then
-    cmd_stop vllm
-    cmd_start vllm
-  else
-    cmd_stop "$mode"
-    cmd_start "$mode"
-  fi
+  cmd_stop "$mode"
+  cmd_start "$mode"
 }
 
 # ── Logs ───────────────────────────────────────────────────────────────────────
@@ -297,10 +312,11 @@ cmd_logs() {
     echo -e "\n  Choose a service to view logs:\n"
     local services=("backend" "worker" "frontend" "nginx" "db" "redis"
                     "svc-surya" "svc-tesseract" "svc-easyocr" "svc-doctr"
-                    "svc-docling" "svc-mineru" "svc-pandoc" "ALL (all services)")
+                    "svc-docling" "svc-mineru" "svc-pandoc"
+                    "svc-anythingllm" "svc-vllm" "ALL (all services)")
     select opt in "${services[@]}"; do
       if [[ "$opt" == "ALL (all services)" ]]; then
-        $COMPOSE --profile full logs -f --tail=80
+        $COMPOSE --profile full --profile anythingllm --profile vllm logs -f --tail=80
       elif [[ -n "$opt" ]]; then
         $COMPOSE logs -f --tail=80 "$opt"
       fi
@@ -343,27 +359,31 @@ menu() {
     echo -e "  ${C}1${N}  🚀  Start  — full stack  (core + OCR + PDF)"
     echo -e "  ${C}2${N}  ⚡  Start  — core only   (db, redis, api, worker, web)"
     echo -e "  ${C}3${N}  🔧  Start  — core + OCR  (adds surya, tesseract, easyocr, doctr)"
-    echo -e "  ${C}4${N}  ⏹   Stop   — all services"
-    echo -e "  ${C}5${N}  🔄  Restart services"
-    echo -e "  ${C}6${N}  📋  View logs"
-    echo -e "  ${C}7${N}  🏗️  Build / Rebuild images"
-    echo -e "  ${C}8${N}  🖥️  Launch Desktop App"
+    echo -e "  ${C}4${N}  🤖  Start  — AnythingLLM ${D}(local OpenAI-compatible chat, no GPU)${N}"
+    echo -e "  ${C}5${N}  ⚙️   Start  — vLLM        ${D}(GPU inference server)${N}"
+    echo -e "  ${C}6${N}  ⏹   Stop   — all services"
+    echo -e "  ${C}7${N}  🔄  Restart services"
+    echo -e "  ${C}8${N}  📋  View logs"
+    echo -e "  ${C}9${N}  🏗️  Build / Rebuild images"
+    echo -e "  ${C}10${N} 🖥️  Launch Desktop App"
     echo -e "  ${C}0${N}  ✖   Exit"
     echo ""
-    read -rp "  Enter choice [0-8]: " choice
+    read -rp "  Enter choice [0-10]: " choice
 
     case "$choice" in
-      1) cmd_start full    ; pause ;;
-      2) cmd_start core    ; pause ;;
-      3) cmd_start ocr     ; pause ;;
-      4) cmd_stop          ; pause ;;
-      5)
-        echo -e "\n  ${ARROW} Restart which profile? [full/core/ocr] (default: full): "
+      1) cmd_start full        ; pause ;;
+      2) cmd_start core        ; pause ;;
+      3) cmd_start ocr         ; pause ;;
+      4) cmd_start anythingllm ; pause ;;
+      5) cmd_start vllm        ; pause ;;
+      6) cmd_stop              ; pause ;;
+      7)
+        echo -e "\n  ${ARROW} Restart which profile? [full/core/ocr/anythingllm/vllm] (default: full): "
         read -rp "  > " rmode
         cmd_restart "${rmode:-full}"; pause ;;
-      6) cmd_logs          ; pause ;;
-      7) cmd_build         ; pause ;;
-      8) cmd_desktop       ; pause ;;
+      8)  cmd_logs    ; pause ;;
+      9)  cmd_build   ; pause ;;
+      10) cmd_desktop ; pause ;;
       0) echo -e "\n  ${D}Bye!${N}\n"; exit 0 ;;
       *) echo -e "\n  ${R}Invalid choice.${N}"; sleep 1 ;;
     esac

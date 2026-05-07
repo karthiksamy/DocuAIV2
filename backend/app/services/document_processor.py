@@ -770,7 +770,7 @@ async def _correct_chunk(client: httpx.AsyncClient, chunk: str) -> str:
             if api_key:
                 headers["Authorization"] = f"Bearer {api_key}"
             r = await client.post(
-                f"{host.rstrip('/')}/v1/chat/completions",
+                f"{host.rstrip('/')}/chat/completions",
                 headers=headers,
                 json={
                     "model":       model,

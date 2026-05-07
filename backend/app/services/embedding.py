@@ -82,7 +82,8 @@ def _embed_vllm(texts: List[str]) -> List[List[float]]:
         return [item["embedding"] for item in sorted(data, key=lambda x: x["index"])]
 
 def _embed_anythingllm(texts: List[str]) -> List[List[float]]:
-    """Embed texts via AnythingLLM's OpenAI-compatible /v1/embeddings endpoint."""
+    """Embed texts via AnythingLLM's OpenAI-compatible embeddings endpoint.
+    host must include the API prefix, e.g. http://server:3001/api/openai"""
     host = runtime_cfg.anythingllm_host.rstrip('/')
     model = runtime_cfg.anythingllm_embedding_model
     api_key = runtime_cfg.anythingllm_api_key or ""
@@ -93,7 +94,7 @@ def _embed_anythingllm(texts: List[str]) -> List[List[float]]:
         headers["Authorization"] = f"Bearer {api_key}"
     with httpx.Client(timeout=180) as client:
         res = client.post(
-            f"{host}/v1/embeddings",
+            f"{host}/embeddings",
             headers=headers,
             json={"input": texts, "model": model},
         )
@@ -151,7 +152,8 @@ async def _embed_batch_async_anythingllm(
     client: httpx.AsyncClient,
     batch: List[str],
 ) -> List[List[float]]:
-    """Embed a single batch via AnythingLLM (async)."""
+    """Embed a single batch via AnythingLLM (async).
+    host must include the API prefix, e.g. http://server:3001/api/openai"""
     host = runtime_cfg.anythingllm_host.rstrip('/')
     model = runtime_cfg.anythingllm_embedding_model
     api_key = runtime_cfg.anythingllm_api_key or ""
@@ -159,7 +161,7 @@ async def _embed_batch_async_anythingllm(
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     res = await client.post(
-        f"{host}/v1/embeddings",
+        f"{host}/embeddings",
         headers=headers,
         json={"input": batch, "model": model},
     )

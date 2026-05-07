@@ -12,6 +12,9 @@ x-app-env: &app-env
   OLLAMA_EMBED_HOST: ${OLLAMA_EMBED_HOST:-}
   # vLLM — OpenAI-compatible GPU inference server (optional, start with --profile vllm)
   VLLM_HOST: ${VLLM_HOST:-http://svc-vllm:8000}
+  # AnythingLLM — OpenAI-compatible API proxy (optional, start with --profile anythingllm)
+  # /api/openai is AnythingLLM's OpenAI-compatible path prefix
+  ANYTHINGLLM_HOST: ${ANYTHINGLLM_HOST:-http://svc-anythingllm:3001/api/openai}
   HF_TOKEN: ${HF_TOKEN:-}
   SECRET_KEY: ${SECRET_KEY:-DGDE@#$23$}
   ALGORITHM: HS256
@@ -272,6 +275,41 @@ services:
     extra_hosts: *app-hosts
     profiles: [full]
 
+  # ── AnythingLLM — OpenAI-compatible API proxy (runs fully local via Ollama) ──
+  # No GPU required. All inference is routed to your local Ollama instance.
+  # No data leaves the machine.
+  # Start with: docker compose --profile anythingllm up -d
+  # Then open http://localhost:3001 to complete first-time workspace setup.
+  # After setup, go to Admin → AI Backends and set backend = AnythingLLM.
+  svc-anythingllm:
+    image: mintplexlabs/anythingllm:latest
+    pull_policy: if_not_present
+    container_name: docuai_anythingllm
+    restart: unless-stopped
+    extra_hosts: *app-hosts
+    cap_add:
+      - SYS_ADMIN
+    environment:
+      STORAGE_DIR: /app/server/storage
+      JWT_SECRET: ${ANYTHINGLLM_JWT_SECRET:-change-this-anythingllm-jwt-secret}
+      # Disable external telemetry — all data stays on-machine
+      DISABLE_TELEMETRY: "true"
+      NO_DEBUG: "true"
+      # LLM provider is NOT pre-configured here.
+      # After first start, open http://localhost:3001 and configure your LLM provider
+      # via AnythingLLM Settings → LLM Preference.
+      # Recommended: use a model server SEPARATE from Ollama so that embedding /
+      # OCR-correction calls (which go to Ollama) don't block chat responses.
+      # Options:
+      #   - Native llama.cpp (built-in, no extra server needed — pull a GGUF model)
+      #   - A second Ollama instance on a different port
+      #   - Any other OpenAI-compatible server
+    volumes:
+      - svc_models_anythingllm:/app/server/storage
+    ports:
+      - "3001:3001"
+    profiles: [anythingllm, full]
+
   # ── vLLM — OpenAI-compatible GPU inference server ────────────────────────────
   # Requires NVIDIA GPU (driver ≥ 525, CUDA 12.1+).
   # Start with: docker compose --profile vllm up -d
@@ -293,8 +331,6 @@ services:
       --port 8000
       --dtype auto
       --max-model-len ${VLLM_MAX_MODEL_LEN:-8192}
-      -dtype float16
-      --max-model-len 1024
       --gpu-memory-utilization 0.5
     ports:
       - "8010:8000"
@@ -317,3 +353,4 @@ volumes:
   svc_models_mineru:
   svc_models_docling:
   svc_models_vllm:
+  svc_models_anythingllm:

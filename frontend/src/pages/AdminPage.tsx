@@ -6,7 +6,7 @@ import {
   CheckCircle2, ToggleLeft, ToggleRight,
   UserPlus, Pencil, Trash2, KeyRound, X, Eye, EyeOff, Loader2,
   Layers, Plus, ChevronDown, ChevronRight, Settings, Upload, Clock, Tag, LogOut,
-  ScanText, Cpu, Zap, RefreshCw, AlertCircle, CheckCircle,
+  ScanText, Cpu, Zap, RefreshCw, AlertCircle, CheckCircle, Download, Server,
 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { format } from 'date-fns'
@@ -836,11 +836,13 @@ function DivisionsPanel() {
 }
 
 // ─── AI Backends Panel ────────────────────────────────────────────────────────
+type Backend = 'ollama' | 'vllm' | 'anythingllm'
+
 function BackendToggle({
   label, description, value, onChange, disabled,
 }: {
   label: string; description: string
-  value: 'ollama' | 'vllm'; onChange: (v: 'ollama' | 'vllm') => void; disabled?: boolean
+  value: Backend; onChange: (v: Backend) => void; disabled?: boolean
 }) {
   return (
     <div className="flex items-center justify-between gap-6 py-4 border-b last:border-0" style={{ borderColor: 'var(--border-subtle)' }}>
@@ -874,9 +876,9 @@ function AiBackendsPanel() {
   const BASE_URL = (import.meta.env.VITE_API_URL as string) || ''
 
   const buildForm = (s: typeof settings) => ({
-    chat_backend: (s.chat_backend || 'ollama') as 'ollama' | 'vllm' | 'anythingllm',
-    embedding_backend: (s.embedding_backend || 'ollama') as 'ollama' | 'vllm' | 'anythingllm',
-    correction_backend: (s.correction_backend || 'ollama') as 'ollama' | 'vllm' | 'anythingllm',
+    chat_backend: (s.chat_backend || 'ollama') as Backend,
+    embedding_backend: (s.embedding_backend || 'ollama') as Backend,
+    correction_backend: (s.correction_backend || 'ollama') as Backend,
     vllm_host: s.vllm_host || '',
     vllm_chat_model: s.vllm_chat_model || '',
     vllm_embedding_model: s.vllm_embedding_model || '',
@@ -1366,16 +1368,21 @@ function AiBackendsPanel() {
             <Server size={18} style={{ color: '#f59e0b' }} />
             <h3 className="text-sm font-semibold">AnythingLLM / Generic OpenAI API Configuration</h3>
           </div>
-          
+          <p className="text-xs mb-2" style={{ color: 'var(--text-muted)' }}>
+            Include the API path prefix in the host URL.
+            AnythingLLM: <span style={{ fontFamily: 'monospace' }}>http://localhost:3001/api/openai</span>
+            &nbsp;· Generic OpenAI-compatible server: <span style={{ fontFamily: 'monospace' }}>http://server:port/v1</span>
+          </p>
+
           <div className="grid gap-4 md:grid-cols-2">
             <div>
               <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
-                Host URL
+                Host URL (include API path prefix)
               </label>
               <input
                 value={form.anythingllm_host}
                 onChange={e => setForm(f => ({ ...f, anythingllm_host: e.target.value }))}
-                placeholder="e.g. http://127.0.0.1:3001"
+                placeholder="e.g. http://localhost:3001/api/openai"
                 className="w-full px-3 py-2 rounded-lg text-sm font-mono"
                 style={{
                   background: 'var(--bg-overlay)', color: 'var(--text-primary)',

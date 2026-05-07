@@ -10,6 +10,10 @@
 #   bash build.sh --pdf        → build PDF-extraction microservices (mineru, docling, pandoc)
 #   bash build.sh --services   → build all OCR microservices (--ocr + --pdf)
 #   bash build.sh backend      → build a specific compose service
+#
+# Optional AI backends (pre-built images — no build step):
+#   docker compose --profile anythingllm up -d   → AnythingLLM (local, no GPU, all data stays on-machine)
+#   docker compose --profile vllm up -d          → vLLM GPU inference server (GPU required)
 # ─────────────────────────────────────────────────────────────────────────────
 #
 # NOTE: We intentionally use DOCKER_BUILDKIT=1 docker build (the built-in

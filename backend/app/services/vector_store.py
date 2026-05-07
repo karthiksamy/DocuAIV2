@@ -163,31 +163,35 @@ def ensure_schema() -> None:
             # app_settings — singleton row for application configuration
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS app_settings (
-                    id                      INTEGER PRIMARY KEY DEFAULT 1,
-                    app_name                VARCHAR(100) NOT NULL DEFAULT 'DocuAI',
-                    tagline                 VARCHAR(255),
-                    logo_url                VARCHAR(500),
-                    favicon_url             VARCHAR(500),
-                    primary_color           VARCHAR(20) NOT NULL DEFAULT '#7C6AF5',
-                    support_email           VARCHAR(255),
-                    password_expiry_days    INTEGER NOT NULL DEFAULT 90,
-                    default_model           VARCHAR(200),
-                    embedding_model         VARCHAR(200),
-                    chunk_size              INTEGER NOT NULL DEFAULT 1000,
-                    chunk_overlap           INTEGER NOT NULL DEFAULT 200,
-                    embed_dim               INTEGER NOT NULL DEFAULT 768,
-                    chunking_strategy       VARCHAR(20) NOT NULL DEFAULT 'recursive',
-                    ocr_engine              VARCHAR(50) NOT NULL DEFAULT 'easyocr',
-                    llm_context_size        INTEGER NOT NULL DEFAULT 8192,
-                    system_prompt           TEXT,
-                    llm_correction_enabled  BOOLEAN NOT NULL DEFAULT FALSE,
-                    chat_backend            VARCHAR(20) NOT NULL DEFAULT 'ollama',
-                    embedding_backend       VARCHAR(20) NOT NULL DEFAULT 'ollama',
-                    correction_backend      VARCHAR(20) NOT NULL DEFAULT 'ollama',
-                    vllm_host               VARCHAR(500),
-                    vllm_chat_model         VARCHAR(200),
-                    vllm_embedding_model    VARCHAR(200),
-                    updated_at              TIMESTAMPTZ,
+                    id                        INTEGER PRIMARY KEY DEFAULT 1,
+                    app_name                  VARCHAR(100) NOT NULL DEFAULT 'DocuAI',
+                    tagline                   VARCHAR(255),
+                    logo_url                  VARCHAR(500),
+                    favicon_url               VARCHAR(500),
+                    primary_color             VARCHAR(20) NOT NULL DEFAULT '#7C6AF5',
+                    support_email             VARCHAR(255),
+                    password_expiry_days      INTEGER NOT NULL DEFAULT 90,
+                    default_model             VARCHAR(200),
+                    embedding_model           VARCHAR(200),
+                    chunk_size                INTEGER NOT NULL DEFAULT 1000,
+                    chunk_overlap             INTEGER NOT NULL DEFAULT 200,
+                    embed_dim                 INTEGER NOT NULL DEFAULT 768,
+                    chunking_strategy         VARCHAR(20) NOT NULL DEFAULT 'recursive',
+                    ocr_engine                VARCHAR(50) NOT NULL DEFAULT 'easyocr',
+                    llm_context_size          INTEGER NOT NULL DEFAULT 8192,
+                    system_prompt             TEXT,
+                    llm_correction_enabled    BOOLEAN NOT NULL DEFAULT FALSE,
+                    chat_backend              VARCHAR(20) NOT NULL DEFAULT 'ollama',
+                    embedding_backend         VARCHAR(20) NOT NULL DEFAULT 'ollama',
+                    correction_backend        VARCHAR(20) NOT NULL DEFAULT 'ollama',
+                    vllm_host                 VARCHAR(500),
+                    vllm_chat_model           VARCHAR(200),
+                    vllm_embedding_model      VARCHAR(200),
+                    anythingllm_host          VARCHAR(500),
+                    anythingllm_api_key       VARCHAR(500),
+                    anythingllm_chat_model    VARCHAR(200),
+                    anythingllm_embedding_model VARCHAR(200),
+                    updated_at                TIMESTAMPTZ,
                     CONSTRAINT app_settings_singleton CHECK (id = 1)
                 );
             """)
@@ -220,6 +224,15 @@ def ensure_schema() -> None:
                     ADD COLUMN IF NOT EXISTS vllm_host VARCHAR(500),
                     ADD COLUMN IF NOT EXISTS vllm_chat_model VARCHAR(200),
                     ADD COLUMN IF NOT EXISTS vllm_embedding_model VARCHAR(200);
+            """)
+
+            # Migrate app_settings — add AnythingLLM backend columns if missing
+            cur.execute("""
+                ALTER TABLE app_settings
+                    ADD COLUMN IF NOT EXISTS anythingllm_host VARCHAR(500),
+                    ADD COLUMN IF NOT EXISTS anythingllm_api_key VARCHAR(500),
+                    ADD COLUMN IF NOT EXISTS anythingllm_chat_model VARCHAR(200),
+                    ADD COLUMN IF NOT EXISTS anythingllm_embedding_model VARCHAR(200);
             """)
 
     logger.info("pgvector schema ready", tables=[DOC_TABLE, WEB_TABLE])

@@ -54,8 +54,11 @@ Default admin credentials: `admin` / `Admin@1234!` — **change on first login**
     ┌─────────────┴──────────────────┐
     │  PostgreSQL (pgvector) + Redis  │
     └─────────────────────────────────┘
-    │
-    Ollama  (runs on host — GPU-accelerated LLM + embeddings)
+
+  AI Backends (independently configurable per function)
+    Ollama        — host machine, GPU-accelerated (default for all)
+    vLLM          — optional GPU inference server  (--profile vllm)
+    AnythingLLM   — optional OpenAI-compatible API (--profile anythingllm)
 ```
 
 ### Document Processing Pipeline
@@ -99,13 +102,16 @@ Upload (any file type)
     │  Unicode NFC, ligature expansion, mojibake repair,
     │  soft-hyphen removal, hyphenated line-break joining
     │
-    ▼  Stage 4 — LLM OCR Correction (chunked, concurrent)
+    ▼  Stage 4 — LLM OCR Correction (optional, admin toggle)
     │  Fixes OCR substitutions: 0↔O, 1↔l, rn↔m, broken/merged words
+    │  Runs concurrently across chunks via configured correction backend
     │  Skipped for: native-text PDFs, DOCX, TXT, CSV
+    │  Skipped if: LLM Correction disabled in Admin → AI Settings
+    │  Backend: Ollama | vLLM | AnythingLLM (Admin → AI Backends)
     │
     ▼  Stage 5 — Chunk → Embed → pgvector Store
-       SentenceSplitter (512 chars, 100 overlap)
-       Ollama nomic-embed-text (768-dim)
+       SentenceSplitter (chunk size and overlap auto-tuned per model)
+       Embedding via configured embedding backend (Ollama / vLLM / AnythingLLM)
        PostgreSQL INSERT … ON CONFLICT DO UPDATE
 ```
 
@@ -114,9 +120,9 @@ Upload (any file type)
 | File / condition | S1 OCR | S2 Layout | S3 Norm | S4 LLM fix | S5 Store |
 |---|---|---|---|---|---|
 | PDF — native text (pdfminer probe passes) | ✗ | ✗ | ✓ | ✗ | ✓ |
-| PDF — text layer (Docling / MinerU succeeds) | Docling/MinerU | ✓ | ✓ | ✓ | ✓ |
-| PDF — scanned / image-only | ✓ (admin engine) | ✓ | ✓ | ✓ | ✓ |
-| Image (PNG, JPG …) | ✓ (admin engine) | ✓ | ✓ | ✓ | ✓ |
+| PDF — text layer (Docling / MinerU succeeds) | Docling/MinerU | ✓ | ✓ | ✓ if enabled | ✓ |
+| PDF — scanned / image-only | ✓ (admin engine) | ✓ | ✓ | ✓ if enabled | ✓ |
+| Image (PNG, JPG …) | ✓ (admin engine) | ✓ | ✓ | ✓ if enabled | ✓ |
 | DOCX, TXT, CSV, XLSX, HTML … | ✗ | ✗ | ✓ | ✗ | ✓ |
 
 ### Stack
@@ -128,9 +134,10 @@ Upload (any file type)
 | Backend | FastAPI (Python 3.10) + SQLAlchemy async |
 | Database | PostgreSQL 16 (`pgvector/pgvector:pg16`) |
 | Vector Store | pgvector — stored inside PostgreSQL |
-| AI / LLM (primary) | Ollama — llama3.2, mistral, deepseek-r1, qwen2.5, etc. |
-| AI / LLM (optional) | vLLM (high-throughput GPU server) or AnythingLLM (Generic OpenAI API) |
-| Embeddings | nomic-embed-text via Ollama, or any model via vLLM / AnythingLLM |
+| AI / Chat (default) | Ollama — llama3.2, mistral, deepseek-r1, qwen2.5, etc. |
+| AI / Chat (optional) | vLLM (GPU server) or AnythingLLM (OpenAI-compatible proxy) |
+| Embeddings | Configurable: Ollama / vLLM / AnythingLLM |
+| OCR Correction | Configurable: Ollama / vLLM / AnythingLLM (Stage 4) |
 | Cache / Queue | Redis 7 |
 | OCR — Default | Surya (predictor API, layout-aware, 90+ languages) |
 | OCR — Lightweight | Tesseract (automatic fallback when primary returns empty) |
@@ -233,6 +240,16 @@ chmod +x build.sh
 ./build.sh          # uses BuildKit cache — much faster on rebuilds
 ```
 
+**Optional AI backend images** (pre-built, no build step needed):
+
+```bash
+# AnythingLLM — local OpenAI-compatible proxy, no GPU required
+docker compose --profile anythingllm up -d
+
+# vLLM — high-throughput GPU inference server
+docker compose --profile vllm up -d
+```
+
 ### 5. Start
 
 ```bash
@@ -280,6 +297,7 @@ docker compose exec backend python -m app.bootstrap
 |---------|-----|
 | Web App | http://localhost |
 | API Docs | http://localhost/api/docs *(only when `DEBUG=True`)* |
+| AnythingLLM UI | http://localhost:3001 *(when --profile anythingllm is running)* |
 | PostgreSQL | localhost:5433 (internal — do not expose in production) |
 | Redis | localhost:6380 (internal — do not expose in production) |
 
@@ -311,23 +329,26 @@ docker compose exec backend python -m app.bootstrap
 
   What would you like to do?
 
-  1  🚀  Start — full stack (core + OCR + PDF)
-  2  ⚡  Start — core only
-  3  🔧  Start — core + OCR
-  4  ⏹   Stop  — all services
-  5  🔄  Restart
-  6  📋  View logs
-  7  🏗️  Build / Rebuild images
-  8  🖥️  Launch Desktop App
+  1  🚀  Start  — full stack  (core + OCR + PDF)
+  2  ⚡  Start  — core only   (db, redis, api, worker, web)
+  3  🔧  Start  — core + OCR  (adds surya, tesseract, easyocr, doctr)
+  4  🤖  Start  — AnythingLLM (local OpenAI-compatible chat, no GPU)
+  5  ⚙️   Start  — vLLM        (GPU inference server)
+  6  ⏹   Stop   — all services
+  7  🔄  Restart services
+  8  📋  View logs
+  9  🏗️  Build / Rebuild images
+  10 🖥️  Launch Desktop App
   0  ✖   Exit
 ```
 
 **CLI usage (non-interactive):**
 
 ```bash
-./docuai.sh start [full|core|ocr|pdf]
+./docuai.sh start [full|core|ocr|pdf|anythingllm|vllm]
 ./docuai.sh stop
-./docuai.sh restart [full|core|ocr|pdf]
+./docuai.sh stop [anythingllm|vllm]
+./docuai.sh restart [full|core|ocr|anythingllm|vllm]
 ./docuai.sh status
 ./docuai.sh logs [service-name]
 ./docuai.sh build
@@ -346,79 +367,90 @@ Services are grouped into profiles so you only start what you need:
 | `ocr` | core + svc-surya, svc-tesseract, svc-easyocr, svc-doctr | Scanned PDFs and images |
 | `pdf` | core + svc-docling, svc-mineru | Text-layer PDFs with layout |
 | `full` | all of the above + svc-pandoc | Full processing capability |
+| `anythingllm` | core + svc-anythingllm | Local OpenAI-compatible chat backend (no GPU) |
+| `vllm` | core + svc-vllm | GPU inference server (requires NVIDIA GPU) |
 
 ```bash
 # Examples
-docker compose up -d                          # core only
-docker compose --profile ocr up -d           # core + OCR
-docker compose --profile pdf up -d           # core + PDF
-docker compose --profile full up -d          # everything
+docker compose up -d                               # core only
+docker compose --profile ocr up -d                # core + OCR
+docker compose --profile pdf up -d                # core + PDF
+docker compose --profile full up -d               # everything
+docker compose --profile anythingllm up -d        # core + AnythingLLM
+docker compose --profile vllm up -d               # core + vLLM
 ```
 
 ---
 
-## Desktop App
+## AI Backend Configuration
 
-A lightweight Electron desktop uploader for uploading documents without going through the browser. Designed for scenarios where the web app hangs on large multi-PDF batches.
+Each AI function — **Chat & RAG**, **Embedding**, and **OCR Correction** — can independently use a different backend. This lets you offload workloads and avoid contention when, for example, Ollama is busy embedding during a large document upload.
 
-**Features:**
-- Login with the same credentials as the web app
-- File picker + drag-and-drop (PDF, DOCX, XLSX, images, and all other supported formats)
-- Per-file **tags** input + shared **Division / Category / Sub-category / Document Type** — same fields as the web app
-- **Sequential uploads** — files go one at a time, no browser hanging
-- Real-time status per file: Waiting → Uploading → Processing → **Indexed ✓**
-- Session enforcement: same token expiry, session extension (×4), and auto-logout as the web app
-- After upload, indexing continues in the background — the window can be closed
+### Backends
 
-**Run on Ubuntu:**
+| Backend | How to run | Best for |
+|---------|-----------|---------|
+| **Ollama** | Installed on host, always available | Default for all functions; embedding and correction |
+| **vLLM** | `docker compose --profile vllm up -d` | High-throughput GPU chat with HuggingFace models |
+| **AnythingLLM** | `docker compose --profile anythingllm up -d` | Isolating chat from embedding/OCR workloads; no GPU needed |
 
-```bash
-# From the DocuAI root
-./docuai.sh desktop
+### Recommended Split (avoids Ollama contention)
 
-# Or directly
-cd desktop
-./launch.sh           # installs Node.js and Electron dependencies on first run, then launches
+When a large document upload is running, Ollama handles embedding (Stage 5) and optionally OCR correction (Stage 4). Routing chat through a separate backend prevents timeout errors for users asking questions simultaneously.
+
+```
+Chat & RAG      → AnythingLLM  (separate process, isolated from upload workload)
+Embedding       → Ollama       (fast embedding model — nomic-embed-text)
+OCR Correction  → Ollama       (only runs during upload, if enabled)
 ```
 
-**Or from the management menu:** option `8 — 🖥️ Launch Desktop App`
+Configure in **Admin → AI Backends** after starting the relevant profile.
 
-**First-time setup (done automatically by `launch.sh`):**
-```bash
-# If running manually
-sudo apt-get install -y nodejs libgtk-3-0 libgbm1 libnss3 libasound2
-cd desktop
-npm install
-npm start
-```
+### Configuring AnythingLLM
+
+1. Start AnythingLLM: `docker compose --profile anythingllm up -d`
+2. Open http://localhost:3001 → create admin account → create a workspace
+3. In AnythingLLM **Settings → LLM Preference**, choose your LLM provider (native llama.cpp, a separate Ollama instance, or any OpenAI-compatible server)
+4. In DocuAI **Admin → AI Backends**:
+   - Set **Chat & RAG** → AnythingLLM
+   - Host URL: `http://localhost:3001/api/openai` *(always include the `/api/openai` path prefix)*
+   - API Key: generate one in AnythingLLM **Settings → API Keys**
+
+> **Note:** The host URL must include the full API path prefix.  
+> AnythingLLM: `http://localhost:3001/api/openai`  
+> Generic OpenAI-compatible server: `http://server:port/v1`
+
+### Configuring vLLM
+
+1. Set `VLLM_MODEL` in `.env` to your HuggingFace model ID (e.g. `Qwen/Qwen2.5-7B-Instruct`)
+2. Start vLLM: `docker compose --profile vllm up -d` (downloads the model on first run)
+3. In DocuAI **Admin → AI Backends**, set the desired function to vLLM and enter the model name
+
+### All-Ollama (default)
+
+No additional setup — Ollama is used for everything out of the box. All three functions default to `ollama` unless changed in Admin.
 
 ---
 
-## OCR Microservices
+## Document Chunk Editing
 
-Each OCR engine runs as a separate lightweight FastAPI container. The Celery worker calls them over HTTP — engine changes take effect immediately with no worker rebuild.
+Indexed document chunks can be viewed and edited directly from the Documents page:
 
-| Container | Profile | Health check |
-|-----------|---------|-------------|
-| `svc-surya` | ocr, full | `GET /health` |
-| `svc-tesseract` | ocr, full | `GET /health` |
-| `svc-easyocr` | ocr, full | `GET /health` |
-| `svc-doctr` | ocr, full | `GET /health` |
-| `svc-docling` | pdf, full | `GET /health` |
-| `svc-mineru` | pdf, full | `GET /health` |
-| `svc-pandoc` | full | `GET /health` |
+1. Open a document → click **View Chunks**
+2. Click the edit icon on any chunk to modify its text
+3. Click **Save** — the chunk is re-embedded and the vector store is updated immediately
 
-**Surya** uses the predictor API (`DetectionPredictor` / `RecognitionPredictor`) and auto-detects the installed version (≥0.13 predictor, 0.5–0.12 new API, 0.4.x old API).
-
-**Docling** is always tried first for PDFs with an embedded text layer. It is skipped for PDFs exceeding `DOCLING_MAX_PAGES` (default: 80) to avoid blocking.
-
-**MinerU** uses PyMuPDF for text-layer extraction — no config files or YOLO models required.
-
-**Tesseract** is the automatic per-page fallback — if the primary engine returns empty for a page, Tesseract retries it silently.
+If **LLM Correction** is enabled in **Admin → AI Settings**, the edited text is automatically passed through the correction LLM before saving, fixing any remaining OCR errors in the manual edit.
 
 ---
 
 ## Features
+
+### AI Backend Routing
+
+- Three functions (Chat, Embedding, OCR Correction) each have an independently configurable backend: Ollama, vLLM, or AnythingLLM
+- Switching backends takes effect immediately — no restart needed (settings are cached for 30 seconds)
+- Admin configures backends from **Admin → AI Backends**
 
 ### Multimodal Vision-Language Chat
 
@@ -442,6 +474,16 @@ Admins select the engine from **Admin → OCR Engine** — no restart needed. Th
 | **docTR** | Mindee end-to-end | Document OCR with bounding boxes |
 | **Qwen-VL** | Vision-language via Ollama | Complex layouts, formulas, tables |
 | **Mistral OCR** | Cloud API | High-accuracy cloud OCR (requires API key) |
+
+### LLM OCR Correction (Stage 4)
+
+An optional LLM pass that fixes common OCR character errors (0↔O, 1↔l, rn↔m, broken words) after the OCR stage. Toggle from **Admin → AI Settings → LLM Correction**.
+
+- Runs on: scanned PDFs, images
+- Skipped for: native-text PDFs, DOCX, TXT, CSV
+- Skipped automatically for documents exceeding `LLM_CORRECTION_MAX_CHARS` (default: ~20 pages)
+- Backend: configured independently in **Admin → AI Backends → OCR Correction**
+- Also applied when saving manual chunk edits (if enabled)
 
 ### API Gateway Protection
 
@@ -484,7 +526,7 @@ Query
   │
   ▼ Cross-encoder rerank  (ms-marco-MiniLM-L-6-v2)
   │
-  ▼ Top results → LLM context → Ollama streaming response
+  ▼ Top results → LLM context → streaming response (via configured chat backend)
 ```
 
 ### App Branding
@@ -508,8 +550,9 @@ All settings in `.env`:
 | `POSTGRES_HOST` | `db` | PostgreSQL host |
 | `POSTGRES_PORT` | `5432` | PostgreSQL internal port |
 | `OLLAMA_HOST` | `http://host.docker.internal:11434` | Ollama on host |
-| `DEFAULT_MODEL` | `llama3.2` | Default Ollama chat model |
-| `EMBEDDING_MODEL` | `nomic-embed-text` | Embedding model |
+| `OLLAMA_EMBED_HOST` | *(falls back to OLLAMA_HOST)* | Separate Ollama instance for embeddings (optional) |
+| `DEFAULT_MODEL` | `llama3.2` | Default Ollama chat / correction model |
+| `EMBEDDING_MODEL` | `nomic-embed-text` | Ollama embedding model |
 | `REDIS_URL` | `redis://redis:6379` | Redis service |
 | `SECRET_KEY` | — | JWT signing key — **minimum 32 random characters** |
 | `INTERNAL_API_TOKEN` | — | Nginx ↔ backend shared secret |
@@ -520,10 +563,16 @@ All settings in `.env`:
 | `DOCLING_MAX_PAGES` | `80` | Skip Docling for PDFs larger than this |
 | `MAX_UPLOAD_SIZE_MB` | `100` | Max file size per upload |
 | `UPLOAD_DIR` | `/app/uploads` | Upload storage path inside container |
+| `LLM_CORRECTION_MAX_CHARS` | `40000` | Max document size for Stage 4 LLM correction (~20 pages). Set to `0` to disable the limit. |
 | `HF_TOKEN` | — | HuggingFace token (for gated models) |
 | `MISTRAL_API_KEY` | — | Mistral API key (for Mistral OCR engine) |
 | `MISTRAL_OCR_MODEL` | `mistral-ocr-latest` | Mistral OCR model name |
 | `QWEN_VL_MODEL` | `qwen2.5vl:7b` | Qwen-VL model name in Ollama |
+| `VLLM_HOST` | `http://svc-vllm:8000` | vLLM container URL (internal Docker network) |
+| `VLLM_MODEL` | `Qwen/Qwen2.5-7B-Instruct` | HuggingFace model ID to load in vLLM |
+| `VLLM_MAX_MODEL_LEN` | `8192` | vLLM max context window (lower = less VRAM) |
+| `ANYTHINGLLM_HOST` | `http://svc-anythingllm:3001/api/openai` | AnythingLLM API URL — include `/api/openai` path prefix |
+| `ANYTHINGLLM_JWT_SECRET` | *(placeholder)* | AnythingLLM internal JWT secret — **change before deploy** |
 | `SURYA_SERVICE_URL` | `http://svc-surya:8000` | Surya microservice URL |
 | `TESSERACT_SERVICE_URL` | `http://svc-tesseract:8000` | Tesseract microservice URL |
 | `EASYOCR_SERVICE_URL` | `http://svc-easyocr:8000` | EasyOCR microservice URL |
@@ -531,7 +580,6 @@ All settings in `.env`:
 | `DOCLING_SERVICE_URL` | `http://svc-docling:8000` | Docling microservice URL |
 | `MINERU_SERVICE_URL` | `http://svc-mineru:8000` | MinerU microservice URL |
 | `PANDOC_SERVICE_URL` | `http://svc-pandoc:8000` | Pandoc microservice URL |
-| `FRONTEND_URL` | `http://localhost:3000` | CORS allowed origin |
 | `ADMIN_USERNAME` | `admin` | First-boot admin username |
 | `ADMIN_EMAIL` | `admin@docuai.local` | First-boot admin email |
 | `ADMIN_PASSWORD` | `Admin@1234!` | First-boot admin password — **change immediately** |
@@ -541,6 +589,7 @@ All settings in `.env`:
 ```bash
 python -c "import secrets; print(secrets.token_urlsafe(32))"   # SECRET_KEY
 python -c "import secrets; print(secrets.token_urlsafe(32))"   # INTERNAL_API_TOKEN
+python -c "import secrets; print(secrets.token_urlsafe(32))"   # ANYTHINGLLM_JWT_SECRET
 ```
 
 After updating `.env`:
@@ -598,30 +647,30 @@ DocuAI/
 │       ├── core/
 │       │   ├── config.py            Settings (reads .env)
 │       │   ├── database.py          Async SQLAlchemy
-│       │   ├── runtime_config.py    30s-cached DB reader (OCR engine, model names)
+│       │   ├── runtime_config.py    30s-cached DB reader (backends, models, OCR engine)
 │       │   ├── redis_client.py      Redis connection + JTI blocklist
 │       │   └── security.py         JWT + bcrypt + session extension logic
 │       ├── models/
 │       │   ├── user.py
 │       │   ├── document.py          Document + Chat + Division + Category models
-│       │   └── settings.py          AppSettings (branding + OCR engine)
+│       │   └── settings.py          AppSettings (branding, OCR engine, AI backends)
 │       ├── api/
 │       │   ├── auth.py              Login, logout, extend-session, /me
-│       │   ├── documents.py         Upload, list, delete, reindex
+│       │   ├── documents.py         Upload, list, delete, reindex, chunk edit (with LLM correction)
 │       │   ├── chat.py              Streaming RAG chat + sessions
 │       │   ├── divisions.py         Divisions + categories + subcategories
 │       │   ├── users.py             Profile + self-service password change
 │       │   ├── admin.py             Admin CRUD — users, divisions, categories
-│       │   └── settings.py          Branding + OCR engine selection
+│       │   └── settings.py          Branding + OCR engine + AI backend selection
 │       └── services/
-│           ├── document_processor.py  5-stage pipeline orchestration
+│           ├── document_processor.py  5-stage pipeline + Stage 4 LLM correction (Ollama/vLLM/AnythingLLM)
 │           ├── ocr_client.py          HTTP client for all OCR microservices
 │           ├── extractor.py           Per-format text extractors
-│           ├── embedding.py           Ollama embedding client
-│           ├── vector_store.py        pgvector layer
+│           ├── embedding.py           Embedding client (Ollama / vLLM / AnythingLLM)
+│           ├── vector_store.py        pgvector layer (chunk store + update + search)
 │           ├── pdf_service.py         Indexing entry + hybrid search
 │           ├── web_search.py          Web chunk indexing + search
-│           └── ai_service.py          RAG stream (query rewrite + Ollama)
+│           └── ai_service.py          RAG stream — query rewrite + chat (Ollama / vLLM / AnythingLLM)
 │
 └── frontend/
     ├── Dockerfile
@@ -630,7 +679,7 @@ DocuAI/
         ├── store/
         │   ├── authStore.ts          Zustand auth state
         │   ├── themeStore.ts
-        │   └── settingsStore.ts      App branding state
+        │   └── settingsStore.ts      App settings + AI backend state
         ├── services/
         │   └── api.ts                Axios client + 401 interceptor
         ├── components/
@@ -638,9 +687,9 @@ DocuAI/
         │   └── SessionTimeoutManager.tsx  Warning modal + extend-session
         └── pages/
             ├── LoginPage.tsx
-            ├── DocumentsPage.tsx     Upload with Division/Category/Tags
+            ├── DocumentsPage.tsx     Upload, chunk viewer + inline editor
             ├── ChatPage.tsx          Scoped RAG chat
-            └── AdminPage.tsx         Users · Divisions · Branding · OCR Engine
+            └── AdminPage.tsx         Users · Divisions · Branding · OCR Engine · AI Backends
 ```
 
 ---
@@ -664,6 +713,11 @@ DocuAI/
 ./build.sh worker
 sudo docker compose build svc-surya  # rebuild one microservice
 
+# ── AI Backend Profiles ───────────────────────────────────────────────────────
+docker compose --profile anythingllm up -d    # start AnythingLLM (no GPU needed)
+docker compose --profile vllm up -d           # start vLLM GPU server
+docker compose --profile anythingllm stop     # stop AnythingLLM only
+
 # ── Database ──────────────────────────────────────────────────────────────────
 docker exec -it docuai_postgres psql -U docuai -d docuai
 docker exec -it docuai_postgres psql -U docuai -d docuai -c "\dt"
@@ -672,12 +726,17 @@ docker exec -it docuai_postgres psql -U docuai -d docuai -c "\dt"
 docker exec -it docuai_postgres psql -U docuai -d docuai \
   -c "SELECT COUNT(*), metadata->>'filename' FROM document_chunks GROUP BY 2;"
 
+# Check active backends
+docker exec -it docuai_postgres psql -U docuai -d docuai \
+  -c "SELECT chat_backend, embedding_backend, correction_backend, llm_correction_enabled FROM app_settings WHERE id = 1;"
+
 # Check active OCR engine
 docker exec -it docuai_postgres psql -U docuai -d docuai \
   -c "SELECT ocr_engine FROM app_settings WHERE id = 1;"
 
 # ── Worker / OCR ──────────────────────────────────────────────────────────────
 docker compose logs -f worker | grep "Stage 1:"         # see which engine ran
+docker compose logs -f worker | grep "Stage 4:"         # LLM correction status
 docker compose logs -f worker | grep "Stage 1: page done"
 docker compose exec worker nvidia-smi                   # GPU check
 
@@ -693,6 +752,10 @@ curl http://localhost:8001/health    # adjust port per container mapping
 # ── Ollama (host) ─────────────────────────────────────────────────────────────
 ollama list
 ollama pull llama3.2
+
+# ── AnythingLLM ───────────────────────────────────────────────────────────────
+docker compose logs svc-anythingllm   # check startup logs
+curl http://localhost:3001/api/ping   # health check
 ```
 
 ---
@@ -733,10 +796,15 @@ cp data/postgres.enc /backup/postgres-$(date +%Y%m%d).enc
 | Surya crash-looping | Check logs: `./docuai.sh logs svc-surya` — ensure GPU memory is available |
 | MinerU returns empty | Expected for scanned PDFs — PyMuPDF only extracts the text layer; per-page OCR runs instead |
 | Docling timeout on large PDFs | Increase `DOCLING_MAX_PAGES` or reduce it to skip Docling for large files |
-| OCR producing empty pages | Primary engine returned nothing; Tesseract fallback ran. Check `docker compose logs worker | grep "fallback"` |
+| OCR producing empty pages | Primary engine returned nothing; Tesseract fallback ran. Check `docker compose logs worker \| grep "fallback"` |
 | `PermissionError at /app/models/huggingface` | `data/huggingface` owned by root — fix: `docker run --rm -v "$(pwd)/data/huggingface:/fix" --user root --entrypoint sh redis:7-alpine -c "chown -R 1000:1000 /fix"` |
 | GPU not detected in worker | Install NVIDIA Container Toolkit: `sudo nvidia-ctk runtime configure --runtime=docker` |
 | Ollama not reachable | Use `OLLAMA_HOST=http://host.docker.internal:11434` — `localhost` resolves to container |
+| Ollama errors during upload + chat | Route chat to AnythingLLM or vLLM (Admin → AI Backends) so embedding and chat don't compete |
+| AnythingLLM not reachable from DocuAI | Ensure `ANYTHINGLLM_HOST` includes the path prefix: `http://svc-anythingllm:3001/api/openai` |
+| AnythingLLM chat returns 401 | Generate an API key in AnythingLLM Settings → API Keys and enter it in Admin → AI Backends |
+| vLLM fails to start | Check `docker compose logs svc-vllm` — ensure `VLLM_MODEL` is set and GPU has enough VRAM |
+| Stage 4 LLM correction skipped | Enable it in Admin → AI Settings; also check `LLM_CORRECTION_MAX_CHARS` — document may be too large |
 | Redis `vm.overcommit_memory` warning | `sudo sysctl -w vm.overcommit_memory=1` + add to `/etc/sysctl.conf` |
 | Session expires mid-upload (desktop) | Use the "Extend +15 min" button in the session warning — up to 4 extensions |
 | Desktop app won't open (Linux) | Run `export DISPLAY=:0 && ./desktop/launch.sh` or install WSLg |
@@ -759,6 +827,7 @@ See [SECURITY.md](SECURITY.md) for the full security posture and hardening check
    ```bash
    python -c "import secrets; print(secrets.token_urlsafe(32))"   # → SECRET_KEY
    python -c "import secrets; print(secrets.token_urlsafe(32))"   # → INTERNAL_API_TOKEN
+   python -c "import secrets; print(secrets.token_urlsafe(32))"   # → ANYTHINGLLM_JWT_SECRET
    ```
 2. Set strong `POSTGRES_PASSWORD` and `ADMIN_PASSWORD` in `.env`
 3. Add `.env` to `.gitignore`
@@ -767,6 +836,7 @@ See [SECURITY.md](SECURITY.md) for the full security posture and hardening check
 6. Keep `DEBUG=False` in `.env`
 7. Set `password_expiry_days` in **Admin → Branding & Security** (recommended: 90 days)
 8. Change the default admin password immediately after first login
+9. Set `ANYTHINGLLM_JWT_SECRET` to a random string before starting AnythingLLM
 
 ---
 
@@ -777,5 +847,6 @@ See [SECURITY.md](SECURITY.md) for the full security posture and hardening check
 3. **Increase concurrency** — add `--concurrency=4` to the Celery command in `docker-compose.yml`
 4. **GPU acceleration** — Surya, EasyOCR, docTR, and YOLOv8 use CUDA automatically
 5. **Larger LLM** — use `llama3.1:70b` for best quality (requires 40 GB+ RAM)
-6. **pgvector tuning** — increase HNSW `ef_construction` and `m` for large datasets
-7. **Engine per batch** — change the OCR engine from Admin Panel between upload batches (e.g. Surya for multi-column, Tesseract for clean printed)
+6. **Separate chat from embedding** — run AnythingLLM for chat (`--profile anythingllm`) and keep Ollama for embeddings to eliminate contention during uploads
+7. **pgvector tuning** — increase HNSW `ef_construction` and `m` for large datasets
+8. **Engine per batch** — change the OCR engine from Admin Panel between upload batches (e.g. Surya for multi-column, Tesseract for clean printed)

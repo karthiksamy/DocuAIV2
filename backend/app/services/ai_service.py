@@ -964,8 +964,8 @@ async def chat_stream(
             any_model = _runtime_cfg.anythingllm_chat_model or model
             host = _runtime_cfg.anythingllm_host.rstrip('/')
             api_key = _runtime_cfg.anythingllm_api_key or ""
-            # Some AnythingLLM endpoints use /api/v1/openai/chat/completions or /v1/chat/completions
-            url = f"{host}/v1/chat/completions"
+            # host already includes the API prefix, e.g. http://svc-anythingllm:3001/api/openai
+            url = f"{host}/chat/completions"
             headers = {}
             if api_key:
                 headers["Authorization"] = f"Bearer {api_key}"
