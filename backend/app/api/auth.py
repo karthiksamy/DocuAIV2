@@ -2,8 +2,10 @@ from datetime import datetime, timezone, timedelta
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, or_
 from pydantic import BaseModel
+
+import hashlib
 
 from app.core.database import get_db
 from app.core.security import (
@@ -18,6 +20,15 @@ from app.models.settings import AppSettings
 router = APIRouter()
 
 SESSION_EXTENSION_MINUTES = 15
+
+
+def _verify_login_password(received: str, stored_hash: str) -> bool:
+    """
+    Frontend always sends sha512(plain); stored = bcrypt(sha512(plain)).
+    Legacy accounts (created before sha512 was added) stored bcrypt(plain) and
+    cannot be verified this way — admin must reset their password.
+    """
+    return verify_password(received, stored_hash)
 
 
 class TokenResponse(BaseModel):
@@ -47,11 +58,13 @@ async def login(
     db: AsyncSession = Depends(get_db),
 ):
     result = await db.execute(
-        select(User).where(User.username == form_data.username)
+        select(User).where(
+            or_(User.username == form_data.username, User.email == form_data.username)
+        )
     )
     user = result.scalar_one_or_none()
 
-    if not user or not verify_password(form_data.password, user.hashed_password):
+    if not user or not _verify_login_password(form_data.password, user.hashed_password):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect username or password",
