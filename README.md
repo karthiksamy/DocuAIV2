@@ -6,20 +6,42 @@ A production-ready, fully local AI-powered document analysis and chat platform. 
 
 ## Quick Start
 
-```bash
-# Start the full stack (interactive menu)
-./docuai.sh
+> **New system?** `docuai.sh` requires Docker images to already be built. Run `build.sh` once first, then use `docuai.sh` for all day-to-day management.
 
-# Or directly
-./docuai.sh start          # full stack (core + OCR + PDF services)
-./docuai.sh start core     # core only  (db, redis, api, worker, web)
-./docuai.sh start ocr      # core + OCR microservices
+### Step 1 — Build (run once on a new machine)
+
+```bash
+chmod +x build.sh
+
+# Auto-detects GPU or CPU, checks requirements, builds all images + pulls Ollama models
+bash build.sh --all
+```
+
+`build.sh --all` does everything in order:
+- Checks system requirements (Docker, RAM, disk, GPU)
+- Builds the GPU base image (GPU machines only)
+- Builds backend, worker, and frontend images
+- Builds all OCR and PDF microservice images
+- Builds the Electron desktop app installer
+- Installs Ollama and pulls required models (`llama3.2`, `nomic-embed-text`)
+
+### Step 2 — Start (everyday use)
+
+```bash
+chmod +x docuai.sh
+
+./docuai.sh              # interactive menu
+./docuai.sh start        # full stack (core + OCR + PDF services)
+./docuai.sh start core   # core only  (db, redis, api, worker, web)
+./docuai.sh start ocr    # core + OCR microservices
 ./docuai.sh stop
 ./docuai.sh status
 ```
 
 Open **http://localhost** in your browser.  
 Default admin credentials: `admin` / `Admin@1234!` — **change on first login**.
+
+> **Rebuild needed?** Only re-run `build.sh` when you update the code or change dependencies. Day-to-day start/stop always uses `docuai.sh`.
 
 ---
 
