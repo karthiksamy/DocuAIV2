@@ -918,6 +918,9 @@ function AiBackendsPanel() {
     llamacpp_embedding_model: s.llamacpp_embedding_model || '',
     default_model: s.default_model || '',
     embedding_model: s.embedding_model || '',
+    chunk_size: s.chunk_size || 500,
+    chunk_overlap: s.chunk_overlap || 50,
+    llm_context_size: s.llm_context_size || 4096,
   })
 
   const [form, setForm] = useState(() => buildForm(settings))
@@ -936,8 +939,8 @@ function AiBackendsPanel() {
     () => modelsApi.installed().then((r: any) => r.data.models),
     { staleTime: 30000 }
   )
-  const chatModels = installed.filter((m: any) => m.category !== 'embedding')
-  const embeddingModels = installed.filter((m: any) => m.category === 'embedding')
+  const chatModels = installed
+  const embeddingModels = installed
 
   const [pullModelName, setPullModelName] = useState('')
   const [pulling, setPulling] = useState(false)
@@ -1033,6 +1036,9 @@ function AiBackendsPanel() {
         llamacpp_embedding_model: form.llamacpp_embedding_model.trim() || null,
         default_model: form.default_model.trim() || undefined,
         embedding_model: form.embedding_model.trim() || undefined,
+        chunk_size: form.chunk_size,
+        chunk_overlap: form.chunk_overlap,
+        llm_context_size: form.llm_context_size,
       } as any)
       setSettings(res.data)
       toast.success('AI backend settings saved')
@@ -1111,6 +1117,61 @@ function AiBackendsPanel() {
           value={form.correction_backend}
           onChange={v => setForm(f => ({ ...f, correction_backend: v }))}
         />
+      </div>
+
+      {/* Advanced AI Settings */}
+      <div className="rounded-xl p-6 elevated" style={{ border: '1px solid var(--border-subtle)' }}>
+        <h3 className="text-sm font-semibold mb-4" style={{ color: 'var(--text-primary)' }}>Vector Index & Context Settings</h3>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div>
+            <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+              Chunk Size <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>(tokens)</span>
+            </label>
+            <input
+              type="number"
+              value={form.chunk_size}
+              onChange={e => setForm(f => ({ ...f, chunk_size: parseInt(e.target.value) || 500 }))}
+              className="w-full px-3 py-2 rounded-lg text-sm"
+              style={{
+                background: 'var(--bg-overlay)', color: 'var(--text-primary)',
+                border: '1px solid var(--border)', outline: 'none',
+              }}
+            />
+            <p className="text-[10px] mt-1" style={{ color: 'var(--text-muted)' }}>Max tokens per document chunk.</p>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+              Chunk Overlap <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>(tokens)</span>
+            </label>
+            <input
+              type="number"
+              value={form.chunk_overlap}
+              onChange={e => setForm(f => ({ ...f, chunk_overlap: parseInt(e.target.value) || 50 }))}
+              className="w-full px-3 py-2 rounded-lg text-sm"
+              style={{
+                background: 'var(--bg-overlay)', color: 'var(--text-primary)',
+                border: '1px solid var(--border)', outline: 'none',
+              }}
+            />
+            <p className="text-[10px] mt-1" style={{ color: 'var(--text-muted)' }}>Overlap to preserve context across chunks.</p>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+              LLM Context Size <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>(tokens)</span>
+            </label>
+            <input
+              type="number"
+              value={form.llm_context_size}
+              onChange={e => setForm(f => ({ ...f, llm_context_size: parseInt(e.target.value) || 4096 }))}
+              className="w-full px-3 py-2 rounded-lg text-sm"
+              style={{
+                background: 'var(--bg-overlay)', color: 'var(--text-primary)',
+                border: '1px solid var(--border)', outline: 'none',
+              }}
+            />
+            <p className="text-[10px] mt-1" style={{ color: 'var(--text-muted)' }}>Max context window for the Chat LLM.</p>
+          </div>
+        </div>
       </div>
 
       {/* Ollama Local Config */}

@@ -596,8 +596,14 @@ function CustomPullModal({ onPull, onClose }: { onPull: (name: string) => void; 
 export default function ModelsPage() {
   const [activeHub, setActiveHub] = useState<HubTab>('ollama')
   const [search, setSearch] = useState('')
+  const [debouncedSearch, setDebouncedSearch] = useState('')
   const [categoryFilter, setCategoryFilter] = useState('all')
   const [showCustom, setShowCustom] = useState(false)
+  
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(search.trim()), 400)
+    return () => clearTimeout(t)
+  }, [search])
   const [pullStates, setPullStates] = useState<PullState>({})
   const [savingModelConfig, setSavingModelConfig] = useState(false)
   const [vllmStatus, setVllmStatus] = useState<{ running: boolean; models: string[]; host: string; error?: string } | null>(null)
@@ -612,12 +618,14 @@ export default function ModelsPage() {
     useQuery(['models-installed'], () => api.get('/models/installed').then(r => r.data.models as ModelMeta[]))
 
   const { data: ollamaModels = [], isLoading: loadingOllama } =
-    useQuery(['models-recommended', 'ollama'], () =>
-      api.get('/models/recommended?hub=ollama').then(r => r.data.models as ModelMeta[]))
+    useQuery(['models-hub', 'ollama', debouncedSearch], () =>
+      api.get(`/models/hub/ollama?query=${encodeURIComponent(debouncedSearch)}&limit=100`).then(r => r.data.models as ModelMeta[]),
+      { keepPreviousData: true })
 
   const { data: hfModels = [], isLoading: loadingHF } =
-    useQuery(['models-recommended', 'huggingface'], () =>
-      api.get('/models/recommended?hub=huggingface').then(r => r.data.models as ModelMeta[]))
+    useQuery(['models-hub', 'huggingface', debouncedSearch], () =>
+      api.get(`/models/hub/huggingface?query=${encodeURIComponent(debouncedSearch)}&limit=100`).then(r => r.data.models as ModelMeta[]),
+      { keepPreviousData: true })
 
   const installedList = installed as ModelMeta[]
   const installedNames = new Set(installedList.map(m => m.name))
@@ -713,34 +721,15 @@ export default function ModelsPage() {
   // Auto-fill chunk params when chat model changes
   const handleDefaultModelChange = async (modelName: string) => {
     setModelConfig(c => ({ ...c, default_model: modelName }))
-    if (!modelName) return
-    try {
-      const res = await api.get(`/models/defaults/${encodeURIComponent(modelName)}`)
-      setModelConfig(c => ({
-        ...c,
-        default_model: modelName,
-        chunk_size: res.data.chunk_size,
-        chunk_overlap: res.data.chunk_overlap,
-        chunking_strategy: res.data.chunking_strategy,
-      }))
-    } catch { /* keep current */ }
   }
 
-  // Auto-fill chunk params when embedding model changes (derived from embed context length)
+  // Fetch max chunk size for validation when embedding model changes
   const handleEmbeddingModelChange = async (modelName: string) => {
     setModelConfig(c => ({ ...c, embedding_model: modelName }))
     if (!modelName) return
     try {
       const res = await api.get(`/models/defaults/${encodeURIComponent(modelName)}`)
       setEmbedMaxChunkSize(res.data.max_chunk_size ?? null)
-      setModelConfig(c => ({
-        ...c,
-        embedding_model: modelName,
-        chunk_size: res.data.chunk_size,
-        chunk_overlap: res.data.chunk_overlap,
-        chunking_strategy: res.data.chunking_strategy,
-        llm_context_size: res.data.context_length ?? c.llm_context_size,
-      }))
     } catch { /* keep current */ }
   }
 

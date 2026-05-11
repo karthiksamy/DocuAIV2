@@ -210,10 +210,8 @@ async def update_settings(
         new_default = data.default_model.strip() or None
         if new_default != (s.default_model or app_config.DEFAULT_MODEL):
             s.default_model = new_default
-            s.chunk_size, s.chunk_overlap = runtime_cfg.chunk_settings_for_model(new_default)
         elif new_default is None:
             s.default_model = None
-            s.chunk_size, s.chunk_overlap = runtime_cfg.chunk_settings_for_model(app_config.DEFAULT_MODEL)
 
     if data.embedding_model is not None:
         new_embedding = data.embedding_model.strip() or None

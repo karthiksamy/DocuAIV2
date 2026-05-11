@@ -32,10 +32,10 @@ logger = structlog.get_logger()
 
 # Configurable batch size — Ollama and vLLM both handle 128+ texts per call.
 # Larger batches = fewer HTTP round-trips = faster embedding.
-EMBED_BATCH_SIZE = int(os.getenv("EMBED_BATCH_SIZE", "128"))
+EMBED_BATCH_SIZE = int(os.getenv("EMBED_BATCH_SIZE", "64"))
 
 # Max concurrent embedding requests (avoid overwhelming the GPU)
-EMBED_CONCURRENCY = int(os.getenv("EMBED_CONCURRENCY", "4"))
+EMBED_CONCURRENCY = int(os.getenv("EMBED_CONCURRENCY", "2"))
 
 def _initial_truncate(text: str) -> str:
     """
