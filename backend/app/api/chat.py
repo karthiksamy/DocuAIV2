@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from pydantic import BaseModel
 from datetime import datetime
+import asyncio
 
 
 from app.core.database import get_db
@@ -116,6 +117,14 @@ class ChatRequest(BaseModel):
     message: str
     model: Optional[str] = None
     image: Optional[str] = None
+
+
+class ChatFeedbackRequest(BaseModel):
+    session_id: int
+    question: str
+    answer: str
+    is_like: bool
+    remarks: Optional[str] = None
 
 
 class SessionResponse(BaseModel):
@@ -467,3 +476,44 @@ async def stream_chat(
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@router.post("/feedback", status_code=200)
+async def submit_feedback(
+    request: ChatFeedbackRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if not request.is_like and request.remarks:
+        session_result = await db.execute(
+            select(ChatSession).where(ChatSession.id == request.session_id, ChatSession.user_id == current_user.id)
+        )
+        session = session_result.scalar_one_or_none()
+        
+        doc_id = str(session.document_id) if session and session.document_id else None
+        div_id = str(session.division_id) if session and session.division_id else None
+        cat_id = str(session.category_id) if session and session.category_id else None
+        subcat_id = str(session.subcategory_id) if session and session.subcategory_id else None
+
+        def do_upsert():
+            from app.services.vector_store import upsert_chunks, DOC_TABLE
+            import uuid
+            
+            chunk_text = f"Question: {request.question}\nCorrect Answer / Remarks: {request.remarks}"
+            chunk_id = f"feedback_{current_user.id}_{uuid.uuid4().hex[:8]}"
+            metadata = {
+                "type": "user_feedback",
+                "owner_id": str(current_user.id),
+                "filename": "User Feedback / Corrections",
+                "doc_type": "feedback"
+            }
+            if doc_id: metadata["document_id"] = doc_id
+            if div_id: metadata["division_id"] = div_id
+            if cat_id: metadata["category_id"] = cat_id
+            if subcat_id: metadata["subcategory_id"] = subcat_id
+
+            upsert_chunks(DOC_TABLE, [chunk_text], [chunk_id], [metadata])
+            
+        await asyncio.to_thread(do_upsert)
+
+    return {"message": "Feedback submitted successfully"}

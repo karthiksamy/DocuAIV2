@@ -64,6 +64,9 @@ class _RuntimeConfig:
                         "chat_backend, embedding_backend, correction_backend, "
                         "vllm_host, vllm_chat_model, vllm_embedding_model, "
                         "anythingllm_host, anythingllm_api_key, anythingllm_chat_model, anythingllm_embedding_model, "
+                        "localai_host, localai_api_key, localai_chat_model, localai_embedding_model, "
+                        "lmstudio_host, lmstudio_api_key, lmstudio_chat_model, lmstudio_embedding_model, "
+                        "llamacpp_host, llamacpp_chat_model, llamacpp_embedding_model, "
                         "reranker_model "
                         "FROM app_settings WHERE id = 1"
                     )
@@ -145,17 +148,17 @@ class _RuntimeConfig:
 
     @property
     def chat_backend(self) -> str:
-        """Which backend handles chat: 'ollama' | 'vllm' | 'anythingllm'"""
+        """Which backend handles chat: 'ollama'|'vllm'|'anythingllm'|'localai'|'lmstudio'|'llamacpp'"""
         return self._get().get("chat_backend") or "ollama"
 
     @property
     def embedding_backend(self) -> str:
-        """Which backend handles embeddings: 'ollama' | 'vllm' | 'anythingllm'"""
+        """Which backend handles embeddings: 'ollama'|'vllm'|'anythingllm'|'localai'|'lmstudio'|'llamacpp'"""
         return self._get().get("embedding_backend") or "ollama"
 
     @property
     def correction_backend(self) -> str:
-        """Which backend handles LLM OCR correction: 'ollama' | 'vllm' | 'anythingllm'"""
+        """Which backend handles LLM OCR correction: 'ollama'|'vllm'|'anythingllm'|'localai'|'lmstudio'|'llamacpp'"""
         return self._get().get("correction_backend") or "ollama"
 
     @property
@@ -186,6 +189,56 @@ class _RuntimeConfig:
     @property
     def anythingllm_embedding_model(self) -> str:
         return self._get().get("anythingllm_embedding_model") or ""
+
+    # ── LocalAI ───────────────────────────────────────────────────────────────
+    @property
+    def localai_host(self) -> str:
+        v = self._get().get("localai_host")
+        return (v or "").strip() or env_cfg.LOCALAI_HOST
+
+    @property
+    def localai_api_key(self) -> str:
+        return self._get().get("localai_api_key") or ""
+
+    @property
+    def localai_chat_model(self) -> str:
+        return self._get().get("localai_chat_model") or ""
+
+    @property
+    def localai_embedding_model(self) -> str:
+        return self._get().get("localai_embedding_model") or ""
+
+    # ── LM Studio ─────────────────────────────────────────────────────────────
+    @property
+    def lmstudio_host(self) -> str:
+        v = self._get().get("lmstudio_host")
+        return (v or "").strip() or env_cfg.LMSTUDIO_HOST
+
+    @property
+    def lmstudio_api_key(self) -> str:
+        return self._get().get("lmstudio_api_key") or ""
+
+    @property
+    def lmstudio_chat_model(self) -> str:
+        return self._get().get("lmstudio_chat_model") or ""
+
+    @property
+    def lmstudio_embedding_model(self) -> str:
+        return self._get().get("lmstudio_embedding_model") or ""
+
+    # ── llama.cpp server ──────────────────────────────────────────────────────
+    @property
+    def llamacpp_host(self) -> str:
+        v = self._get().get("llamacpp_host")
+        return (v or "").strip() or env_cfg.LLAMACPP_HOST
+
+    @property
+    def llamacpp_chat_model(self) -> str:
+        return self._get().get("llamacpp_chat_model") or ""
+
+    @property
+    def llamacpp_embedding_model(self) -> str:
+        return self._get().get("llamacpp_embedding_model") or ""
 
     @property
     def embed_context_length(self) -> int:

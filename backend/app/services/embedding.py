@@ -1,19 +1,15 @@
 """
 embedding.py
 ------------
-Calls the configured embedding backend (Ollama or vLLM) to produce text vectors.
+Calls the configured embedding backend to produce text vectors.
 
 Backend selection (admin-configurable in Settings → AI Backends):
-  ollama  → POST {OLLAMA_EMBED_HOST}/api/embed   (default)
-  vllm    → POST {VLLM_HOST}/v1/embeddings       (OpenAI-compatible)
-
-Ollama configuration:
-  OLLAMA_HOST        → used by the LLM chat (llama3.2, mistral, etc.)
-  OLLAMA_EMBED_HOST  → used only for embedding; defaults to OLLAMA_HOST when not set.
-
-vLLM configuration:
-  VLLM_HOST              → vLLM server URL (default: http://host.docker.internal:8000)
-  vllm_embedding_model   → HuggingFace model ID stored in DB settings
+  ollama      → POST {OLLAMA_EMBED_HOST}/api/embed   (default)
+  vllm        → POST {VLLM_HOST}/v1/embeddings       (OpenAI-compatible)
+  anythingllm → POST {host}/embeddings               (OpenAI-compatible + Bearer)
+  localai     → POST {LOCALAI_HOST}/v1/embeddings    (OpenAI-compatible)
+  lmstudio    → POST {LMSTUDIO_HOST}/v1/embeddings   (OpenAI-compatible)
+  llamacpp    → POST {LLAMACPP_HOST}/v1/embeddings   (OpenAI-compatible)
 
 Performance:
   - Batches of up to 128 texts per API call (configurable via EMBED_BATCH_SIZE env var)
@@ -149,16 +145,41 @@ def _embed_anythingllm(texts: List[str]) -> List[List[float]]:
         return [item["embedding"] for item in sorted(data, key=lambda x: x["index"])]
 
 
+def _embed_openai_compat(texts: List[str], host: str, model: str, api_key: str = "") -> List[List[float]]:
+    """Shared OpenAI-compatible /v1/embeddings call (LocalAI, LM Studio, llama.cpp)."""
+    if not model:
+        raise ValueError(f"Embedding model is not configured for backend at {host} — set it in Admin → AI Backends")
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    with httpx.Client(timeout=180) as client:
+        res = client.post(
+            f"{host.rstrip('/')}/v1/embeddings",
+            headers=headers,
+            json={"input": texts, "model": model},
+        )
+        res.raise_for_status()
+        data = res.json()["data"]
+        return [item["embedding"] for item in sorted(data, key=lambda x: x["index"])]
+
+
 # ── Public API ─────────────────────────────────────────────────────────────────
 
 def embed_texts(texts: List[str]) -> List[List[float]]:
     """Embed texts using whichever backend is configured in admin settings."""
     if not texts:
         return []
-    if runtime_cfg.embedding_backend == "vllm":
+    backend = runtime_cfg.embedding_backend
+    if backend == "vllm":
         return _embed_vllm(texts)
-    elif runtime_cfg.embedding_backend == "anythingllm":
+    elif backend == "anythingllm":
         return _embed_anythingllm(texts)
+    elif backend == "localai":
+        return _embed_openai_compat(texts, runtime_cfg.localai_host, runtime_cfg.localai_embedding_model, runtime_cfg.localai_api_key)
+    elif backend == "lmstudio":
+        return _embed_openai_compat(texts, runtime_cfg.lmstudio_host, runtime_cfg.lmstudio_embedding_model, runtime_cfg.lmstudio_api_key)
+    elif backend == "llamacpp":
+        return _embed_openai_compat(texts, runtime_cfg.llamacpp_host, runtime_cfg.llamacpp_embedding_model)
     return embed_texts_with_model(texts, runtime_cfg.embedding_model)
 
 
@@ -214,8 +235,7 @@ async def _embed_batch_async_anythingllm(
     client: httpx.AsyncClient,
     batch: List[str],
 ) -> List[List[float]]:
-    """Embed a single batch via AnythingLLM (async).
-    host must include the API prefix, e.g. http://server:3001/api/openai"""
+    """Embed a single batch via AnythingLLM (async)."""
     host = runtime_cfg.anythingllm_host.rstrip('/')
     model = runtime_cfg.anythingllm_embedding_model
     api_key = runtime_cfg.anythingllm_api_key or ""
@@ -224,6 +244,27 @@ async def _embed_batch_async_anythingllm(
         headers["Authorization"] = f"Bearer {api_key}"
     res = await client.post(
         f"{host}/embeddings",
+        headers=headers,
+        json={"input": batch, "model": model},
+    )
+    res.raise_for_status()
+    data = res.json()["data"]
+    return [item["embedding"] for item in sorted(data, key=lambda x: x["index"])]
+
+
+async def _embed_batch_async_openai_compat(
+    client: httpx.AsyncClient,
+    batch: List[str],
+    host: str,
+    model: str,
+    api_key: str = "",
+) -> List[List[float]]:
+    """Shared async batch embed for LocalAI, LM Studio, and llama.cpp."""
+    headers: dict = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    res = await client.post(
+        f"{host.rstrip('/')}/v1/embeddings",
         headers=headers,
         json={"input": batch, "model": model},
     )
@@ -260,8 +301,8 @@ async def embed_texts_concurrent(texts: List[str]) -> List[List[float]]:
     results: List[List[float]] = [None] * len(texts)  # type: ignore
 
     async with httpx.AsyncClient(timeout=180) as client:
-        if backend in ("vllm", "anythingllm"):
-            # Batch-based concurrency for servers that support array input
+        if backend in ("vllm", "anythingllm", "localai", "lmstudio", "llamacpp"):
+            # Batch-based concurrency for OpenAI-compatible servers
             batches = [texts[i:i + EMBED_BATCH_SIZE] for i in range(0, len(texts), EMBED_BATCH_SIZE)]
             batch_results: List[List[List[float]]] = [None] * len(batches)  # type: ignore
 
@@ -269,8 +310,20 @@ async def embed_texts_concurrent(texts: List[str]) -> List[List[float]]:
                 async with sem:
                     if backend == "vllm":
                         batch_results[b_idx] = await _embed_batch_async_vllm(client, batch)
-                    else:
+                    elif backend == "anythingllm":
                         batch_results[b_idx] = await _embed_batch_async_anythingllm(client, batch)
+                    elif backend == "localai":
+                        batch_results[b_idx] = await _embed_batch_async_openai_compat(
+                            client, batch, runtime_cfg.localai_host,
+                            runtime_cfg.localai_embedding_model, runtime_cfg.localai_api_key)
+                    elif backend == "lmstudio":
+                        batch_results[b_idx] = await _embed_batch_async_openai_compat(
+                            client, batch, runtime_cfg.lmstudio_host,
+                            runtime_cfg.lmstudio_embedding_model, runtime_cfg.lmstudio_api_key)
+                    elif backend == "llamacpp":
+                        batch_results[b_idx] = await _embed_batch_async_openai_compat(
+                            client, batch, runtime_cfg.llamacpp_host,
+                            runtime_cfg.llamacpp_embedding_model)
 
             await asyncio.gather(*[_process_batch(i, b) for i, b in enumerate(batches)])
 

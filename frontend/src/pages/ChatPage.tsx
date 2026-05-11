@@ -7,6 +7,7 @@ import {
   Send, Plus, MessageSquare, Trash2, Bot, User, FileText, Globe,
   Loader2, Copy, Zap, ChevronRight, Search, Layers, Tag, ChevronDown,
   Archive, ArchiveRestore, BookOpen, ChevronUp, X as XIcon, Square, CheckCircle2, Image as ImageIcon,
+  ThumbsUp, ThumbsDown
 } from 'lucide-react'
 import { chatApi, documentsApi, divisionsApi, streamChat } from '../services/api'
 import { useAuthStore } from '../store/authStore'
@@ -35,12 +36,53 @@ function TypingIndicator() {
   )
 }
 
-function MessageBubble({ msg, onCopy }: { msg: LocalMessage; onCopy: (text: string) => void }) {
+function MessageBubble({ msg, prevMsg, sessionId, onCopy }: { msg: LocalMessage; prevMsg?: LocalMessage; sessionId: number | null; onCopy: (text: string) => void }) {
   const isUser = msg.role === 'user'
   const [showSources, setShowSources] = useState(false)
   const [activeSrc, setActiveSrc] = useState<number | null>(null)
+  
+  const [feedbackState, setFeedbackState] = useState<'idle' | 'liked' | 'disliked' | 'submitted'>('idle')
+  const [remarks, setRemarks] = useState('')
 
   const hasSources = !isUser && msg.sources && msg.sources.length > 0
+
+  const handleFeedback = async (isLike: boolean) => {
+    if (feedbackState === 'submitted' || !sessionId) return
+    if (isLike) {
+      setFeedbackState('liked')
+      try {
+        await chatApi.submitFeedback({
+          session_id: sessionId,
+          question: prevMsg?.content || '',
+          answer: msg.content,
+          is_like: true
+        })
+        setFeedbackState('submitted')
+        toast.success('Thanks for the feedback!')
+      } catch (e) {
+        setFeedbackState('idle')
+      }
+    } else {
+      setFeedbackState('disliked')
+    }
+  }
+
+  const submitDislike = async () => {
+    if (!sessionId || !remarks.trim()) return
+    try {
+      await chatApi.submitFeedback({
+        session_id: sessionId,
+        question: prevMsg?.content || '',
+        answer: msg.content,
+        is_like: false,
+        remarks: remarks.trim()
+      })
+      setFeedbackState('submitted')
+      toast.success('Correction saved for future reference')
+    } catch (e) {
+      toast.error('Failed to submit feedback')
+    }
+  }
 
   return (
     <div className={clsx('flex gap-3 group animate-slide-up', isUser && 'flex-row-reverse')}>
@@ -77,29 +119,73 @@ function MessageBubble({ msg, onCopy }: { msg: LocalMessage; onCopy: (text: stri
 
         {/* Actions row */}
         {!isUser && msg.content && !msg.isStreaming && (
-          <div className="flex items-center gap-1 mt-1.5">
-            <button onClick={() => onCopy(msg.content)}
-              className="flex items-center gap-1 px-2 py-1 rounded-lg text-xs transition-colors opacity-0 group-hover:opacity-100"
-              style={{ color: 'var(--text-muted)', background: 'transparent' }}
-              onMouseEnter={e => (e.currentTarget.style.background = 'var(--bg-overlay)')}
-              onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}>
-              <Copy size={11} /> Copy
-            </button>
-            {hasSources && (
-              <button
-                onClick={() => { setShowSources(s => !s); setActiveSrc(null) }}
-                className="flex items-center gap-1 px-2 py-1 rounded-lg text-xs transition-colors"
-                style={{
-                  background: showSources ? 'var(--accent)18' : 'transparent',
-                  color: showSources ? 'var(--accent)' : 'var(--text-muted)',
-                  border: showSources ? '1px solid var(--accent)30' : '1px solid transparent',
-                }}
-                onMouseEnter={e => { if (!showSources) e.currentTarget.style.background = 'var(--bg-overlay)' }}
-                onMouseLeave={e => { if (!showSources) e.currentTarget.style.background = 'transparent' }}>
-                <BookOpen size={11} />
-                {showSources ? <ChevronUp size={10} /> : <ChevronDown size={10} />}
-                {msg.sources!.length} source{msg.sources!.length !== 1 ? 's' : ''}
+          <div className="flex flex-col gap-2 mt-1.5">
+            <div className="flex items-center gap-1">
+              <button onClick={() => onCopy(msg.content)}
+                className="flex items-center gap-1 px-2 py-1 rounded-lg text-xs transition-colors opacity-0 group-hover:opacity-100"
+                style={{ color: 'var(--text-muted)', background: 'transparent' }}
+                onMouseEnter={e => (e.currentTarget.style.background = 'var(--bg-overlay)')}
+                onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}>
+                <Copy size={11} /> Copy
               </button>
+              {hasSources && (
+                <button
+                  onClick={() => { setShowSources(s => !s); setActiveSrc(null) }}
+                  className="flex items-center gap-1 px-2 py-1 rounded-lg text-xs transition-colors"
+                  style={{
+                    background: showSources ? 'var(--accent)18' : 'transparent',
+                    color: showSources ? 'var(--accent)' : 'var(--text-muted)',
+                    border: showSources ? '1px solid var(--accent)30' : '1px solid transparent',
+                  }}
+                  onMouseEnter={e => { if (!showSources) e.currentTarget.style.background = 'var(--bg-overlay)' }}
+                  onMouseLeave={e => { if (!showSources) e.currentTarget.style.background = 'transparent' }}>
+                  <BookOpen size={11} />
+                  {showSources ? <ChevronUp size={10} /> : <ChevronDown size={10} />}
+                  {msg.sources!.length} source{msg.sources!.length !== 1 ? 's' : ''}
+                </button>
+              )}
+              
+              {/* Feedback buttons */}
+              {feedbackState !== 'submitted' && (
+                <div className="flex items-center gap-1 ml-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                  <button onClick={() => handleFeedback(true)}
+                    className="p-1.5 rounded-lg transition-colors"
+                    style={{ color: feedbackState === 'liked' ? '#10b981' : 'var(--text-muted)', background: 'transparent' }}
+                    onMouseEnter={e => (e.currentTarget.style.background = 'var(--bg-overlay)')}
+                    onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
+                    title="Good response">
+                    <ThumbsUp size={12} />
+                  </button>
+                  <button onClick={() => handleFeedback(false)}
+                    className="p-1.5 rounded-lg transition-colors"
+                    style={{ color: feedbackState === 'disliked' ? '#ef4444' : 'var(--text-muted)', background: 'transparent' }}
+                    onMouseEnter={e => (e.currentTarget.style.background = 'var(--bg-overlay)')}
+                    onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
+                    title="Bad response">
+                    <ThumbsDown size={12} />
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Dislike input */}
+            {feedbackState === 'disliked' && (
+              <div className="flex items-center gap-2 mt-1 w-full max-w-sm animate-fade-in">
+                <input 
+                  type="text" 
+                  value={remarks}
+                  onChange={e => setRemarks(e.target.value)}
+                  placeholder="Please provide the correct response or remarks"
+                  className="input-field text-xs flex-1 py-1.5"
+                  onKeyDown={e => e.key === 'Enter' && submitDislike()}
+                />
+                <button 
+                  onClick={submitDislike}
+                  disabled={!remarks.trim()}
+                  className="btn-primary text-xs px-2.5 py-1.5 rounded-lg">
+                  Submit
+                </button>
+              </div>
             )}
           </div>
         )}
@@ -676,7 +762,13 @@ export default function ChatPage() {
           )}
 
           {messages.map((msg, i) => (
-            <MessageBubble key={i} msg={msg} onCopy={handleCopy} />
+            <MessageBubble 
+              key={i} 
+              msg={msg} 
+              prevMsg={i > 0 ? messages[i-1] : undefined}
+              sessionId={activeSession}
+              onCopy={handleCopy} 
+            />
           ))}
           <div ref={messagesEndRef} />
         </div>

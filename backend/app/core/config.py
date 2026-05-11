@@ -38,6 +38,18 @@ class Settings(BaseSettings):
     VLLM_HOST: str = "http://host.docker.internal:8000"
     HF_TOKEN: str = ""
 
+    # LocalAI — OpenAI-compatible local inference server (Docker, CPU+GPU)
+    # Start with: docker compose --profile localai up
+    LOCALAI_HOST: str = "http://svc-localai:8080"
+
+    # LM Studio — OpenAI-compatible desktop app server (host-based)
+    # Start LM Studio → Local Server → Start server, then set URL in Admin
+    LMSTUDIO_HOST: str = ""
+
+    # llama.cpp — lightweight OpenAI-compatible HTTP server (host-based)
+    # Run: ./llama-server -m model.gguf --port 8081
+    LLAMACPP_HOST: str = ""
+
     # Reranker — open-source cross-encoder for final RAG precision pass
     # Options: mixedbread-ai/mxbai-rerank-large-v1  |  jina-ai/jina-reranker-v2-base-multilingual
     RERANKER_MODEL: str = "mixedbread-ai/mxbai-rerank-large-v1"

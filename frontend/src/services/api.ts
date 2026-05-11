@@ -102,6 +102,8 @@ export const chatApi = {
   archiveSession: (id: number) => api.patch(`/chat/sessions/${id}/archive`),
   unarchiveSession: (id: number) => api.patch(`/chat/sessions/${id}/unarchive`),
   messages: (sessionId: number) => api.get(`/chat/sessions/${sessionId}/messages`),
+  submitFeedback: (data: { session_id: number; question: string; answer: string; is_like: boolean; remarks?: string }) =>
+    api.post('/chat/feedback', data),
 }
 
 

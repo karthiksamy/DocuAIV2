@@ -836,7 +836,25 @@ function DivisionsPanel() {
 }
 
 // ─── AI Backends Panel ────────────────────────────────────────────────────────
-type Backend = 'ollama' | 'vllm' | 'anythingllm'
+type Backend = 'ollama' | 'vllm' | 'anythingllm' | 'localai' | 'lmstudio' | 'llamacpp'
+
+const BACKEND_LABELS: Record<Backend, string> = {
+  ollama:      'Ollama',
+  vllm:        'vLLM',
+  anythingllm: 'AnythingLLM',
+  localai:     'LocalAI',
+  lmstudio:    'LM Studio',
+  llamacpp:    'llama.cpp',
+}
+
+const BACKEND_COLORS: Record<Backend, string> = {
+  ollama:      'var(--accent)',
+  vllm:        '#6366f1',
+  anythingllm: '#f59e0b',
+  localai:     '#0ea5e9',
+  lmstudio:    '#e11d48',
+  llamacpp:    '#ea580c',
+}
 
 function BackendToggle({
   label, description, value, onChange, disabled,
@@ -844,24 +862,25 @@ function BackendToggle({
   label: string; description: string
   value: Backend; onChange: (v: Backend) => void; disabled?: boolean
 }) {
+  const allBackends: Backend[] = ['ollama', 'vllm', 'anythingllm', 'localai', 'lmstudio', 'llamacpp']
   return (
-    <div className="flex items-center justify-between gap-6 py-4 border-b last:border-0" style={{ borderColor: 'var(--border-subtle)' }}>
-      <div className="min-w-0 flex-1">
+    <div className="flex flex-col gap-2 py-4 border-b last:border-0" style={{ borderColor: 'var(--border-subtle)' }}>
+      <div>
         <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>{label}</p>
         <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>{description}</p>
       </div>
-      <div className="flex items-center gap-1 p-1 rounded-lg flex-shrink-0" style={{ background: 'var(--bg-overlay)', border: '1px solid var(--border-subtle)' }}>
-        {(['ollama', 'vllm', 'anythingllm'] as const).map(opt => (
+      <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg" style={{ background: 'var(--bg-overlay)', border: '1px solid var(--border-subtle)' }}>
+        {allBackends.map(opt => (
           <button
             key={opt}
             disabled={disabled}
             onClick={() => onChange(opt)}
             className="px-3 py-1.5 rounded-md text-xs font-semibold transition-all"
             style={value === opt
-              ? { background: opt === 'vllm' ? '#6366f1' : opt === 'anythingllm' ? '#f59e0b' : 'var(--accent)', color: '#fff' }
+              ? { background: BACKEND_COLORS[opt], color: '#fff' }
               : { color: 'var(--text-muted)' }}
           >
-            {opt === 'ollama' ? 'Ollama' : opt === 'vllm' ? 'vLLM' : 'AnythingLLM'}
+            {BACKEND_LABELS[opt]}
           </button>
         ))}
       </div>
@@ -886,6 +905,17 @@ function AiBackendsPanel() {
     anythingllm_api_key: s.anythingllm_api_key || '',
     anythingllm_chat_model: s.anythingllm_chat_model || '',
     anythingllm_embedding_model: s.anythingllm_embedding_model || '',
+    localai_host: s.localai_host || '',
+    localai_api_key: s.localai_api_key || '',
+    localai_chat_model: s.localai_chat_model || '',
+    localai_embedding_model: s.localai_embedding_model || '',
+    lmstudio_host: s.lmstudio_host || '',
+    lmstudio_api_key: s.lmstudio_api_key || '',
+    lmstudio_chat_model: s.lmstudio_chat_model || '',
+    lmstudio_embedding_model: s.lmstudio_embedding_model || '',
+    llamacpp_host: s.llamacpp_host || '',
+    llamacpp_chat_model: s.llamacpp_chat_model || '',
+    llamacpp_embedding_model: s.llamacpp_embedding_model || '',
     default_model: s.default_model || '',
     embedding_model: s.embedding_model || '',
   })
@@ -990,9 +1020,20 @@ function AiBackendsPanel() {
         anythingllm_api_key: form.anythingllm_api_key.trim() || null,
         anythingllm_chat_model: form.anythingllm_chat_model.trim() || null,
         anythingllm_embedding_model: form.anythingllm_embedding_model.trim() || null,
+        localai_host: form.localai_host.trim() || null,
+        localai_api_key: form.localai_api_key.trim() || null,
+        localai_chat_model: form.localai_chat_model.trim() || null,
+        localai_embedding_model: form.localai_embedding_model.trim() || null,
+        lmstudio_host: form.lmstudio_host.trim() || null,
+        lmstudio_api_key: form.lmstudio_api_key.trim() || null,
+        lmstudio_chat_model: form.lmstudio_chat_model.trim() || null,
+        lmstudio_embedding_model: form.lmstudio_embedding_model.trim() || null,
+        llamacpp_host: form.llamacpp_host.trim() || null,
+        llamacpp_chat_model: form.llamacpp_chat_model.trim() || null,
+        llamacpp_embedding_model: form.llamacpp_embedding_model.trim() || null,
         default_model: form.default_model.trim() || undefined,
         embedding_model: form.embedding_model.trim() || undefined,
-      })
+      } as any)
       setSettings(res.data)
       toast.success('AI backend settings saved')
     } catch {
@@ -1005,6 +1046,9 @@ function AiBackendsPanel() {
   const anyVllm = form.chat_backend === 'vllm' || form.embedding_backend === 'vllm' || form.correction_backend === 'vllm'
   const anyOllama = form.chat_backend === 'ollama' || form.embedding_backend === 'ollama' || form.correction_backend === 'ollama'
   const anyAnythingLlm = form.chat_backend === 'anythingllm' || form.embedding_backend === 'anythingllm' || form.correction_backend === 'anythingllm'
+  const anyLocalAi = form.chat_backend === 'localai' || form.embedding_backend === 'localai' || form.correction_backend === 'localai'
+  const anyLmStudio = form.chat_backend === 'lmstudio' || form.embedding_backend === 'lmstudio' || form.correction_backend === 'lmstudio'
+  const anyLlamaCpp = form.chat_backend === 'llamacpp' || form.embedding_backend === 'llamacpp' || form.correction_backend === 'llamacpp'
   
   const availableVllmModels = vllmStatus?.models || []
   const chatSelectValue = form.vllm_chat_model && availableVllmModels.includes(form.vllm_chat_model)
@@ -1441,6 +1485,126 @@ function AiBackendsPanel() {
                     border: '1px solid var(--border)', outline: 'none',
                   }}
                 />
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {anyLocalAi && (
+        <div className="p-4 rounded-xl space-y-4" style={{ background: 'color-mix(in srgb, var(--bg-overlay) 50%, transparent)', border: '1px solid var(--border-subtle)' }}>
+          <div className="flex items-center gap-2 mb-2">
+            <Server size={18} style={{ color: '#0ea5e9' }} />
+            <h3 className="text-sm font-semibold">LocalAI Configuration</h3>
+          </div>
+          <p className="text-xs mb-2" style={{ color: 'var(--text-muted)' }}>
+            OpenAI-compatible Docker service. Include the API path prefix in the host URL (e.g., <span style={{ fontFamily: 'monospace' }}>http://localhost:8080/v1</span>).
+          </p>
+          <div className="grid gap-4 md:grid-cols-2">
+            <div>
+              <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>Host URL</label>
+              <input value={form.localai_host} onChange={e => setForm(f => ({ ...f, localai_host: e.target.value }))}
+                placeholder="http://localhost:8080/v1" className="w-full px-3 py-2 rounded-lg text-sm font-mono"
+                style={{ background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)' }} />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>API Key (Optional)</label>
+              <input type="password" value={form.localai_api_key} onChange={e => setForm(f => ({ ...f, localai_api_key: e.target.value }))}
+                className="w-full px-3 py-2 rounded-lg text-sm font-mono"
+                style={{ background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)' }} />
+            </div>
+            {(form.chat_backend === 'localai' || form.correction_backend === 'localai') && (
+              <div>
+                <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>Chat / Correction Model</label>
+                <input value={form.localai_chat_model} onChange={e => setForm(f => ({ ...f, localai_chat_model: e.target.value }))}
+                  placeholder="e.g. gpt-4" className="w-full px-3 py-2 rounded-lg text-sm font-mono"
+                  style={{ background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)' }} />
+              </div>
+            )}
+            {form.embedding_backend === 'localai' && (
+              <div>
+                <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>Embedding Model</label>
+                <input value={form.localai_embedding_model} onChange={e => setForm(f => ({ ...f, localai_embedding_model: e.target.value }))}
+                  placeholder="e.g. text-embedding-ada-002" className="w-full px-3 py-2 rounded-lg text-sm font-mono"
+                  style={{ background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)' }} />
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {anyLmStudio && (
+        <div className="p-4 rounded-xl space-y-4" style={{ background: 'color-mix(in srgb, var(--bg-overlay) 50%, transparent)', border: '1px solid var(--border-subtle)' }}>
+          <div className="flex items-center gap-2 mb-2">
+            <Server size={18} style={{ color: '#e11d48' }} />
+            <h3 className="text-sm font-semibold">LM Studio Configuration</h3>
+          </div>
+          <p className="text-xs mb-2" style={{ color: 'var(--text-muted)' }}>
+            OpenAI-compatible local desktop app. Host URL usually looks like <span style={{ fontFamily: 'monospace' }}>http://127.0.0.1:1234/v1</span>.
+          </p>
+          <div className="grid gap-4 md:grid-cols-2">
+            <div>
+              <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>Host URL</label>
+              <input value={form.lmstudio_host} onChange={e => setForm(f => ({ ...f, lmstudio_host: e.target.value }))}
+                placeholder="http://127.0.0.1:1234/v1" className="w-full px-3 py-2 rounded-lg text-sm font-mono"
+                style={{ background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)' }} />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>API Key (Optional)</label>
+              <input type="password" value={form.lmstudio_api_key} onChange={e => setForm(f => ({ ...f, lmstudio_api_key: e.target.value }))}
+                className="w-full px-3 py-2 rounded-lg text-sm font-mono"
+                style={{ background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)' }} />
+            </div>
+            {(form.chat_backend === 'lmstudio' || form.correction_backend === 'lmstudio') && (
+              <div>
+                <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>Chat / Correction Model</label>
+                <input value={form.lmstudio_chat_model} onChange={e => setForm(f => ({ ...f, lmstudio_chat_model: e.target.value }))}
+                  placeholder="e.g. meta-llama-3-8b-instruct" className="w-full px-3 py-2 rounded-lg text-sm font-mono"
+                  style={{ background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)' }} />
+              </div>
+            )}
+            {form.embedding_backend === 'lmstudio' && (
+              <div>
+                <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>Embedding Model</label>
+                <input value={form.lmstudio_embedding_model} onChange={e => setForm(f => ({ ...f, lmstudio_embedding_model: e.target.value }))}
+                  placeholder="e.g. nomic-embed-text-v1.5" className="w-full px-3 py-2 rounded-lg text-sm font-mono"
+                  style={{ background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)' }} />
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {anyLlamaCpp && (
+        <div className="p-4 rounded-xl space-y-4" style={{ background: 'color-mix(in srgb, var(--bg-overlay) 50%, transparent)', border: '1px solid var(--border-subtle)' }}>
+          <div className="flex items-center gap-2 mb-2">
+            <Server size={18} style={{ color: '#ea580c' }} />
+            <h3 className="text-sm font-semibold">llama.cpp Configuration</h3>
+          </div>
+          <p className="text-xs mb-2" style={{ color: 'var(--text-muted)' }}>
+            Lightweight OpenAI-compatible server. Host URL usually looks like <span style={{ fontFamily: 'monospace' }}>http://127.0.0.1:8080/v1</span>.
+          </p>
+          <div className="grid gap-4 md:grid-cols-2">
+            <div className="md:col-span-2">
+              <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>Host URL</label>
+              <input value={form.llamacpp_host} onChange={e => setForm(f => ({ ...f, llamacpp_host: e.target.value }))}
+                placeholder="http://127.0.0.1:8080/v1" className="w-full px-3 py-2 rounded-lg text-sm font-mono"
+                style={{ background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)' }} />
+            </div>
+            {(form.chat_backend === 'llamacpp' || form.correction_backend === 'llamacpp') && (
+              <div>
+                <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>Chat / Correction Model</label>
+                <input value={form.llamacpp_chat_model} onChange={e => setForm(f => ({ ...f, llamacpp_chat_model: e.target.value }))}
+                  placeholder="e.g. llama-3" className="w-full px-3 py-2 rounded-lg text-sm font-mono"
+                  style={{ background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)' }} />
+              </div>
+            )}
+            {form.embedding_backend === 'llamacpp' && (
+              <div>
+                <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>Embedding Model</label>
+                <input value={form.llamacpp_embedding_model} onChange={e => setForm(f => ({ ...f, llamacpp_embedding_model: e.target.value }))}
+                  placeholder="e.g. mxbai-embed" className="w-full px-3 py-2 rounded-lg text-sm font-mono"
+                  style={{ background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)' }} />
               </div>
             )}
           </div>

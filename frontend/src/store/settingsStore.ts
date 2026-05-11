@@ -28,6 +28,17 @@ const DEFAULTS: AppSettings = {
   anythingllm_api_key: null,
   anythingllm_chat_model: null,
   anythingllm_embedding_model: null,
+  localai_host: null,
+  localai_api_key: null,
+  localai_chat_model: null,
+  localai_embedding_model: null,
+  lmstudio_host: null,
+  lmstudio_api_key: null,
+  lmstudio_chat_model: null,
+  lmstudio_embedding_model: null,
+  llamacpp_host: null,
+  llamacpp_chat_model: null,
+  llamacpp_embedding_model: null,
 }
 
 interface SettingsState {

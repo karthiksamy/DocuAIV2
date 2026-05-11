@@ -334,7 +334,7 @@ async def search_documents(
 
     if reranker is not None and len(rerank_pool) > 1:
         try:
-            pairs = [(query, c["content"][:512]) for c in rerank_pool]
+            pairs = [(query, c["content"][:2000]) for c in rerank_pool]
             scores = await asyncio.to_thread(reranker.predict, pairs)
             for i, c in enumerate(rerank_pool):
                 c["ce_score"] = float(scores[i])

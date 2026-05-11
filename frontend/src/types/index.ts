@@ -125,9 +125,9 @@ export interface AppSettings {
   ocr_engine: string
   llm_correction_enabled: boolean
   // vLLM backend selection
-  chat_backend: 'ollama' | 'vllm' | 'anythingllm'
-  embedding_backend: 'ollama' | 'vllm' | 'anythingllm'
-  correction_backend: 'ollama' | 'vllm' | 'anythingllm'
+  chat_backend: 'ollama' | 'vllm' | 'anythingllm' | 'localai' | 'lmstudio' | 'llamacpp'
+  embedding_backend: 'ollama' | 'vllm' | 'anythingllm' | 'localai' | 'lmstudio' | 'llamacpp'
+  correction_backend: 'ollama' | 'vllm' | 'anythingllm' | 'localai' | 'lmstudio' | 'llamacpp'
   vllm_host: string | null
   vllm_chat_model: string | null
   vllm_embedding_model: string | null
@@ -135,6 +135,17 @@ export interface AppSettings {
   anythingllm_api_key: string | null
   anythingllm_chat_model: string | null
   anythingllm_embedding_model: string | null
+  localai_host: string | null
+  localai_api_key: string | null
+  localai_chat_model: string | null
+  localai_embedding_model: string | null
+  lmstudio_host: string | null
+  lmstudio_api_key: string | null
+  lmstudio_chat_model: string | null
+  lmstudio_embedding_model: string | null
+  llamacpp_host: string | null
+  llamacpp_chat_model: string | null
+  llamacpp_embedding_model: string | null
 }
 
 export interface ModelDefaults {

@@ -43,4 +43,21 @@ class AppSettings(Base):
     anythingllm_chat_model = Column(String(200), nullable=True)
     anythingllm_embedding_model = Column(String(200), nullable=True)
 
+    # LocalAI — OpenAI-compatible Docker service (profile: localai)
+    localai_host = Column(String(500), nullable=True)
+    localai_api_key = Column(String(500), nullable=True)
+    localai_chat_model = Column(String(200), nullable=True)
+    localai_embedding_model = Column(String(200), nullable=True)
+
+    # LM Studio — OpenAI-compatible desktop app (host-based)
+    lmstudio_host = Column(String(500), nullable=True)
+    lmstudio_api_key = Column(String(500), nullable=True)
+    lmstudio_chat_model = Column(String(200), nullable=True)
+    lmstudio_embedding_model = Column(String(200), nullable=True)
+
+    # llama.cpp server — lightweight OpenAI-compatible server (host-based)
+    llamacpp_host = Column(String(500), nullable=True)
+    llamacpp_chat_model = Column(String(200), nullable=True)
+    llamacpp_embedding_model = Column(String(200), nullable=True)
+
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())

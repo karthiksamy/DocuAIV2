@@ -787,6 +787,47 @@ async def _correct_chunk(client: httpx.AsyncClient, chunk: str) -> str:
             corrected = r.json()["choices"][0]["message"]["content"].strip()
             return corrected if corrected else chunk
 
+        elif backend in ("localai", "lmstudio", "llamacpp"):
+            # All three use identical OpenAI-compatible /v1/chat/completions
+            if backend == "localai":
+                host = runtime_cfg.localai_host
+                model = runtime_cfg.localai_chat_model
+                api_key = runtime_cfg.localai_api_key
+            elif backend == "lmstudio":
+                host = runtime_cfg.lmstudio_host
+                model = runtime_cfg.lmstudio_chat_model
+                api_key = runtime_cfg.lmstudio_api_key
+            else:
+                host = runtime_cfg.llamacpp_host
+                model = runtime_cfg.llamacpp_chat_model
+                api_key = ""
+            if not host:
+                logger.warning(f"Stage 4: {backend}_host not configured, skipping correction")
+                return chunk
+            if not model:
+                logger.warning(f"Stage 4: {backend}_chat_model not configured, skipping correction")
+                return chunk
+            headers = {"Content-Type": "application/json"}
+            if api_key:
+                headers["Authorization"] = f"Bearer {api_key}"
+            r = await client.post(
+                f"{host.rstrip('/')}/v1/chat/completions",
+                headers=headers,
+                json={
+                    "model":       model,
+                    "messages":    [{"role": "user", "content": _CORRECTION_PROMPT + chunk}],
+                    "stream":      False,
+                    "temperature": 0.0,
+                    "max_tokens":  _LLM_MAX_TOKENS,
+                },
+                timeout=90,
+            )
+            if r.status_code != 200:
+                logger.warning(f"Stage 4: {backend} non-200", status=r.status_code, body=r.text[:300])
+                return chunk
+            corrected = r.json()["choices"][0]["message"]["content"].strip()
+            return corrected if corrected else chunk
+
         else:
             # Ollama path
             r = await client.post(

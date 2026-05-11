@@ -191,6 +191,17 @@ def ensure_schema() -> None:
                     anythingllm_api_key       VARCHAR(500),
                     anythingllm_chat_model    VARCHAR(200),
                     anythingllm_embedding_model VARCHAR(200),
+                    localai_host              VARCHAR(500),
+                    localai_api_key           VARCHAR(500),
+                    localai_chat_model        VARCHAR(200),
+                    localai_embedding_model   VARCHAR(200),
+                    lmstudio_host             VARCHAR(500),
+                    lmstudio_api_key          VARCHAR(500),
+                    lmstudio_chat_model       VARCHAR(200),
+                    lmstudio_embedding_model  VARCHAR(200),
+                    llamacpp_host             VARCHAR(500),
+                    llamacpp_chat_model       VARCHAR(200),
+                    llamacpp_embedding_model  VARCHAR(200),
                     updated_at                TIMESTAMPTZ,
                     CONSTRAINT app_settings_singleton CHECK (id = 1)
                 );
@@ -233,6 +244,22 @@ def ensure_schema() -> None:
                     ADD COLUMN IF NOT EXISTS anythingllm_api_key VARCHAR(500),
                     ADD COLUMN IF NOT EXISTS anythingllm_chat_model VARCHAR(200),
                     ADD COLUMN IF NOT EXISTS anythingllm_embedding_model VARCHAR(200);
+            """)
+
+            # Migrate app_settings — add LocalAI, LM Studio, and llama.cpp backend columns if missing
+            cur.execute("""
+                ALTER TABLE app_settings
+                    ADD COLUMN IF NOT EXISTS localai_host VARCHAR(500),
+                    ADD COLUMN IF NOT EXISTS localai_api_key VARCHAR(500),
+                    ADD COLUMN IF NOT EXISTS localai_chat_model VARCHAR(200),
+                    ADD COLUMN IF NOT EXISTS localai_embedding_model VARCHAR(200),
+                    ADD COLUMN IF NOT EXISTS lmstudio_host VARCHAR(500),
+                    ADD COLUMN IF NOT EXISTS lmstudio_api_key VARCHAR(500),
+                    ADD COLUMN IF NOT EXISTS lmstudio_chat_model VARCHAR(200),
+                    ADD COLUMN IF NOT EXISTS lmstudio_embedding_model VARCHAR(200),
+                    ADD COLUMN IF NOT EXISTS llamacpp_host VARCHAR(500),
+                    ADD COLUMN IF NOT EXISTS llamacpp_chat_model VARCHAR(200),
+                    ADD COLUMN IF NOT EXISTS llamacpp_embedding_model VARCHAR(200);
             """)
 
     logger.info("pgvector schema ready", tables=[DOC_TABLE, WEB_TABLE])

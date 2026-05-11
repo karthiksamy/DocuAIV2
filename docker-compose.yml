@@ -344,6 +344,53 @@ services:
               capabilities: [gpu]
     profiles: [vllm, full]
 
+  # ── LocalAI — OpenAI-compatible API for local inference ──────────────────────
+  # No GPU required, but supports GPU acceleration if configured.
+  # Start with: docker compose --profile localai up -d
+  # Access at http://localhost:8080/v1
+  svc-localai:
+    image: localai/localai:latest-aio-cpu
+    container_name: docuai_svc_localai
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - MODELS_PATH=/models
+      - THREADS=4
+    volumes:
+      - svc_models_localai:/models
+    profiles: [localai, full]
+
+  # ── llama.cpp — Lightweight local inference server ───────────────────────────
+  # Fast inference for GGUF models.
+  # Start with: docker compose --profile llamacpp up -d
+  # Access at http://localhost:8081/v1
+  svc-llamacpp:
+    image: ghcr.io/ggerganov/llama.cpp:server
+    container_name: docuai_svc_llamacpp
+    restart: unless-stopped
+    ports:
+      - "8081:8080"
+    volumes:
+      - svc_models_llamacpp:/models
+    # To use: place a GGUF model in ./data/models/llamacpp and update the command:
+    # command: -m /models/your-model.gguf -c 4096 --host 0.0.0.0 --port 8080
+    command: --host 0.0.0.0 --port 8080
+    profiles: [llamacpp, full]
+
+  # ── LM Studio — GUI/CLI for running local LLMs ───────────────────────────────
+  # LM Studio does not provide an official headless Docker container.
+  # It is designed to run directly on the host machine (Windows/macOS/Linux).
+  # 
+  # To use LM Studio with DocuAI:
+  # 1. Install LM Studio on your host machine.
+  # 2. Open LM Studio and start the "Local Server" (default port 1234).
+  # 3. In DocuAI Admin -> AI Backends, select LM Studio.
+  # 4. Set the host to: http://host.docker.internal:1234
+  # 
+  # Note: Linux users may need to run LM Studio and DocuAI on the host network
+  # or configure the Docker firewall to allow access to port 1234.
+
 volumes:
   postgres_data:
   ollama_data:
@@ -355,3 +402,5 @@ volumes:
   svc_models_docling:
   svc_models_vllm:
   svc_models_anythingllm:
+  svc_models_localai:
+  svc_models_llamacpp:

@@ -42,6 +42,17 @@ async def lifespan(app: FastAPI):
             "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS anythingllm_api_key VARCHAR(500)",
             "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS anythingllm_chat_model VARCHAR(200)",
             "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS anythingllm_embedding_model VARCHAR(200)",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS localai_host VARCHAR(500)",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS localai_api_key VARCHAR(500)",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS localai_chat_model VARCHAR(200)",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS localai_embedding_model VARCHAR(200)",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS lmstudio_host VARCHAR(500)",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS lmstudio_api_key VARCHAR(500)",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS lmstudio_chat_model VARCHAR(200)",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS lmstudio_embedding_model VARCHAR(200)",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS llamacpp_host VARCHAR(500)",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS llamacpp_chat_model VARCHAR(200)",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS llamacpp_embedding_model VARCHAR(200)",
             "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS reranker_model VARCHAR(200)",
         ]:
             try:

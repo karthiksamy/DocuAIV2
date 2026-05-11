@@ -57,6 +57,20 @@ class AppSettingsResponse(BaseModel):
     anythingllm_api_key: Optional[str] = None
     anythingllm_chat_model: Optional[str] = None
     anythingllm_embedding_model: Optional[str] = None
+    # LocalAI
+    localai_host: Optional[str] = None
+    localai_api_key: Optional[str] = None
+    localai_chat_model: Optional[str] = None
+    localai_embedding_model: Optional[str] = None
+    # LM Studio
+    lmstudio_host: Optional[str] = None
+    lmstudio_api_key: Optional[str] = None
+    lmstudio_chat_model: Optional[str] = None
+    lmstudio_embedding_model: Optional[str] = None
+    # llama.cpp
+    llamacpp_host: Optional[str] = None
+    llamacpp_chat_model: Optional[str] = None
+    llamacpp_embedding_model: Optional[str] = None
     reranker_model: Optional[str] = None
 
     class Config:
@@ -89,6 +103,20 @@ class UpdateSettingsRequest(BaseModel):
     anythingllm_api_key: Optional[str] = None
     anythingllm_chat_model: Optional[str] = None
     anythingllm_embedding_model: Optional[str] = None
+    # LocalAI
+    localai_host: Optional[str] = None
+    localai_api_key: Optional[str] = None
+    localai_chat_model: Optional[str] = None
+    localai_embedding_model: Optional[str] = None
+    # LM Studio
+    lmstudio_host: Optional[str] = None
+    lmstudio_api_key: Optional[str] = None
+    lmstudio_chat_model: Optional[str] = None
+    lmstudio_embedding_model: Optional[str] = None
+    # llama.cpp
+    llamacpp_host: Optional[str] = None
+    llamacpp_chat_model: Optional[str] = None
+    llamacpp_embedding_model: Optional[str] = None
     reranker_model: Optional[str] = None
 
 
@@ -132,6 +160,17 @@ def _format_settings_response(s: AppSettings) -> dict:
         "anythingllm_api_key":    s.anythingllm_api_key,
         "anythingllm_chat_model": s.anythingllm_chat_model,
         "anythingllm_embedding_model": s.anythingllm_embedding_model,
+        "localai_host":           s.localai_host,
+        "localai_api_key":        s.localai_api_key,
+        "localai_chat_model":     s.localai_chat_model,
+        "localai_embedding_model": s.localai_embedding_model,
+        "lmstudio_host":          s.lmstudio_host,
+        "lmstudio_api_key":       s.lmstudio_api_key,
+        "lmstudio_chat_model":    s.lmstudio_chat_model,
+        "lmstudio_embedding_model": s.lmstudio_embedding_model,
+        "llamacpp_host":          s.llamacpp_host,
+        "llamacpp_chat_model":    s.llamacpp_chat_model,
+        "llamacpp_embedding_model": s.llamacpp_embedding_model,
         "reranker_model":         runtime_cfg.reranker_model,
     }
 
@@ -220,18 +259,19 @@ async def update_settings(
     if data.llm_correction_enabled is not None:
         s.llm_correction_enabled = data.llm_correction_enabled
 
-    VALID_BACKENDS = {"ollama", "vllm", "anythingllm"}
+    VALID_BACKENDS = {"ollama", "vllm", "anythingllm", "localai", "lmstudio", "llamacpp"}
+    _backend_names = "ollama, vllm, anythingllm, localai, lmstudio or llamacpp"
     if data.chat_backend is not None:
         if data.chat_backend not in VALID_BACKENDS:
-            raise HTTPException(400, "chat_backend must be 'ollama', 'vllm' or 'anythingllm'")
+            raise HTTPException(400, f"chat_backend must be one of: {_backend_names}")
         s.chat_backend = data.chat_backend
     if data.embedding_backend is not None:
         if data.embedding_backend not in VALID_BACKENDS:
-            raise HTTPException(400, "embedding_backend must be 'ollama', 'vllm' or 'anythingllm'")
+            raise HTTPException(400, f"embedding_backend must be one of: {_backend_names}")
         s.embedding_backend = data.embedding_backend
     if data.correction_backend is not None:
         if data.correction_backend not in VALID_BACKENDS:
-            raise HTTPException(400, "correction_backend must be 'ollama', 'vllm' or 'anythingllm'")
+            raise HTTPException(400, f"correction_backend must be one of: {_backend_names}")
         s.correction_backend = data.correction_backend
     if data.vllm_host is not None:
         s.vllm_host = data.vllm_host.strip() or None
@@ -248,6 +288,32 @@ async def update_settings(
         s.anythingllm_chat_model = data.anythingllm_chat_model.strip() or None
     if data.anythingllm_embedding_model is not None:
         s.anythingllm_embedding_model = data.anythingllm_embedding_model.strip() or None
+
+    if data.localai_host is not None:
+        s.localai_host = data.localai_host.strip() or None
+    if data.localai_api_key is not None:
+        s.localai_api_key = data.localai_api_key.strip() or None
+    if data.localai_chat_model is not None:
+        s.localai_chat_model = data.localai_chat_model.strip() or None
+    if data.localai_embedding_model is not None:
+        s.localai_embedding_model = data.localai_embedding_model.strip() or None
+
+    if data.lmstudio_host is not None:
+        s.lmstudio_host = data.lmstudio_host.strip() or None
+    if data.lmstudio_api_key is not None:
+        s.lmstudio_api_key = data.lmstudio_api_key.strip() or None
+    if data.lmstudio_chat_model is not None:
+        s.lmstudio_chat_model = data.lmstudio_chat_model.strip() or None
+    if data.lmstudio_embedding_model is not None:
+        s.lmstudio_embedding_model = data.lmstudio_embedding_model.strip() or None
+
+    if data.llamacpp_host is not None:
+        s.llamacpp_host = data.llamacpp_host.strip() or None
+    if data.llamacpp_chat_model is not None:
+        s.llamacpp_chat_model = data.llamacpp_chat_model.strip() or None
+    if data.llamacpp_embedding_model is not None:
+        s.llamacpp_embedding_model = data.llamacpp_embedding_model.strip() or None
+
     reranker_changed = False
     if data.reranker_model is not None:
         s.reranker_model = data.reranker_model.strip() or None

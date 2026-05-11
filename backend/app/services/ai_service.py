@@ -797,7 +797,7 @@ def _build_context_string(doc_chunks: List[Dict], web_chunks: List[Dict]) -> str
     # Reserve ~1800 tokens for system prompt + question + response headroom.
     # Remaining tokens × 3 chars/token gives a safe character budget.
     num_ctx = _runtime_cfg.llm_context_size
-    char_budget = max(4000, (num_ctx - 1800) * 3)
+    char_budget = max(8000, (num_ctx - 1800) * 3)
 
     parts: List[str] = []
     used_chars = 0
@@ -807,7 +807,7 @@ def _build_context_string(doc_chunks: List[Dict], web_chunks: List[Dict]) -> str
     if relevant_docs:
         parts.append("=== DOCUMENT EXCERPTS ===")
         for i, c in enumerate(relevant_docs, 1):
-            chunk_text = c["content"][:1500]
+            chunk_text = c["content"][:4000]
             fname = c["metadata"].get("filename", "Unknown document")
             score = c.get("score", 0)
             header = f"\n[Excerpt {i} — {fname} (relevance: {score:.2f})]"
@@ -886,6 +886,52 @@ async def _get_graph_context(query: str, owner_id: int, document_id: Optional[in
         pass
     
     return context
+
+
+# ── Shared OpenAI-compatible streaming helper ─────────────────────────────────
+
+async def _stream_openai_compat_chat(
+    url: str,
+    chat_model: str,
+    messages: list,
+    temperature: float,
+    max_tokens: int,
+    api_key: str = "",
+) -> AsyncGenerator[str, None]:
+    """Stream SSE tokens from any /v1/chat/completions compatible endpoint."""
+    headers: dict = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    async with httpx.AsyncClient(timeout=600) as client:
+        async with client.stream(
+            "POST", url,
+            headers=headers,
+            json={
+                "model":       chat_model,
+                "messages":    messages,
+                "stream":      True,
+                "temperature": temperature,
+                "max_tokens":  max_tokens,
+            },
+        ) as response:
+            if response.status_code != 200:
+                body = await response.aread()
+                yield json.dumps({"type": "error",
+                    "content": f"Backend returned HTTP {response.status_code}: {body[:200].decode()}"})
+                return
+            async for line in response.aiter_lines():
+                if not line or not line.startswith("data: "):
+                    continue
+                raw = line[6:]
+                if raw.strip() == "[DONE]":
+                    return
+                try:
+                    data = json.loads(raw)
+                    token = data["choices"][0].get("delta", {}).get("content", "")
+                    if token:
+                        yield json.dumps({"type": "token", "content": token})
+                except (json.JSONDecodeError, KeyError, IndexError):
+                    continue
 
 
 # ── Main streaming chat ───────────────────────────────────────────────────────
@@ -1013,95 +1059,66 @@ async def chat_stream(
     chat_backend = _runtime_cfg.chat_backend
 
     try:
-        if chat_backend == "vllm":
-            # ── vLLM — OpenAI-compatible streaming ──────────────────────────
-            vllm_model = _runtime_cfg.vllm_chat_model or model
-            url = f"{_runtime_cfg.vllm_host}/v1/chat/completions"
-            async with httpx.AsyncClient(timeout=600) as client:
-                async with client.stream(
-                    "POST", url,
-                    json={
-                        "model":       vllm_model,
-                        "messages":    ollama_messages,
-                        "stream":      True,
-                        "temperature": temperature,
-                        "max_tokens":  max_tokens,
-                    },
-                ) as response:
-                    if response.status_code != 200:
-                        body = await response.aread()
-                        yield json.dumps({"type": "error",
-                            "content": f"vLLM returned HTTP {response.status_code}: {body[:200].decode()}"})
-                        return
-                    async for line in response.aiter_lines():
-                        if not line or not line.startswith("data: "):
-                            continue
-                        raw = line[6:]
-                        if raw.strip() == "[DONE]":
-                            elapsed_ms = int((time.time() - start_time) * 1000)
-                            yield json.dumps({
-                                "type": "done",
-                                "response_time_ms": elapsed_ms,
-                                "total_content": full_response,
-                                **done_payload,
-                            })
-                            return
-                        try:
-                            data = json.loads(raw)
-                            token = data["choices"][0].get("delta", {}).get("content", "")
-                            if token:
-                                full_response += token
-                                yield json.dumps({"type": "token", "content": token})
-                        except (json.JSONDecodeError, KeyError, IndexError):
-                            continue
+        if chat_backend in ("vllm", "localai", "lmstudio", "llamacpp"):
+            # ── OpenAI-compatible /v1/chat/completions backends ──────────────
+            if chat_backend == "vllm":
+                _host = _runtime_cfg.vllm_host
+                _chat_model = _runtime_cfg.vllm_chat_model or model
+                _api_key = ""
+            elif chat_backend == "localai":
+                _host = _runtime_cfg.localai_host
+                _chat_model = _runtime_cfg.localai_chat_model or model
+                _api_key = _runtime_cfg.localai_api_key
+            elif chat_backend == "lmstudio":
+                _host = _runtime_cfg.lmstudio_host
+                _chat_model = _runtime_cfg.lmstudio_chat_model or model
+                _api_key = _runtime_cfg.lmstudio_api_key
+            else:  # llamacpp
+                _host = _runtime_cfg.llamacpp_host
+                _chat_model = _runtime_cfg.llamacpp_chat_model or model
+                _api_key = ""
+            url = f"{_host.rstrip('/')}/v1/chat/completions"
+            async for chunk in _stream_openai_compat_chat(
+                url, _chat_model, ollama_messages, temperature, max_tokens, _api_key
+            ):
+                data = json.loads(chunk)
+                if data["type"] == "error":
+                    yield chunk
+                    return
+                full_response += data["content"]
+                yield chunk
+            elapsed_ms = int((time.time() - start_time) * 1000)
+            yield json.dumps({
+                "type": "done",
+                "response_time_ms": elapsed_ms,
+                "total_content": full_response,
+                **done_payload,
+            })
+            return
         elif chat_backend == "anythingllm":
-            # ── AnythingLLM / Generic OpenAI API ─────────────────────────────
+            # ── AnythingLLM — host already includes the API prefix ────────────
+            # e.g. http://svc-anythingllm:3001/api/openai  → .../chat/completions
             any_model = _runtime_cfg.anythingllm_chat_model or model
             host = _runtime_cfg.anythingllm_host.rstrip('/')
-            api_key = _runtime_cfg.anythingllm_api_key or ""
-            # host already includes the API prefix, e.g. http://svc-anythingllm:3001/api/openai
             url = f"{host}/chat/completions"
-            headers = {}
-            if api_key:
-                headers["Authorization"] = f"Bearer {api_key}"
-            async with httpx.AsyncClient(timeout=600) as client:
-                async with client.stream(
-                    "POST", url,
-                    headers=headers,
-                    json={
-                        "model":       any_model,
-                        "messages":    ollama_messages,
-                        "stream":      True,
-                        "temperature": temperature,
-                        "max_tokens":  max_tokens,
-                    },
-                ) as response:
-                    if response.status_code != 200:
-                        body = await response.aread()
-                        yield json.dumps({"type": "error",
-                            "content": f"AnythingLLM returned HTTP {response.status_code}: {body[:200].decode()}"})
-                        return
-                    async for line in response.aiter_lines():
-                        if not line or not line.startswith("data: "):
-                            continue
-                        raw = line[6:]
-                        if raw.strip() == "[DONE]":
-                            elapsed_ms = int((time.time() - start_time) * 1000)
-                            yield json.dumps({
-                                "type": "done",
-                                "response_time_ms": elapsed_ms,
-                                "total_content": full_response,
-                                **done_payload,
-                            })
-                            return
-                        try:
-                            data = json.loads(raw)
-                            token = data["choices"][0].get("delta", {}).get("content", "")
-                            if token:
-                                full_response += token
-                                yield json.dumps({"type": "token", "content": token})
-                        except (json.JSONDecodeError, KeyError, IndexError):
-                            continue
+            async for chunk in _stream_openai_compat_chat(
+                url, any_model, ollama_messages, temperature, max_tokens,
+                _runtime_cfg.anythingllm_api_key
+            ):
+                data = json.loads(chunk)
+                if data["type"] == "error":
+                    yield chunk
+                    return
+                full_response += data["content"]
+                yield chunk
+            elapsed_ms = int((time.time() - start_time) * 1000)
+            yield json.dumps({
+                "type": "done",
+                "response_time_ms": elapsed_ms,
+                "total_content": full_response,
+                **done_payload,
+            })
+            return
         else:
             # ── Ollama streaming ─────────────────────────────────────────────
             url = f"{settings.OLLAMA_HOST}/api/chat"
@@ -1150,13 +1167,14 @@ async def chat_stream(
                                 continue
 
     except httpx.ConnectError:
-        if chat_backend == "vllm":
-            backend_label, host_label = "vLLM", _runtime_cfg.vllm_host
-        elif chat_backend == "anythingllm":
-            backend_label, host_label = "AnythingLLM", _runtime_cfg.anythingllm_host
-        else:
-            backend_label, host_label = "Ollama", settings.OLLAMA_HOST
-            
+        _backend_map = {
+            "vllm":        ("vLLM",        _runtime_cfg.vllm_host),
+            "anythingllm": ("AnythingLLM", _runtime_cfg.anythingllm_host),
+            "localai":     ("LocalAI",     _runtime_cfg.localai_host),
+            "lmstudio":    ("LM Studio",   _runtime_cfg.lmstudio_host),
+            "llamacpp":    ("llama.cpp",   _runtime_cfg.llamacpp_host),
+        }
+        backend_label, host_label = _backend_map.get(chat_backend, ("Ollama", settings.OLLAMA_HOST))
         yield json.dumps({"type": "error",
             "content": f"Cannot reach {backend_label} at {host_label}. Make sure the service is running."})
     except httpx.TimeoutException:
