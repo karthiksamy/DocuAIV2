@@ -251,6 +251,16 @@ cmd_start() {
       echo -e "\n  ${ARROW} Starting ${W}vLLM service${N}…\n"
       $COMPOSE --profile vllm up -d svc-vllm
       ;;
+    lmstudio)
+      echo -e "\n  ${ARROW} Starting ${W}LM Studio server${N}…\n"
+      if command -v lms &>/dev/null || [[ -f ~/.lmstudio/bin/lms ]]; then
+          LMS_BIN="$(command -v lms || echo ~/.lmstudio/bin/lms)"
+          "$LMS_BIN" server start
+          echo -e "\n  ${TICK} LM Studio server started.\n"
+      else
+          echo -e "\n  ${CROSS} LM Studio CLI (lms) not found. Run 'bash build.sh --lmstudio' to install.\n"
+      fi
+      ;;
     full|*)
       echo -e "\n  ${ARROW} Starting ${W}all services${N} (core + OCR + PDF)…\n"
       $COMPOSE --profile full up -d
@@ -306,6 +316,14 @@ cmd_stop() {
       echo -e "\n  ${ARROW} Stopping ${W}vLLM service${N}…\n"
       $COMPOSE --profile vllm stop svc-vllm
       echo -e "\n  ${TICK} vLLM service stopped.\n"
+      ;;
+    lmstudio)
+      echo -e "\n  ${ARROW} Stopping ${W}LM Studio server${N}…\n"
+      if command -v lms &>/dev/null || [[ -f ~/.lmstudio/bin/lms ]]; then
+          LMS_BIN="$(command -v lms || echo ~/.lmstudio/bin/lms)"
+          "$LMS_BIN" server stop
+          echo -e "\n  ${TICK} LM Studio server stopped.\n"
+      fi
       ;;
     *)
       echo -e "\n  ${ARROW} Stopping all services…\n"
@@ -379,14 +397,15 @@ menu() {
     echo -e "  ${C}3${N}  🔧  Start  — core + OCR  (adds surya, tesseract, easyocr, doctr)"
     echo -e "  ${C}4${N}  🤖  Start  — AnythingLLM ${D}(local OpenAI-compatible chat, no GPU)${N}"
     echo -e "  ${C}5${N}  ⚙️   Start  — vLLM        ${D}(GPU inference server)${N}"
-    echo -e "  ${C}6${N}  ⏹   Stop   — all services"
-    echo -e "  ${C}7${N}  🔄  Restart services"
-    echo -e "  ${C}8${N}  📋  View logs"
-    echo -e "  ${C}9${N}  🏗️  Build / Rebuild images"
-    echo -e "  ${C}10${N} 🖥️  Launch Desktop App"
+    echo -e "  ${C}6${N}  🧠  Start  — LM Studio   ${D}(local server)${N}"
+    echo -e "  ${C}7${N}  ⏹   Stop   — all services"
+    echo -e "  ${C}8${N}  🔄  Restart services"
+    echo -e "  ${C}9${N}  📋  View logs"
+    echo -e "  ${C}10${N} 🏗️  Build / Rebuild images"
+    echo -e "  ${C}11${N} 🖥️  Launch Desktop App"
     echo -e "  ${C}0${N}  ✖   Exit"
     echo ""
-    read -rp "  Enter choice [0-10]: " choice
+    read -rp "  Enter choice [0-11]: " choice
 
     case "$choice" in
       1) cmd_start full        ; pause ;;
@@ -394,14 +413,15 @@ menu() {
       3) cmd_start ocr         ; pause ;;
       4) cmd_start anythingllm ; pause ;;
       5) cmd_start vllm        ; pause ;;
-      6) cmd_stop              ; pause ;;
-      7)
-        echo -e "\n  ${ARROW} Restart which profile? [full/core/ocr/anythingllm/vllm] (default: full): "
+      6) cmd_start lmstudio    ; pause ;;
+      7) cmd_stop              ; pause ;;
+      8)
+        echo -e "\n  ${ARROW} Restart which profile? [full/core/ocr/anythingllm/vllm/lmstudio] (default: full): "
         read -rp "  > " rmode
         cmd_restart "${rmode:-full}"; pause ;;
-      8)  cmd_logs    ; pause ;;
-      9)  cmd_build   ; pause ;;
-      10) cmd_desktop ; pause ;;
+      9)  cmd_logs    ; pause ;;
+      10)  cmd_build   ; pause ;;
+      11) cmd_desktop ; pause ;;
       0) echo -e "\n  ${D}Bye!${N}\n"; exit 0 ;;
       *) echo -e "\n  ${R}Invalid choice.${N}"; sleep 1 ;;
     esac
