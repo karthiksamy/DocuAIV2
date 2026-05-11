@@ -366,7 +366,7 @@ services:
   # Start with: docker compose --profile llamacpp up -d
   # Access at http://localhost:8081/v1
   svc-llamacpp:
-    image: ghcr.io/ggerganov/llama.cpp:server
+    image: ghcr.io/ggerganov/llama.cpp:full-cuda
     container_name: docuai_svc_llamacpp
     restart: unless-stopped
     ports:
@@ -376,7 +376,7 @@ services:
     # To use: place a GGUF model in ./data/models/llamacpp and update the command:
     # command: -m /models/your-model.gguf -c 4096 --host 0.0.0.0 --port 8080
     command: --host 0.0.0.0 --port 8080
-    profiles: [llamacpp, full]
+    profiles: [llamacpp, full-cuda]
 
   # ── LM Studio — GUI/CLI for running local LLMs ───────────────────────────────
   # LM Studio does not provide an official headless Docker container.

@@ -377,6 +377,21 @@ setup_ollama() {
     ollama list 2>/dev/null || true
 }
 
+# ── LM Studio installation ───────────────────────────────────────────────────
+setup_lmstudio() {
+    echo "──────────────────────────────────────────────────────────────────────"
+    echo "Setting up LM Studio"
+    echo "──────────────────────────────────────────────────────────────────────"
+    
+    if command -v lms &>/dev/null || [[ -f ~/.lmstudio/bin/lms ]] || [[ -d ~/.cache/lm-studio ]]; then
+        echo "[lmstudio] LM Studio is already installed."
+    else
+        echo "[lmstudio] Installing LM Studio..."
+        curl -fsSL https://lmstudio.ai/install.sh | bash
+        echo "[lmstudio] ✓ LM Studio setup complete."
+    fi
+}
+
 # ── Entry point ───────────────────────────────────────────────────────────────
 echo "Building with BuildKit (docker driver) enabled..."
 check_requirements
@@ -405,6 +420,9 @@ case "$1" in
     --ollama)
         setup_ollama
         ;;
+    --lmstudio)
+        setup_lmstudio
+        ;;
     --all)
         if [[ $GPU_AVAILABLE -eq 1 ]]; then
             build_base
@@ -416,6 +434,7 @@ case "$1" in
         build_pdf_services
         build_desktop
         setup_ollama
+        setup_lmstudio
         ;;
     "")
         if [[ $GPU_AVAILABLE -eq 1 ]]; then
