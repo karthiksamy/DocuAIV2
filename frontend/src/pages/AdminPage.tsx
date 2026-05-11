@@ -1042,8 +1042,8 @@ function AiBackendsPanel() {
       } as any)
       setSettings(res.data)
       toast.success('AI backend settings saved')
-    } catch {
-      toast.error('Failed to save settings')
+    } catch (err: any) {
+      toast.error(err.response?.data?.detail || 'Failed to save settings')
     } finally {
       setSaving(false)
     }
@@ -1212,7 +1212,19 @@ function AiBackendsPanel() {
                 </label>
                 <select
                   value={form.embedding_model}
-                  onChange={e => setForm(f => ({ ...f, embedding_model: e.target.value }))}
+                  onChange={async e => {
+                    const val = e.target.value
+                    setForm(f => ({ ...f, embedding_model: val }))
+                    if (val) {
+                      try {
+                        const res = await api.get(`/models/defaults/${encodeURIComponent(val)}`)
+                        const maxContext = res.data.max_chunk_size
+                        if (maxContext) {
+                          setForm(f => ({ ...f, chunk_size: f.chunk_size > maxContext ? maxContext : f.chunk_size }))
+                        }
+                      } catch { /* ignore */ }
+                    }
+                  }}
                   className="w-full px-3 py-2 rounded-lg text-sm"
                   style={{
                     background: 'var(--bg-overlay)', color: 'var(--text-primary)',

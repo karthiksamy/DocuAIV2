@@ -729,7 +729,19 @@ export default function ModelsPage() {
     if (!modelName) return
     try {
       const res = await api.get(`/models/defaults/${encodeURIComponent(modelName)}`)
-      setEmbedMaxChunkSize(res.data.max_chunk_size ?? null)
+      const maxContext = res.data.max_chunk_size ?? null
+      setEmbedMaxChunkSize(maxContext)
+      setModelConfig(c => {
+        let newChunkSize = c.chunk_size
+        if (maxContext && newChunkSize > maxContext) {
+          newChunkSize = maxContext
+        }
+        return {
+          ...c,
+          embedding_model: modelName,
+          chunk_size: newChunkSize,
+        }
+      })
     } catch { /* keep current */ }
   }
 

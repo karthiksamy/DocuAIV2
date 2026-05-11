@@ -225,17 +225,20 @@ async def update_settings(
     if data.chunk_size is not None:
         if data.chunk_size < 64 or data.chunk_size > 8000:
             raise HTTPException(400, "chunk_size must be between 64 and 8000")
-        # Enforce embedding model context limit
+        s.chunk_size = data.chunk_size
+
+    # Always enforce embedding model context limit if either embedding_model or chunk_size changed
+    if data.chunk_size is not None or data.embedding_model is not None:
         from app.services.ai_service import get_embed_context_length
-        embed_model = (data.embedding_model or "").strip() or s.embedding_model or app_config.EMBEDDING_MODEL
+        embed_model = s.embedding_model or app_config.EMBEDDING_MODEL
         embed_ctx = get_embed_context_length(embed_model)
-        if data.chunk_size > embed_ctx:
+        current_chunk_size = s.chunk_size or 500
+        if current_chunk_size > embed_ctx:
             raise HTTPException(
                 400,
-                f"chunk_size ({data.chunk_size}) exceeds the embedding model's context window "
+                f"chunk_size ({current_chunk_size}) exceeds the embedding model's context window "
                 f"({embed_ctx} tokens for {embed_model}). Use a value ≤ {embed_ctx}."
             )
-        s.chunk_size = data.chunk_size
     if data.chunk_overlap is not None:
         if data.chunk_overlap < 0 or data.chunk_overlap > 2000:
             raise HTTPException(400, "chunk_overlap must be between 0 and 2000")
