@@ -26,12 +26,15 @@ router = APIRouter()
 
 FORMAT_KEYWORDS: dict[str, list[str]] = {
     "pptx": ["ppt", "pptx", "powerpoint", "presentation", "slides", "slide deck",
-             "slide show", "make slides", "create slides", "prepare slides"],
+             "slide show", "make slides", "create slides", "prepare slides",
+             "slideshow", "slide presentation"],
     "docx": ["word", "docx", ".doc", "word document", "word doc", "ms word",
              "report in word", "prepare report", "create report", "draft report",
-             "write report", "prepare document", "create document"],
+             "write report", "prepare document", "create document",
+             "word format", "ms word format"],
     "xlsx": ["excel", "xlsx", "spreadsheet", "sheet", "xls",
-             "excel report", "excel file", "excel format"],
+             "excel report", "excel file", "excel format",
+             "tabular", "tabular format", "data table"],
     "pdf":  ["pdf", "pdf file", "pdf report", "pdf document",
              "portable document", "save as pdf", "export pdf"],
 }
@@ -40,6 +43,9 @@ GENERATE_VERBS = [
     "generate", "create", "make", "prepare", "produce", "build",
     "draft", "write", "give me", "export", "download", "convert",
     "i need", "i want", "can you make", "can you create", "can you prepare",
+    "put it in", "put this in", "put it into", "convert it to", "convert this to",
+    "turn it into", "turn this into", "save it as", "save this as",
+    "format it as", "format this as",
 ]
 
 # System prompt injected when user wants a document generated

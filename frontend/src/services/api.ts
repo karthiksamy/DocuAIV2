@@ -107,6 +107,92 @@ export const chatApi = {
 }
 
 
+// LetterAssist
+export const letterAssistApi = {
+  sessions: () => api.get('/letter-assist/sessions'),
+  createSession: (title?: string) => api.post('/letter-assist/sessions', null, { params: title ? { title } : {} }),
+  deleteSession: (id: number) => api.delete(`/letter-assist/sessions/${id}`),
+  messages: (sessionId: number) => api.get(`/letter-assist/sessions/${sessionId}/messages`),
+  extractText: (file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    return api.post('/letter-assist/extract-text', form, { headers: { 'Content-Type': 'multipart/form-data' } })
+  },
+}
+
+export const streamLetter = (
+  payload: { session_id?: number; message: string; draft_text?: string; attachment_name?: string; model?: string },
+  onToken: (token: string) => void,
+  onDone: (data: { session_id?: number; response_time_ms: number }) => void,
+  onError: (err: string) => void
+): AbortController => {
+  const token = useAuthStore.getState().accessToken
+  const baseUrl = import.meta.env.VITE_API_URL || ''
+  const abortController = new AbortController()
+
+  ;(async () => {
+    let response: Response
+    try {
+      response = await fetch(`${baseUrl}/letter-assist/stream`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+        signal: abortController.signal,
+      })
+    } catch (err: any) {
+      if (err.name === 'AbortError') return
+      onError(String(err))
+      return
+    }
+
+    if (!response.ok) {
+      onError(`Request failed: ${response.statusText}`)
+      return
+    }
+
+    const reader = response.body!.getReader()
+    const decoder = new TextDecoder()
+    let sessionId: number | undefined
+    let responseTimeMs = 0
+    let buffer = ''
+    let doneFired = false
+
+    const processLine = (line: string) => {
+      if (!line.startsWith('data: ')) return
+      try {
+        const data = JSON.parse(line.slice(6))
+        if (data.type === 'session_id') {
+          sessionId = data.session_id
+        } else if (data.type === 'token') {
+          onToken(data.content)
+        } else if (data.type === 'done') {
+          responseTimeMs = data.response_time_ms || 0
+          doneFired = true
+          onDone({ session_id: sessionId, response_time_ms: responseTimeMs })
+        } else if (data.type === 'error') {
+          onError(data.content)
+        }
+      } catch { /* ignore parse errors */ }
+    }
+
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split('\n')
+      buffer = lines.pop() ?? ''
+      for (const line of lines) processLine(line.trim())
+    }
+    if (buffer.trim()) processLine(buffer.trim())
+    if (!doneFired) onDone({ session_id: sessionId, response_time_ms: responseTimeMs })
+  })()
+
+  return abortController
+}
+
 // Export / Document Generation
 export const exportApi = {
   formats: () => api.get('/export/formats'),
@@ -201,6 +287,90 @@ export const adminApi = {
     api.delete(`/admin/users/${id}`),
 }
 
+// DocGen
+export const docGenApi = {
+  history: () => api.get('/doc-gen/history'),
+  deleteHistory: (id: number) => api.delete(`/doc-gen/history/${id}`),
+  redownload: (id: number) => api.get(`/doc-gen/history/${id}/download`, { responseType: 'blob' }),
+}
+
+export const streamDocGen = (
+  payload: { prompt: string; format?: string; model?: string },
+  onStart: (data: { format: string; title: string }) => void,
+  onToken: (token: string) => void,
+  onBuildingFile: (format: string) => void,
+  onFileReady: (data: { format: string; filename: string; mime: string; data: string; size: number }) => void,
+  onDone: (data: { response_time_ms: number }) => void,
+  onError: (err: string) => void
+): AbortController => {
+  const token = useAuthStore.getState().accessToken
+  const baseUrl = import.meta.env.VITE_API_URL || ''
+  const abortController = new AbortController()
+
+  ;(async () => {
+    let response: Response
+    try {
+      response = await fetch(`${baseUrl}/doc-gen/stream`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+        signal: abortController.signal,
+      })
+    } catch (err: any) {
+      if (err.name === 'AbortError') return
+      onError(String(err))
+      return
+    }
+
+    if (!response.ok) {
+      onError(`Request failed: ${response.statusText}`)
+      return
+    }
+
+    const reader = response.body!.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    let doneFired = false
+
+    const processLine = (line: string) => {
+      if (!line.startsWith('data: ')) return
+      try {
+        const data = JSON.parse(line.slice(6))
+        if (data.type === 'start') {
+          onStart({ format: data.format, title: data.title })
+        } else if (data.type === 'token') {
+          onToken(data.content)
+        } else if (data.type === 'building_file') {
+          onBuildingFile(data.format)
+        } else if (data.type === 'file_ready') {
+          onFileReady({ format: data.format, filename: data.filename, mime: data.mime, data: data.data, size: data.size })
+        } else if (data.type === 'done') {
+          doneFired = true
+          onDone({ response_time_ms: data.response_time_ms || 0 })
+        } else if (data.type === 'error') {
+          onError(data.content)
+        }
+      } catch { /* ignore parse errors */ }
+    }
+
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split('\n')
+      buffer = lines.pop() ?? ''
+      for (const line of lines) processLine(line.trim())
+    }
+    if (buffer.trim()) processLine(buffer.trim())
+    if (!doneFired) onDone({ response_time_ms: 0 })
+  })()
+
+  return abortController
+}
+
 export const webSourcesApi = {
   list: () => api.get('/web-sources'),
   stats: () => api.get('/web-sources/stats'),
@@ -216,8 +386,10 @@ export const webSourcesApi = {
 export const streamChat = (
   payload: { session_id?: number; document_id?: number; division_id?: number; category_id?: number; subcategory_id?: number; message: string; model?: string; image?: string },
   onToken: (token: string) => void,
-  onDone: (data: { sources: any[]; session_id?: number; response_time_ms: number }) => void,
-  onError: (err: string) => void
+  onDone: (data: { sources: any[]; session_id?: number; response_time_ms: number; export_format?: string }) => void,
+  onError: (err: string) => void,
+  onFileReady?: (data: { format: string; filename: string; mime: string; data: string; size: number }) => void,
+  onGeneratingDocument?: (data: { format: string; title: string }) => void,
 ): AbortController => {
   const token = useAuthStore.getState().accessToken
   const baseUrl = import.meta.env.VITE_API_URL || ''
@@ -264,11 +436,17 @@ export const streamChat = (
           sessionId = data.session_id
         } else if (data.type === 'token') {
           onToken(data.content)
+        } else if (data.type === 'generating_document') {
+          onGeneratingDocument?.({ format: data.format, title: data.title })
+        } else if (data.type === 'building_file') {
+          // no-op — backend will follow up with file_ready
+        } else if (data.type === 'file_ready') {
+          onFileReady?.({ format: data.format, filename: data.filename, mime: data.mime, data: data.data, size: data.size })
         } else if (data.type === 'done') {
           sources = data.sources || []
           responseTimeMs = data.response_time_ms || 0
           doneFired = true
-          onDone({ sources, session_id: sessionId, response_time_ms: responseTimeMs })
+          onDone({ sources, session_id: sessionId, response_time_ms: responseTimeMs, export_format: data.export_format })
         } else if (data.type === 'error') {
           onError(data.content)
         }

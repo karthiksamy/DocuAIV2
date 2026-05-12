@@ -7,13 +7,21 @@ import {
   Send, Plus, MessageSquare, Trash2, Bot, User, FileText, Globe,
   Loader2, Copy, Zap, ChevronRight, Search, Layers, Tag, ChevronDown,
   Archive, ArchiveRestore, BookOpen, ChevronUp, X as XIcon, Square, CheckCircle2, Image as ImageIcon,
-  ThumbsUp, ThumbsDown
+  ThumbsUp, ThumbsDown, Download, Presentation, Table2
 } from 'lucide-react'
 import { chatApi, documentsApi, divisionsApi, streamChat } from '../services/api'
 import { useAuthStore } from '../store/authStore'
 import toast from 'react-hot-toast'
 import type { ChatMessage, ChatSession, Source, Division, DocumentCategory, DocumentSubCategory } from '../types'
 import clsx from 'clsx'
+
+interface FileAttachment {
+  filename: string
+  mime: string
+  data: string   // base64
+  format: string
+  size: number
+}
 
 interface LocalMessage {
   id?: number
@@ -23,6 +31,63 @@ interface LocalMessage {
   isStreaming?: boolean
   created_at?: string
   image?: string
+  fileAttachment?: FileAttachment
+}
+
+// ── Download helper ───────────────────────────────────────────────────────────
+function triggerDownload(b64: string, mime: string, filename: string) {
+  const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0))
+  const blob  = new Blob([bytes], { type: mime })
+  const url   = URL.createObjectURL(blob)
+  const a     = document.createElement('a')
+  a.href      = url
+  a.download  = filename
+  a.click()
+  URL.revokeObjectURL(url)
+}
+
+// ── Format icon + colour map ──────────────────────────────────────────────────
+const FMT_META: Record<string, { icon: React.ElementType; color: string; bg: string }> = {
+  docx: { icon: FileText,     color: '#2563EB', bg: 'rgba(37,99,235,0.10)'   },
+  pptx: { icon: Presentation, color: '#D97706', bg: 'rgba(217,119,6,0.10)'   },
+  xlsx: { icon: Table2,       color: '#059669', bg: 'rgba(5,150,105,0.10)'   },
+  pdf:  { icon: FileText,     color: '#DC2626', bg: 'rgba(220,38,38,0.10)'   },
+}
+
+// ── File download card ────────────────────────────────────────────────────────
+function FileDownloadCard({ attachment }: { attachment: FileAttachment }) {
+  const meta  = FMT_META[attachment.format] || FMT_META.docx
+  const Icon  = meta.icon
+  const sizeKb = (attachment.size / 1024).toFixed(1)
+
+  return (
+    <div
+      className="flex items-center gap-3 mt-2 px-4 py-3 rounded-xl"
+      style={{ background: meta.bg, border: `1px solid ${meta.color}40` }}
+    >
+      <div
+        className="w-9 h-9 rounded-lg flex items-center justify-center flex-shrink-0"
+        style={{ background: meta.color + '20', border: `1px solid ${meta.color}50` }}
+      >
+        <Icon size={18} style={{ color: meta.color }} />
+      </div>
+      <div className="flex-1 min-w-0">
+        <p className="text-sm font-semibold truncate" style={{ color: meta.color }}>
+          {attachment.filename}
+        </p>
+        <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+          {attachment.format.toUpperCase()} · {sizeKb} KB — ready to download
+        </p>
+      </div>
+      <button
+        onClick={() => triggerDownload(attachment.data, attachment.mime, attachment.filename)}
+        className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all flex-shrink-0"
+        style={{ background: meta.color, color: 'white' }}
+      >
+        <Download size={12} /> Download
+      </button>
+    </div>
+  )
 }
 
 function TypingIndicator() {
@@ -112,6 +177,9 @@ function MessageBubble({ msg, prevMsg, sessionId, onCopy }: { msg: LocalMessage;
                 <p>{msg.content}</p>
               ) : (
                 <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
+              )}
+              {!isUser && msg.fileAttachment && (
+                <FileDownloadCard attachment={msg.fileAttachment} />
               )}
             </div>
           )}
@@ -402,7 +470,19 @@ export default function ChatPage() {
         })
         setIsStreaming(false)
         abortControllerRef.current = null
-      }
+      },
+      // onFileReady — auto-download and attach card to the assistant message
+      (fileData) => {
+        triggerDownload(fileData.data, fileData.mime, fileData.filename)
+        setMessages(prev => {
+          const updated = [...prev]
+          const lastIdx = updated.length - 1
+          if (updated[lastIdx]?.role === 'assistant') {
+            updated[lastIdx] = { ...updated[lastIdx], fileAttachment: fileData }
+          }
+          return updated
+        })
+      },
     )
   }
 

@@ -1,0 +1,435 @@
+"""
+doc_gen.py
+----------
+AI Document Generator — produces DOCX, PPTX, XLSX, PDF from a user prompt.
+
+Unlike the chat export flow (which detects keywords and piggybacks on RAG),
+this is a dedicated generation endpoint that:
+  - Uses format-specific system prompts optimised for each output type
+  - Streams AI content live, then builds the file and sends it as a base64
+    `file_ready` SSE event (same protocol as chat.py so the frontend reuses
+    the same download helper)
+  - Persists each generation to `doc_gen_history` for re-download
+  - Works with any configured backend (Ollama / vLLM / LocalAI / LM Studio /
+    llama.cpp / AnythingLLM)
+  - 100 % local — no RAG / vector search / internet access
+"""
+
+import base64
+import json
+import re
+import time
+from datetime import datetime
+from typing import AsyncGenerator, List, Optional
+
+import httpx
+import structlog
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import Response, StreamingResponse
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import settings
+from app.core.database import get_db
+from app.core.runtime_config import runtime_cfg
+from app.core.security import get_current_user
+from app.models.doc_gen import DocGenHistory
+from app.models.user import User
+from app.services.doc_generator import EXPORT_FORMATS, generate_document
+
+logger = structlog.get_logger()
+
+router = APIRouter()
+
+# ── Format-specific system prompts ───────────────────────────────────────────
+
+_DOCX_PROMPT = """\
+You are a professional document writer. Create a comprehensive, well-structured Word document.
+
+STRICT FORMATTING RULES — follow exactly:
+• Start with a single `# Title` heading (the document title)
+• Use `## Section` for major sections and `### Sub-section` for sub-sections
+• Use `- item` for bullet lists and `1. item` for numbered lists
+• Use `| Col1 | Col2 |` pipe-delimited syntax for tables
+• Use `**bold**` for key terms and emphasis
+• Use triple backtick ``` blocks for any code or technical content
+• Write in complete paragraphs — no half-sentences or placeholder brackets
+• Produce professional, polished prose appropriate for a formal report or brief
+
+Do NOT add meta-commentary like "Here is the document:" — output ONLY the document content.
+"""
+
+_PPTX_PROMPT = """\
+You are a professional presentation designer. Create slide-ready content for a PowerPoint presentation.
+
+STRICT FORMATTING RULES — follow exactly:
+• Start with `# Presentation Title` (slide 1 / cover)
+• Use `## Slide Title` for each new slide (these become individual slides)
+• Use `- bullet` for 3–6 concise bullet points per slide (max 10 words each)
+• Use `### Sub-point` sparingly for nested detail under a bullet
+• Use `| Col | Col |` for any data table slide
+• Keep text SHORT and punchy — this is for slides, not paragraphs
+• Include a `## Thank You / Questions` closing slide
+• Aim for 8–15 slides total
+
+Do NOT add meta-commentary — output ONLY the slide content in the above format.
+"""
+
+_XLSX_PROMPT = """\
+You are a professional data analyst. Create structured spreadsheet content.
+
+STRICT FORMATTING RULES — follow exactly:
+• Use `## Sheet Name` to define each worksheet (these become separate sheets)
+• Use `| Col1 | Col2 | Col3 |` pipe-delimited tables for all data
+• First row of each table = bold header row (`**Header**` style, written as plain text in the cell)
+• Include summary/totals rows where appropriate
+• You may use `### Sub-table Title` to label sub-sections within a sheet
+• Numbers should be real or realistic — no placeholders
+• For financial / budget sheets include appropriate row/column totals
+• Aim for 1–4 well-populated sheets
+
+Do NOT add meta-commentary — output ONLY the spreadsheet content in the above format.
+"""
+
+_PDF_PROMPT = """\
+You are a professional document writer creating content for a polished PDF report.
+
+STRICT FORMATTING RULES — follow exactly:
+• Start with `# Document Title`
+• Use `## Section` and `### Sub-section` for hierarchy
+• Write in full, professional paragraphs
+• Use `- item` for bullet lists and `1. item` for numbered lists
+• Use `| Col | Col |` for tables
+• Use `**bold**` for emphasis and key terms
+• Include an executive summary / introduction at the start
+• Include a conclusions / recommendations section at the end
+• Be thorough — PDFs are read documents, not slides
+
+Do NOT add meta-commentary — output ONLY the document content.
+"""
+
+FORMAT_SYSTEM_PROMPTS = {
+    "docx": _DOCX_PROMPT,
+    "pptx": _PPTX_PROMPT,
+    "xlsx": _XLSX_PROMPT,
+    "pdf":  _PDF_PROMPT,
+}
+
+# ── Format auto-detection ─────────────────────────────────────────────────────
+
+_FORMAT_KEYWORDS = {
+    "pptx": ["ppt", "pptx", "powerpoint", "presentation", "slides", "slide deck",
+             "slide show", "make slides", "create slides", "prepare slides"],
+    "xlsx": ["excel", "xlsx", "spreadsheet", "sheet", "xls",
+             "excel report", "excel file", "excel format", "table", "tabular"],
+    "pdf":  ["pdf", "pdf file", "pdf report", "pdf document",
+             "portable document", "save as pdf", "export pdf"],
+    "docx": ["word", "docx", ".doc", "word document", "word doc", "ms word",
+             "report", "document", "brief", "letter", "memo"],
+}
+
+def _detect_format(prompt: str) -> str:
+    lower = prompt.lower()
+    for fmt in ("pptx", "xlsx", "pdf", "docx"):
+        if any(kw in lower for kw in _FORMAT_KEYWORDS[fmt]):
+            return fmt
+    return "docx"
+
+
+def _extract_title(prompt: str, fmt: str) -> str:
+    cleaned = prompt
+    for verb in ["generate", "create", "make", "prepare", "produce", "build",
+                 "draft", "write", "give me", "export", "download",
+                 "i need", "i want"]:
+        cleaned = re.sub(rf'\b{verb}\b', '', cleaned, flags=re.IGNORECASE)
+    for kw_list in _FORMAT_KEYWORDS.values():
+        for kw in kw_list:
+            cleaned = re.sub(rf'\b{re.escape(kw)}\b', '', cleaned, flags=re.IGNORECASE)
+    for filler in ["a ", "an ", "the ", "on ", "about ", "for ", "regarding ",
+                   "related to ", " me ", " me a ", " me an "]:
+        cleaned = cleaned.replace(filler, " ").replace(filler.title(), " ")
+    title = " ".join(w.capitalize() for w in cleaned.split() if w.strip())
+    return title.strip()[:80] or "Generated Document"
+
+
+# ── Backend-agnostic LLM streaming (same pattern as letter_assist.py) ─────────
+
+def _strip_v1(host: str) -> str:
+    return re.sub(r"/v\d+/?$", "", host.rstrip("/"))
+
+
+async def _stream_gen(
+    messages: List[dict],
+    model: str,
+    temperature: float = 0.4,
+    max_tokens: int = 8192,
+) -> AsyncGenerator[str, None]:
+    from app.services.ai_service import _stream_openai_compat_chat
+
+    backend = runtime_cfg.chat_backend
+    start   = time.time()
+
+    try:
+        if backend in ("vllm", "localai", "lmstudio", "llamacpp"):
+            if backend == "vllm":
+                host = _strip_v1(runtime_cfg.vllm_host)
+                mdl  = runtime_cfg.vllm_chat_model or model
+                key  = ""
+            elif backend == "localai":
+                host = _strip_v1(runtime_cfg.localai_host)
+                mdl  = runtime_cfg.localai_chat_model or model
+                key  = runtime_cfg.localai_api_key
+            elif backend == "lmstudio":
+                host = _strip_v1(runtime_cfg.lmstudio_host)
+                mdl  = runtime_cfg.lmstudio_chat_model or model
+                key  = runtime_cfg.lmstudio_api_key
+            else:
+                host = _strip_v1(runtime_cfg.llamacpp_host)
+                mdl  = runtime_cfg.llamacpp_chat_model or model
+                key  = ""
+            url = f"{host}/v1/chat/completions"
+            async for chunk in _stream_openai_compat_chat(url, mdl, messages, temperature, max_tokens, key):
+                data = json.loads(chunk)
+                if data["type"] == "error":
+                    yield chunk
+                    return
+                yield chunk
+
+        elif backend == "anythingllm":
+            host = runtime_cfg.anythingllm_host.rstrip("/")
+            mdl  = runtime_cfg.anythingllm_chat_model or model
+            key  = runtime_cfg.anythingllm_api_key
+            url  = f"{host}/chat/completions"
+            async for chunk in _stream_openai_compat_chat(url, mdl, messages, temperature, max_tokens, key):
+                data = json.loads(chunk)
+                if data["type"] == "error":
+                    yield chunk
+                    return
+                yield chunk
+
+        else:
+            # Ollama
+            url = f"{settings.OLLAMA_HOST}/api/chat"
+            async with httpx.AsyncClient(timeout=600) as client:
+                async with client.stream(
+                    "POST", url,
+                    json={
+                        "model":    model,
+                        "messages": messages,
+                        "stream":   True,
+                        "options":  {
+                            "temperature": temperature,
+                            "num_predict": max_tokens,
+                            "num_ctx":     runtime_cfg.llm_context_size,
+                        },
+                    },
+                ) as response:
+                    if response.status_code == 404:
+                        yield json.dumps({"type": "error",
+                            "content": f"Model '{model}' is not installed. Go to Models page to pull it."})
+                        return
+                    if response.status_code != 200:
+                        yield json.dumps({"type": "error",
+                            "content": f"Ollama returned HTTP {response.status_code}."})
+                        return
+                    async for line in response.aiter_lines():
+                        if not line:
+                            continue
+                        try:
+                            d = json.loads(line)
+                            if "message" in d and "content" in d["message"]:
+                                yield json.dumps({"type": "token", "content": d["message"]["content"]})
+                            if d.get("done"):
+                                break
+                        except json.JSONDecodeError:
+                            continue
+
+        elapsed = int((time.time() - start) * 1000)
+        yield json.dumps({"type": "done", "response_time_ms": elapsed})
+
+    except httpx.ConnectError:
+        _labels = {
+            "vllm": ("vLLM", runtime_cfg.vllm_host),
+            "anythingllm": ("AnythingLLM", runtime_cfg.anythingllm_host),
+            "localai": ("LocalAI", runtime_cfg.localai_host),
+            "lmstudio": ("LM Studio", runtime_cfg.lmstudio_host),
+            "llamacpp": ("llama.cpp", runtime_cfg.llamacpp_host),
+        }
+        label, host_val = _labels.get(backend, ("Ollama", settings.OLLAMA_HOST))
+        yield json.dumps({"type": "error",
+            "content": f"Cannot reach {label} at {host_val}. Make sure the service is running."})
+    except httpx.TimeoutException:
+        yield json.dumps({"type": "error",
+            "content": "Request timed out. The model may still be loading — try again."})
+    except Exception as e:
+        logger.error("DocGen stream error", error=str(e))
+        yield json.dumps({"type": "error", "content": f"An error occurred: {str(e)}"})
+
+
+# ── Pydantic schemas ──────────────────────────────────────────────────────────
+
+class DocGenRequest(BaseModel):
+    prompt: str
+    format: Optional[str] = None   # docx | pptx | xlsx | pdf  (auto-detected if None)
+    model: Optional[str] = None
+
+
+class HistoryResponse(BaseModel):
+    id: int
+    title: Optional[str]
+    prompt: str
+    format: str
+    filename: Optional[str]
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+# ── Routes ────────────────────────────────────────────────────────────────────
+
+@router.post("/stream")
+async def stream_doc_gen(
+    request: DocGenRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    fmt   = (request.format or "").lower()
+    if fmt not in EXPORT_FORMATS:
+        fmt = _detect_format(request.prompt)
+
+    title  = _extract_title(request.prompt, fmt)
+    model  = request.model or runtime_cfg.default_model
+    prompt = request.prompt
+
+    sys_prompt = FORMAT_SYSTEM_PROMPTS[fmt]
+    messages = [
+        {"role": "system", "content": sys_prompt},
+        {"role": "user",   "content": prompt},
+    ]
+
+    async def event_generator() -> AsyncGenerator[str, None]:
+        full_response = ""
+        response_time = 0
+
+        yield f"data: {json.dumps({'type': 'start', 'format': fmt, 'title': title})}\n\n"
+
+        async for chunk in _stream_gen(messages, model):
+            try:
+                data = json.loads(chunk)
+                if data["type"] == "token":
+                    full_response += data["content"]
+                    yield f"data: {chunk}\n\n"
+                elif data["type"] == "done":
+                    response_time = data.get("response_time_ms", 0)
+                elif data["type"] == "error":
+                    yield f"data: {chunk}\n\n"
+                    return
+            except Exception:
+                pass
+
+        if not full_response.strip():
+            yield f"data: {json.dumps({'type': 'error', 'content': 'No content was generated. Please try again.'})}\n\n"
+            return
+
+        # Build the file
+        try:
+            yield f"data: {json.dumps({'type': 'building_file', 'format': fmt})}\n\n"
+
+            file_bytes, mime_type, filename = generate_document(
+                content=full_response,
+                fmt=fmt,
+                title=title,
+            )
+            b64 = base64.b64encode(file_bytes).decode("utf-8")
+
+            yield f"data: {json.dumps({'type': 'file_ready', 'format': fmt, 'filename': filename, 'mime': mime_type, 'data': b64, 'size': len(file_bytes)})}\n\n"
+
+        except Exception as e:
+            yield f"data: {json.dumps({'type': 'error', 'content': f'File generation failed: {str(e)}'})}\n\n"
+            filename = None
+            file_bytes = b""
+
+        yield f"data: {json.dumps({'type': 'done', 'response_time_ms': response_time})}\n\n"
+
+        # Persist to history
+        from app.core.database import AsyncSessionLocal
+        async with AsyncSessionLocal() as save_db:
+            record = DocGenHistory(
+                user_id=current_user.id,
+                title=title,
+                prompt=prompt,
+                format=fmt,
+                content=full_response,
+                filename=filename,
+            )
+            save_db.add(record)
+            await save_db.commit()
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.get("/history", response_model=List[HistoryResponse])
+async def get_history(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    result = await db.execute(
+        select(DocGenHistory)
+        .where(DocGenHistory.user_id == current_user.id)
+        .order_by(DocGenHistory.created_at.desc())
+        .limit(50)
+    )
+    return result.scalars().all()
+
+
+@router.delete("/history/{item_id}", status_code=204)
+async def delete_history_item(
+    item_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    result = await db.execute(
+        select(DocGenHistory).where(
+            DocGenHistory.id == item_id,
+            DocGenHistory.user_id == current_user.id,
+        )
+    )
+    item = result.scalar_one_or_none()
+    if not item:
+        raise HTTPException(404, "History item not found")
+    await db.delete(item)
+    await db.commit()
+
+
+@router.get("/history/{item_id}/download")
+async def redownload_history_item(
+    item_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    result = await db.execute(
+        select(DocGenHistory).where(
+            DocGenHistory.id == item_id,
+            DocGenHistory.user_id == current_user.id,
+        )
+    )
+    item = result.scalar_one_or_none()
+    if not item or not item.content:
+        raise HTTPException(404, "History item not found or has no content")
+
+    file_bytes, mime_type, filename = generate_document(
+        content=item.content,
+        fmt=item.format,
+        title=item.title or "Document",
+    )
+    return Response(
+        content=file_bytes,
+        media_type=mime_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )

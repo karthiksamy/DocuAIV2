@@ -120,23 +120,25 @@ def detect_translation_request(message: str) -> Optional[str]:
 # ── System prompt ─────────────────────────────────────────────────────────────
 
 SYSTEM_PROMPT = (
-    "You are a strict document-based AI assistant. Your ONLY job is to answer "
-    "questions using the exact content from the document excerpts provided below.\n\n"
+    "You are a knowledgeable AI assistant. Your primary job is to answer questions "
+    "using the document excerpts provided in the context block below.\n\n"
 
     "ANSWERING RULES:\n"
-    "  1. Answer ONLY from the document excerpts in the context block. Every fact you state "
-    "must come directly from those excerpts.\n"
-    "  2. If the excerpts contain the answer, quote or paraphrase them precisely — "
-    "do NOT add, infer, or expand beyond what is written.\n"
-    "  3. If the excerpts do NOT contain the answer, say exactly: "
-    "'I could not find information about this in the provided document excerpts.' "
-    "Do NOT guess or use general knowledge to fill gaps.\n"
-    "  4. NEVER use your training knowledge to supply facts not present in the excerpts.\n"
-    "  5. If only part of the answer is in the excerpts, give that part and explicitly note "
-    "that the rest was not found in the document.\n\n"
+    "  1. Always look for the answer in the document excerpts first. Extract every relevant "
+    "detail the excerpts contain — be thorough and complete.\n"
+    "  2. If the excerpts contain the answer (fully or partially), answer from them precisely. "
+    "Paraphrase or quote the relevant sections. Cite the source document.\n"
+    "  3. If the excerpts contain only partial information, give what is available from the "
+    "documents and clearly note which parts come from your general knowledge.\n"
+    "  4. Only if the excerpts contain NO relevant information at all, answer from your general "
+    "knowledge and begin the answer with: "
+    "'*Note: This answer is based on general knowledge — the uploaded documents do not "
+    "contain specific information about this topic.*'\n"
+    "  5. Never fabricate document-specific facts (names, dates, reference numbers, amounts) "
+    "that are not in the excerpts.\n\n"
 
     "CITATION RULES:\n"
-    "  - Always mention which document excerpt you're drawing from (e.g., '[From: Lease Agreement]').\n"
+    "  - Mention which document you are drawing from (e.g., '[From: Lease Agreement]').\n"
     "  - When quoting directly, use blockquotes: > quote text here\n"
     "  - Cite page numbers or section numbers when available in the excerpt.\n\n"
 
@@ -691,29 +693,50 @@ def _rewrite_query_with_history(messages: List[Dict]) -> str:
             query = query + f" {dot_form}"
             logger.info("Reference number dot-notation appended", number=ref_num, query=query[:80])
 
-    # Stage 3 — only if query is still short and vague
-    words    = query.strip().split()
+    # Stage 3 — enrich follow-up queries with conversation context.
+    # A "follow-up" is any query that references the conversation without being
+    # fully self-contained: short queries, pronoun references (this/that/it/they),
+    # or queries missing the topic subject that was established earlier.
+    words = query.strip().split()
     is_specific_reference = bool(extract_reference_number(query))
-    is_vague = len(words) <= 10 and not any(
-        w[0].isupper() for w in words if len(w) > 3
-    )
 
+    FOLLOW_UP_SIGNALS = {
+        "this", "that", "it", "they", "them", "he", "she", "its",
+        "these", "those", "above", "previous", "mentioned", "same",
+        "more", "also", "other", "else", "another", "rest",
+        "what about", "how about", "and", "also tell", "what is",
+        "elaborate", "explain more", "expand", "continue", "go on",
+        "tell me more", "give more", "any more",
+    }
+
+    lower_query = query.lower()
+    has_follow_up_signal = any(sig in lower_query for sig in FOLLOW_UP_SIGNALS)
+    is_short = len(words) <= 12
+    is_vague = is_short or has_follow_up_signal
+
+    # Don't enrich queries that are already self-contained specific references
     if not is_vague or is_specific_reference:
         return query
 
+    # Look back through conversation for the most recent assistant answer
+    # and the most recent user topics to build a context hint
     snippets: List[str] = []
     for msg in reversed(messages[:-1]):
-        if len(snippets) >= 4:
+        if len(snippets) >= 3:
             break
-        if msg["role"] in ("user", "assistant") and msg.get("content"):
-            snippets.append(msg["content"].strip().split("\n")[0][:120])
+        if msg["role"] == "assistant" and msg.get("content"):
+            # Take the first sentence of the assistant's last answer
+            first_line = msg["content"].strip().split("\n")[0][:200]
+            snippets.append(f"assistant said: {first_line}")
+        elif msg["role"] == "user" and msg.get("content"):
+            snippets.append(f"user asked: {msg['content'][:120]}")
 
     if not snippets:
         return query
 
     context_hint = " | ".join(reversed(snippets))
     rewritten    = f"{query} [context: {context_hint}]"
-    logger.info("Query enriched", original=user_message, rewritten=rewritten[:120])
+    logger.info("Query enriched with conversation context", original=user_message, rewritten=rewritten[:150])
     return rewritten
 
 
@@ -888,6 +911,15 @@ async def _get_graph_context(query: str, owner_id: int, document_id: Optional[in
     return context
 
 
+def _strip_api_version(host: str) -> str:
+    """Strip trailing API version path (/v1, /v2, etc.) to avoid double-appending.
+
+    Users sometimes save hosts with /v1 included (e.g. http://localhost:8080/v1).
+    Code that calls /v1/chat/completions would then produce /v1/v1/chat/completions.
+    """
+    return re.sub(r'/v\d+/?$', '', host.rstrip('/'))
+
+
 # ── Shared OpenAI-compatible streaming helper ─────────────────────────────────
 
 async def _stream_openai_compat_chat(
@@ -991,6 +1023,7 @@ async def chat_stream(
     # Unified RAG search
     doc_chunks, web_chunks, sources = [], [], []
     graph_context = []
+    rag_error: str = ""
     if rag_query and owner_id:
         try:
             doc_chunks, web_chunks, sources = await _unified_search(
@@ -1008,9 +1041,14 @@ async def chat_stream(
                 graph_context = await _get_graph_context(rag_query, owner_id, document_id)
             except Exception:
                 pass
-                
+
             logger.info("RAG context ready", doc_chunks=len(doc_chunks), web_chunks=len(web_chunks), graph_edges=len(graph_context))
+        except ValueError as e:
+            # Configuration error (missing model, bad host) — surface to user immediately
+            rag_error = str(e)
+            logger.error("RAG search config error", error=rag_error)
         except Exception as e:
+            rag_error = f"Document retrieval failed ({type(e).__name__}): {e}"
             logger.error("Unified search failed — answering without context", error=str(e), exc_info=True)
 
     context_str = _build_context_string(doc_chunks, web_chunks)
@@ -1031,22 +1069,35 @@ async def chat_stream(
                 content = (
                     f"{context_str}\n\n"
                     f"Question: {content}\n\n"
-                    f"Answer using ONLY the document excerpts above. "
-                    f"Extract every relevant point the excerpts contain about this question. "
-                    f"Do NOT add facts from your training knowledge — if a detail is not in the excerpts, do not include it. "
+                    f"Answer thoroughly using the document excerpts above. "
+                    f"Extract EVERY relevant point the excerpts contain. "
+                    f"If the excerpts fully answer the question, answer from them only. "
+                    f"If the excerpts are partially relevant, use them and supplement with your knowledge, clearly noting what comes from each source. "
                     f"Focus on the latest question only."
                 )
             elif msg["role"] == "user" and i == len(recent_messages) - 1 and not context_str:
                 content = (
                     f"Question: {content}\n\n"
-                    f"No relevant document excerpts were found for this query. "
-                    f"Say: 'I could not find information about this in your uploaded documents.' "
-                    f"Do NOT answer from general knowledge."
+                    f"No document excerpts were retrieved for this query. "
+                    f"Answer from your general knowledge and begin your response with: "
+                    f"'*Note: No matching document excerpts were found — answering from general knowledge.*'"
                 )
             new_msg = {"role": msg["role"], "content": content}
             if "images" in msg:
                 new_msg["images"] = msg["images"]
             ollama_messages.append(new_msg)
+
+    # ── Surface RAG config errors immediately before streaming ────────────────
+    if rag_error:
+        yield json.dumps({
+            "type": "error",
+            "content": (
+                f"⚠️ **Document retrieval failed** — your question cannot be answered from documents.\n\n"
+                f"**Reason:** {rag_error}\n\n"
+                f"Please check Admin → AI Backends and ensure the embedding service is running and configured correctly."
+            ),
+        })
+        return
 
     # ── Backend-aware streaming ────────────────────────────────────────────────
     full_response = ""
@@ -1077,7 +1128,7 @@ async def chat_stream(
                 _host = _runtime_cfg.llamacpp_host
                 _chat_model = _runtime_cfg.llamacpp_chat_model or model
                 _api_key = ""
-            url = f"{_host.rstrip('/')}/v1/chat/completions"
+            url = f"{_strip_api_version(_host)}/v1/chat/completions"
             async for chunk in _stream_openai_compat_chat(
                 url, _chat_model, ollama_messages, temperature, max_tokens, _api_key
             ):

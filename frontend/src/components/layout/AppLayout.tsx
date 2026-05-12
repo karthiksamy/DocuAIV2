@@ -1,8 +1,8 @@
 import { Outlet, NavLink, useNavigate } from 'react-router-dom'
 import { useState } from 'react'
 import {
-  LayoutDashboard, FileText, MessageSquare,
-  Shield, LogOut, ChevronLeft, ChevronRight, Bot, Menu, Cpu, Globe, Cloud, Sun, Moon, Database
+  LayoutDashboard, FileText, MessageSquare, Mail,
+  Shield, LogOut, ChevronLeft, ChevronRight, Bot, Menu, Cpu, Globe, Cloud, Sun, Moon, Database, Wand2
 } from 'lucide-react'
 import { useAuthStore } from '../../store/authStore'
 import { useThemeStore } from '../../store/themeStore'
@@ -14,6 +14,8 @@ const navItems = [
   { to: '/dashboard', icon: LayoutDashboard, label: 'Dashboard', adminOnly: true },
   { to: '/documents', icon: FileText, label: 'Documents', adminOnly: true },
   { to: '/chat', icon: MessageSquare, label: 'Chat', adminOnly: false },
+  { to: '/letter-assist', icon: Mail, label: 'LetterAssist', adminOnly: false },
+  { to: '/doc-gen', icon: Wand2, label: 'DocGen', adminOnly: false },
   { to: '/models', icon: Cpu, label: 'Models', adminOnly: true },
   { to: '/web-sources', icon: Globe, label: 'Web Sources', adminOnly: true },
   { to: '/cloud-sync', icon: Cloud, label: 'Cloud Sync', adminOnly: true },

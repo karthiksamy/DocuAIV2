@@ -1,0 +1,32 @@
+from sqlalchemy import Column, Integer, String, Boolean, DateTime, Text, ForeignKey
+from sqlalchemy.orm import relationship
+from sqlalchemy.sql import func
+
+from app.core.database import Base
+
+
+class LetterSession(Base):
+    __tablename__ = "letter_sessions"
+
+    id         = Column(Integer, primary_key=True, index=True)
+    user_id    = Column(Integer, ForeignKey("users.id"), nullable=False)
+    title      = Column(String(500), nullable=True)
+    is_active  = Column(Boolean, default=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), onupdate=func.now())
+
+    user     = relationship("User", backref="letter_sessions")
+    messages = relationship("LetterMessage", back_populates="session", cascade="all, delete-orphan")
+
+
+class LetterMessage(Base):
+    __tablename__ = "letter_messages"
+
+    id              = Column(Integer, primary_key=True, index=True)
+    session_id      = Column(Integer, ForeignKey("letter_sessions.id"), nullable=False)
+    role            = Column(String(20), nullable=False)  # 'user' | 'assistant'
+    content         = Column(Text, nullable=False)
+    attachment_name = Column(String(500), nullable=True)
+    created_at      = Column(DateTime(timezone=True), server_default=func.now())
+
+    session = relationship("LetterSession", back_populates="messages")

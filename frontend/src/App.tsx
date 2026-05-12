@@ -12,6 +12,8 @@ import ModelsPage from './pages/ModelsPage'
 import WebSourcesPage from './pages/WebSourcesPage'
 import CloudSyncPage from './pages/CloudSyncPage'
 import ExtractionPage from './pages/ExtractionPage'
+import LetterAssistPage from './pages/LetterAssistPage'
+import DocGenPage from './pages/DocGenPage'
 import ChangePasswordPage from './pages/ChangePasswordPage'
 import SetupWizardPage from './pages/SetupWizardPage'
 import AppLayout from './components/layout/AppLayout'
@@ -93,6 +95,9 @@ export default function App() {
           <Route path="/extraction" element={<AdminOnlyRoute><ExtractionPage /></AdminOnlyRoute>} />
           <Route path="chat" element={<ChatPage />} />
           <Route path="chat/:sessionId" element={<ChatPage />} />
+          <Route path="letter-assist" element={<LetterAssistPage />} />
+          <Route path="letter-assist/:sessionId" element={<LetterAssistPage />} />
+          <Route path="doc-gen" element={<DocGenPage />} />
           <Route path="models" element={<AdminOnlyRoute><ModelsPage /></AdminOnlyRoute>} />
           <Route
             path="admin"

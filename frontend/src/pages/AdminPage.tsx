@@ -1097,7 +1097,7 @@ function AiBackendsPanel() {
       <div className="rounded-xl p-6 elevated" style={{ border: '1px solid var(--border-subtle)' }}>
         <h3 className="text-sm font-semibold mb-1" style={{ color: 'var(--text-primary)' }}>Function Assignment</h3>
         <p className="text-xs mb-4" style={{ color: 'var(--text-muted)' }}>
-          Each function can independently use Ollama or vLLM. Mix and match based on your hardware.
+          Each function can independently use any backend. Mix and match based on your hardware.
         </p>
         <BackendToggle
           label="Chat & RAG"
@@ -1571,13 +1571,13 @@ function AiBackendsPanel() {
             <h3 className="text-sm font-semibold">LocalAI Configuration</h3>
           </div>
           <p className="text-xs mb-2" style={{ color: 'var(--text-muted)' }}>
-            OpenAI-compatible Docker service. Include the API path prefix in the host URL (e.g., <span style={{ fontFamily: 'monospace' }}>http://localhost:8080/v1</span>).
+            OpenAI-compatible Docker service. Enter the base host URL without the /v1 path (e.g., <span style={{ fontFamily: 'monospace' }}>http://localhost:8080</span>).
           </p>
           <div className="grid gap-4 md:grid-cols-2">
             <div>
               <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>Host URL</label>
               <input value={form.localai_host} onChange={e => setForm(f => ({ ...f, localai_host: e.target.value }))}
-                placeholder="http://localhost:8080/v1" className="w-full px-3 py-2 rounded-lg text-sm font-mono"
+                placeholder="http://localhost:8080" className="w-full px-3 py-2 rounded-lg text-sm font-mono"
                 style={{ background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)' }} />
             </div>
             <div>
@@ -1613,13 +1613,13 @@ function AiBackendsPanel() {
             <h3 className="text-sm font-semibold">LM Studio Configuration</h3>
           </div>
           <p className="text-xs mb-2" style={{ color: 'var(--text-muted)' }}>
-            OpenAI-compatible local desktop app. Host URL usually looks like <span style={{ fontFamily: 'monospace' }}>http://127.0.0.1:1234/v1</span>.
+            OpenAI-compatible local desktop app. Enter the host URL <strong>without</strong> the <code>/v1</code> path (e.g., <span style={{ fontFamily: 'monospace' }}>http://127.0.0.1:1234</span>).
           </p>
           <div className="grid gap-4 md:grid-cols-2">
             <div>
               <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>Host URL</label>
               <input value={form.lmstudio_host} onChange={e => setForm(f => ({ ...f, lmstudio_host: e.target.value }))}
-                placeholder="http://127.0.0.1:1234/v1" className="w-full px-3 py-2 rounded-lg text-sm font-mono"
+                placeholder="http://127.0.0.1:1234" className="w-full px-3 py-2 rounded-lg text-sm font-mono"
                 style={{ background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)' }} />
             </div>
             <div>
@@ -1655,7 +1655,7 @@ function AiBackendsPanel() {
             <h3 className="text-sm font-semibold">llama.cpp Configuration</h3>
           </div>
           <p className="text-xs mb-2" style={{ color: 'var(--text-muted)' }}>
-            Lightweight OpenAI-compatible server. Host URL usually looks like <span style={{ fontFamily: 'monospace' }}>http://127.0.0.1:8080/v1</span>.
+            Lightweight OpenAI-compatible server. Enter the host URL <strong>without</strong> the <code>/v1</code> path (e.g., <span style={{ fontFamily: 'monospace' }}>http://127.0.0.1:8080</span>).
           </p>
           <div className="grid gap-4 md:grid-cols-2">
             <div className="md:col-span-2">

@@ -16,8 +16,12 @@ from app.api.websources import router as web_sources_router
 from app.api import models as models_api
 from app.api.divisions import router as divisions_router
 from app.api.settings import router as settings_router
+from app.api.letter_assist import router as letter_assist_router
+from app.api.doc_gen import router as doc_gen_router
 from app.models.settings import AppSettings  # ensure table is created
-from app.models.graph import Entity, Relationship # ensure graph tables are created
+from app.models.graph import Entity, Relationship  # ensure graph tables are created
+from app.models.letter import LetterSession, LetterMessage  # ensure letter tables are created
+from app.models.doc_gen import DocGenHistory  # ensure doc_gen_history table is created
 
 
 @asynccontextmanager
@@ -54,6 +58,11 @@ async def lifespan(app: FastAPI):
             "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS llamacpp_chat_model VARCHAR(200)",
             "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS llamacpp_embedding_model VARCHAR(200)",
             "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS reranker_model VARCHAR(200)",
+            # LetterAssist tables
+            "CREATE TABLE IF NOT EXISTS letter_sessions (id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), title VARCHAR(500), is_active BOOLEAN DEFAULT TRUE, created_at TIMESTAMPTZ DEFAULT NOW(), updated_at TIMESTAMPTZ)",
+            "CREATE TABLE IF NOT EXISTS letter_messages (id SERIAL PRIMARY KEY, session_id INTEGER NOT NULL REFERENCES letter_sessions(id) ON DELETE CASCADE, role VARCHAR(20) NOT NULL, content TEXT NOT NULL, attachment_name VARCHAR(500), created_at TIMESTAMPTZ DEFAULT NOW())",
+            # DocGen history table
+            "CREATE TABLE IF NOT EXISTS doc_gen_history (id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), title VARCHAR(500), prompt TEXT NOT NULL, format VARCHAR(20) NOT NULL, content TEXT, filename VARCHAR(500), created_at TIMESTAMPTZ DEFAULT NOW())",
         ]:
             try:
                 await conn.execute(__import__('sqlalchemy').text(stmt))
@@ -154,8 +163,10 @@ app.include_router(export.router,         prefix="/api/export",     tags=["Expor
 app.include_router(web_sources_router,    prefix="/api/web-sources",tags=["Web Sources"])
 app.include_router(divisions_router,      prefix="/api/divisions",  tags=["Divisions"])
 app.include_router(settings_router,       prefix="/api/settings",   tags=["Settings"])
-app.include_router(cloud_sources.router,  prefix="/api/cloud-sources", tags=["Cloud Sources"])
-app.include_router(extraction.router,     prefix="/api/extraction", tags=["Extraction"])
+app.include_router(cloud_sources.router,  prefix="/api/cloud-sources",  tags=["Cloud Sources"])
+app.include_router(extraction.router,     prefix="/api/extraction",    tags=["Extraction"])
+app.include_router(letter_assist_router,  prefix="/api/letter-assist", tags=["LetterAssist"])
+app.include_router(doc_gen_router,        prefix="/api/doc-gen",       tags=["DocGen"])
 
 
 @app.get("/api/health")

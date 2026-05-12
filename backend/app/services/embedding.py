@@ -19,6 +19,7 @@ Performance:
 
 import asyncio
 import os
+import re
 import time
 from typing import List
 
@@ -27,6 +28,16 @@ import structlog
 
 from app.core.config import settings
 from app.core.runtime_config import runtime_cfg
+
+
+def _strip_api_version(host: str) -> str:
+    """Strip a trailing API version segment (/v1, /v2, etc.) from a host URL.
+
+    Users often copy-paste URLs with /v1 included (e.g. http://localhost:8080/v1).
+    The OpenAI-compat helpers append /v1/embeddings themselves, so we normalize
+    to avoid double-path bugs like http://host/v1/v1/embeddings.
+    """
+    return re.sub(r'/v\d+/?$', '', host.rstrip('/'))
 
 logger = structlog.get_logger()
 
@@ -109,7 +120,7 @@ def embed_texts_with_model(texts: List[str], model: str) -> List[List[float]]:
 
 def _embed_vllm(texts: List[str]) -> List[List[float]]:
     """Embed texts via vLLM's OpenAI-compatible /v1/embeddings endpoint."""
-    host = runtime_cfg.vllm_host
+    host = _strip_api_version(runtime_cfg.vllm_host)
     model = runtime_cfg.vllm_embedding_model
     if not model:
         raise ValueError("vllm_embedding_model is not configured — set it in Admin → AI Backends")
@@ -152,9 +163,10 @@ def _embed_openai_compat(texts: List[str], host: str, model: str, api_key: str =
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
+    base = _strip_api_version(host)
     with httpx.Client(timeout=180) as client:
         res = client.post(
-            f"{host.rstrip('/')}/v1/embeddings",
+            f"{base}/v1/embeddings",
             headers=headers,
             json={"input": texts, "model": model},
         )
@@ -221,7 +233,7 @@ async def _embed_batch_async_vllm(
     batch: List[str],
 ) -> List[List[float]]:
     """Embed a single batch via vLLM (async)."""
-    host = runtime_cfg.vllm_host
+    host = _strip_api_version(runtime_cfg.vllm_host)
     model = runtime_cfg.vllm_embedding_model
     res = await client.post(
         f"{host}/v1/embeddings",
@@ -263,8 +275,9 @@ async def _embed_batch_async_openai_compat(
     headers: dict = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
+    base = _strip_api_version(host)
     res = await client.post(
-        f"{host.rstrip('/')}/v1/embeddings",
+        f"{base}/v1/embeddings",
         headers=headers,
         json={"input": batch, "model": model},
     )
