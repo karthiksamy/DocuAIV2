@@ -736,6 +736,89 @@ def on_worker_ready(**kwargs):
 
 if __name__ == "__main__":
     celery_app.start()
+# ─────────────────────────────────────────────────────────────
+# TEXT CORRECTOR PIPELINE
+# ─────────────────────────────────────────────────────────────
+
+def _update_tc_job(job_id: int, status: str, error: str = None, **kwargs):
+    """Update a text_correction_jobs row from the worker process."""
+    import psycopg2
+    try:
+        conn = psycopg2.connect(
+            host=settings.POSTGRES_HOST,
+            port=int(settings.POSTGRES_PORT),
+            dbname=settings.POSTGRES_DB,
+            user=settings.POSTGRES_USER,
+            password=settings.POSTGRES_PASSWORD,
+        )
+        with conn:
+            with conn.cursor() as cur:
+                if error:
+                    cur.execute(
+                        "UPDATE text_correction_jobs SET status=%s, error_message=%s, updated_at=NOW() WHERE id=%s",
+                        (status, error[:1000], job_id),
+                    )
+                else:
+                    fields = ["status=%s", "updated_at=NOW()"]
+                    values = [status]
+                    for k, v in kwargs.items():
+                        fields.append(f"{k}=%s")
+                        values.append(v)
+                    values.append(job_id)
+                    cur.execute(
+                        f"UPDATE text_correction_jobs SET {', '.join(fields)} WHERE id=%s",
+                        values,
+                    )
+        conn.close()
+    except Exception as e:
+        logger.error("Failed to update text_correction_job", job_id=job_id, error=str(e))
+
+
+@celery_app.task(
+    bind=True,
+    name="app.worker.process_text_correction",
+    max_retries=2,
+    default_retry_delay=30,
+)
+def process_text_correction(
+    self,
+    job_id: int,
+    file_path: str,
+    file_type: str,
+    original_filename: str,
+):
+    logger.info("Task started: process_text_correction",
+                job_id=job_id, filename=original_filename)
+    try:
+        _update_tc_job(job_id, "extracting")
+
+        from app.services.text_correction_service import run_pipeline
+        result = run_pipeline(job_id, file_path, file_type, original_filename)
+
+        _update_tc_job(
+            job_id,
+            "completed",
+            page_count=result["page_count"],
+            llm_correction_applied=result["llm_correction_applied"],
+            output_pdf_path=result["output_pdf_path"],
+            output_docx_path=result["output_docx_path"],
+            output_txt_path=result["output_txt_path"],
+        )
+        logger.info("Task complete: process_text_correction", job_id=job_id)
+        return {"success": True}
+
+    except Exception as exc:
+        logger.error("Task failed: process_text_correction",
+                     job_id=job_id, error=str(exc))
+        _update_tc_job(job_id, "error", error=str(exc))
+        try:
+            raise self.retry(exc=exc)
+        except self.MaxRetriesExceededError:
+            return {"success": False, "error": str(exc)}
+    finally:
+        _cleanup()
+
+
 @celery_app.task(name="app.worker.sync_cloud_source", max_retries=2)
 def sync_cloud_source(source_id: int):
     logger.info("Task started: sync_cloud_source", source_id=source_id)

@@ -60,4 +60,13 @@ class AppSettings(Base):
     llamacpp_chat_model = Column(String(200), nullable=True)
     llamacpp_embedding_model = Column(String(200), nullable=True)
 
+    # ── Text Corrector dedicated backend ─────────────────────────────────────
+    # Completely independent from correction_backend (document indexing pipeline).
+    # Admin can point this at a different model/server optimised for correction.
+    text_correction_enabled = Column(Boolean, nullable=False, default=False)
+    text_correction_backend = Column(String(20), nullable=False, default="ollama")
+    text_correction_model = Column(String(200), nullable=True)
+    text_correction_host = Column(String(500), nullable=True)
+    text_correction_api_key = Column(String(500), nullable=True)
+
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())

@@ -45,6 +45,7 @@ class UserResponse(BaseModel):
     username: str
     full_name: str | None
     role: str
+    division_id: int | None = None
     is_active: bool
     created_at: datetime
 

@@ -3,7 +3,8 @@ export interface User {
   email: string
   username: string
   full_name: string | null
-  role: 'admin' | 'user' | 'viewer'
+  role: 'admin' | 'division_admin' | 'user' | 'viewer'
+  division_id: number | null
   is_active: boolean
   created_at: string
   last_login?: string
@@ -149,6 +150,28 @@ export interface AppSettings extends PublicSettings {
   llamacpp_host: string | null
   llamacpp_chat_model: string | null
   llamacpp_embedding_model: string | null
+  // Text Corrector dedicated backend
+  text_correction_enabled: boolean
+  text_correction_backend: string
+  text_correction_model: string | null
+  text_correction_host: string | null
+  text_correction_api_key: string | null
+}
+
+export interface TextCorrectionJob {
+  id: number
+  original_filename: string
+  file_type: string | null
+  file_size: number | null
+  page_count: number | null
+  status: 'pending' | 'extracting' | 'correcting' | 'exporting' | 'completed' | 'error'
+  error_message: string | null
+  llm_correction_applied: boolean
+  has_pdf: boolean
+  has_docx: boolean
+  has_txt: boolean
+  created_at: string
+  updated_at: string | null
 }
 
 export interface ModelDefaults {

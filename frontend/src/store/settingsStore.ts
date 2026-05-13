@@ -39,6 +39,11 @@ const DEFAULTS: AppSettings = {
   llamacpp_host: null,
   llamacpp_chat_model: null,
   llamacpp_embedding_model: null,
+  text_correction_enabled: false,
+  text_correction_backend: 'ollama',
+  text_correction_model: null,
+  text_correction_host: null,
+  text_correction_api_key: null,
 }
 
 interface SettingsState {

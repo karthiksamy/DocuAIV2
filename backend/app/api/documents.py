@@ -134,6 +134,27 @@ async def upload_document(
     return doc
 
 
+def _doc_access_filter(query, current_user: User):
+    """Return query with appropriate ownership/division filter based on role."""
+    if current_user.role == "admin":
+        return query  # central admin sees all
+    if current_user.role == "division_admin":
+        return query.where(Document.division_id == current_user.division_id)
+    # regular user / viewer — own docs + public docs
+    return query.where(
+        (Document.owner_id == current_user.id) | (Document.is_public == True)
+    )
+
+
+def _doc_write_filter(query, current_user: User):
+    """Filter for write operations (reindex, delete, chunk edit)."""
+    if current_user.role == "admin":
+        return query
+    if current_user.role == "division_admin":
+        return query.where(Document.division_id == current_user.division_id)
+    return query.where(Document.owner_id == current_user.id)
+
+
 @router.get("/", response_model=List[DocumentResponse])
 async def list_documents(
     doc_type: Optional[str] = None,
@@ -146,7 +167,7 @@ async def list_documents(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    query = select(Document).where(Document.owner_id == current_user.id)
+    query = _doc_access_filter(select(Document), current_user)
     if doc_type:
         query = query.where(Document.doc_type == doc_type)
     if division_id:
@@ -170,13 +191,12 @@ async def document_stats(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    result = await db.execute(
-        select(
-            func.count(Document.id).label("total"),
-            func.count(Document.id).filter(Document.is_indexed == True).label("indexed"),
-            func.sum(Document.file_size).label("total_size"),
-        ).where(Document.owner_id == current_user.id)
-    )
+    base = _doc_access_filter(select(
+        func.count(Document.id).label("total"),
+        func.count(Document.id).filter(Document.is_indexed == True).label("indexed"),
+        func.sum(Document.file_size).label("total_size"),
+    ), current_user)
+    result = await db.execute(base)
     row = result.one()
     return {
         "total": row.total or 0,
@@ -193,9 +213,8 @@ async def get_document(
     current_user: User = Depends(get_current_user),
 ):
     result = await db.execute(
-        select(Document).where(
-            Document.id == doc_id,
-            (Document.owner_id == current_user.id) | (Document.is_public == True),
+        _doc_access_filter(
+            select(Document).where(Document.id == doc_id), current_user
         )
     )
     doc = result.scalar_one_or_none()
@@ -257,16 +276,15 @@ async def list_document_chunks(
     current_user: User = Depends(get_current_user),
 ):
     result = await db.execute(
-        select(Document).where(
-            Document.id == doc_id,
-            (Document.owner_id == current_user.id) | (Document.is_public == True),
+        _doc_access_filter(
+            select(Document).where(Document.id == doc_id), current_user
         )
     )
     doc = result.scalar_one_or_none()
     if not doc:
         raise HTTPException(404, "Document not found")
 
-    data = await asyncio.to_thread(_fetch_chunks, doc_id, current_user.id, page, limit)
+    data = await asyncio.to_thread(_fetch_chunks, doc_id, doc.owner_id, page, limit)
     return ChunksListResponse(
         chunks=data["chunks"],
         total=data["total"],
@@ -287,11 +305,9 @@ async def update_document_chunk(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    # Verify document ownership
     result = await db.execute(
-        select(Document).where(
-            Document.id == doc_id,
-            Document.owner_id == current_user.id,
+        _doc_write_filter(
+            select(Document).where(Document.id == doc_id), current_user
         )
     )
     doc = result.scalar_one_or_none()
@@ -322,9 +338,8 @@ async def reindex_document_route(     # ← renamed to avoid shadowing celery im
     current_user: User = Depends(get_current_user),
 ):
     result = await db.execute(
-        select(Document).where(
-            Document.id == doc_id,
-            Document.owner_id == current_user.id,
+        _doc_write_filter(
+            select(Document).where(Document.id == doc_id), current_user
         )
     )
     doc = result.scalar_one_or_none()
@@ -357,7 +372,9 @@ async def delete_document_route(      # ← renamed to avoid shadowing celery im
     current_user: User = Depends(get_current_user),
 ):
     result = await db.execute(
-        select(Document).where(Document.id == doc_id, Document.owner_id == current_user.id)
+        _doc_write_filter(
+            select(Document).where(Document.id == doc_id), current_user
+        )
     )
     doc = result.scalar_one_or_none()
     if not doc:

@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Boolean, DateTime, Text, Enum
+from sqlalchemy import Column, Integer, String, Boolean, DateTime, Text, Enum, ForeignKey
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 import enum
@@ -8,6 +8,7 @@ from app.core.database import Base
 
 class UserRole(str, enum.Enum):
     admin = "admin"
+    division_admin = "division_admin"
     user = "user"
     viewer = "viewer"
 
@@ -21,6 +22,7 @@ class User(Base):
     full_name = Column(String(255), nullable=True)
     hashed_password = Column(String(255), nullable=False)
     role = Column(String(20), default="user", nullable=False)
+    division_id = Column(Integer, ForeignKey("divisions.id", ondelete="SET NULL"), nullable=True)
     is_active = Column(Boolean, default=True)
     avatar_url = Column(String(500), nullable=True)
     last_login = Column(DateTime(timezone=True), nullable=True)

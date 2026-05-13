@@ -16,6 +16,7 @@ import LetterAssistPage from './pages/LetterAssistPage'
 import DocGenPage from './pages/DocGenPage'
 import ChangePasswordPage from './pages/ChangePasswordPage'
 import SetupWizardPage from './pages/SetupWizardPage'
+import TextCorrectorPage from './pages/TextCorrectorPage'
 import AppLayout from './components/layout/AppLayout'
 import SessionTimeoutManager from './components/SessionTimeoutManager'
 
@@ -24,13 +25,15 @@ function PrivateRoute({ children }: { children: React.ReactNode }) {
   return isAuthenticated ? <>{children}</> : <Navigate to="/login" replace />
 }
 
+// Allows both central admin and division admin
 function AdminRoute({ children }: { children: React.ReactNode }) {
   const user = useAuthStore((s) => s.user)
   if (!user) return <Navigate to="/login" replace />
-  if (user.role !== 'admin') return <Navigate to="/chat" replace />
+  if (user.role !== 'admin' && user.role !== 'division_admin') return <Navigate to="/chat" replace />
   return <>{children}</>
 }
 
+// Central admin only (Models page)
 function AdminOnlyRoute({ children }: { children: React.ReactNode }) {
   const user = useAuthStore((s) => s.user)
   if (!user) return <Navigate to="/login" replace />
@@ -40,7 +43,8 @@ function AdminOnlyRoute({ children }: { children: React.ReactNode }) {
 
 function RootRedirect() {
   const user = useAuthStore((s) => s.user)
-  return <Navigate to={user?.role === 'admin' ? '/dashboard' : '/chat'} replace />
+  const isAdminLike = user?.role === 'admin' || user?.role === 'division_admin'
+  return <Navigate to={isAdminLike ? '/dashboard' : '/chat'} replace />
 }
 
 export default function App() {
@@ -96,16 +100,17 @@ export default function App() {
           }
         >
           <Route index element={<RootRedirect />} />
-          <Route path="dashboard" element={<AdminOnlyRoute><DashboardPage /></AdminOnlyRoute>} />
-          <Route path="documents" element={<AdminOnlyRoute><DocumentsPage /></AdminOnlyRoute>} />
-          <Route path="/web-sources" element={<AdminOnlyRoute><WebSourcesPage /></AdminOnlyRoute>} />
-          <Route path="/cloud-sync" element={<AdminOnlyRoute><CloudSyncPage /></AdminOnlyRoute>} />
-          <Route path="/extraction" element={<AdminOnlyRoute><ExtractionPage /></AdminOnlyRoute>} />
+          <Route path="dashboard" element={<AdminRoute><DashboardPage /></AdminRoute>} />
+          <Route path="documents" element={<AdminRoute><DocumentsPage /></AdminRoute>} />
+          <Route path="/web-sources" element={<AdminRoute><WebSourcesPage /></AdminRoute>} />
+          <Route path="/cloud-sync" element={<AdminRoute><CloudSyncPage /></AdminRoute>} />
+          <Route path="/extraction" element={<AdminRoute><ExtractionPage /></AdminRoute>} />
           <Route path="chat" element={<ChatPage />} />
           <Route path="chat/:sessionId" element={<ChatPage />} />
           <Route path="letter-assist" element={<LetterAssistPage />} />
           <Route path="letter-assist/:sessionId" element={<LetterAssistPage />} />
           <Route path="doc-gen" element={<DocGenPage />} />
+          <Route path="text-corrector" element={<TextCorrectorPage />} />
           <Route path="models" element={<AdminOnlyRoute><ModelsPage /></AdminOnlyRoute>} />
           <Route
             path="admin"

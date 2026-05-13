@@ -2,7 +2,7 @@ import { Outlet, NavLink, useNavigate } from 'react-router-dom'
 import { useState } from 'react'
 import {
   LayoutDashboard, FileText, MessageSquare, Mail,
-  Shield, LogOut, ChevronLeft, ChevronRight, Bot, Menu, Cpu, Globe, Cloud, Sun, Moon, Database, Wand2
+  Shield, LogOut, ChevronLeft, ChevronRight, Bot, Menu, Cpu, Globe, Cloud, Sun, Moon, Database, Wand2, ScanText
 } from 'lucide-react'
 import { useAuthStore } from '../../store/authStore'
 import { useThemeStore } from '../../store/themeStore'
@@ -10,16 +10,19 @@ import { authApi } from '../../services/api'
 import { SessionCountdownBadge } from '../SessionTimeoutManager'
 import clsx from 'clsx'
 
+// adminOnly: visible to admin + division_admin
+// centralAdminOnly: visible only to central admin (admin role)
 const navItems = [
-  { to: '/dashboard', icon: LayoutDashboard, label: 'Dashboard', adminOnly: true },
-  { to: '/documents', icon: FileText, label: 'Documents', adminOnly: true },
-  { to: '/chat', icon: MessageSquare, label: 'Chat', adminOnly: false },
-  { to: '/letter-assist', icon: Mail, label: 'LetterAssist', adminOnly: false },
-  { to: '/doc-gen', icon: Wand2, label: 'DocGen', adminOnly: false },
-  { to: '/models', icon: Cpu, label: 'Models', adminOnly: true },
-  { to: '/web-sources', icon: Globe, label: 'Web Sources', adminOnly: true },
-  { to: '/cloud-sync', icon: Cloud, label: 'Cloud Sync', adminOnly: true },
-  { to: '/extraction', icon: Database, label: 'Extraction', adminOnly: true },
+  { to: '/dashboard', icon: LayoutDashboard, label: 'Dashboard', adminOnly: true, centralAdminOnly: false },
+  { to: '/documents', icon: FileText, label: 'Documents', adminOnly: true, centralAdminOnly: false },
+  { to: '/chat', icon: MessageSquare, label: 'Chat', adminOnly: false, centralAdminOnly: false },
+  { to: '/letter-assist', icon: Mail, label: 'LetterAssist', adminOnly: false, centralAdminOnly: false },
+  { to: '/doc-gen', icon: Wand2, label: 'DocGen', adminOnly: false, centralAdminOnly: false },
+  { to: '/text-corrector', icon: ScanText, label: 'Text Corrector', adminOnly: false, centralAdminOnly: false },
+  { to: '/models', icon: Cpu, label: 'Models', adminOnly: true, centralAdminOnly: true },
+  { to: '/web-sources', icon: Globe, label: 'Web Sources', adminOnly: true, centralAdminOnly: false },
+  { to: '/cloud-sync', icon: Cloud, label: 'Cloud Sync', adminOnly: true, centralAdminOnly: false },
+  { to: '/extraction', icon: Database, label: 'Extraction', adminOnly: true, centralAdminOnly: false },
 ]
 
 export default function AppLayout() {
@@ -91,7 +94,11 @@ export default function AppLayout() {
 
         {/* Nav */}
         <nav className="flex-1 p-2 space-y-0.5 overflow-y-auto">
-          {navItems.filter(item => !item.adminOnly || user?.role === 'admin').map(({ to, icon: Icon, label }) => (
+          {navItems.filter(item => {
+            if (item.centralAdminOnly) return user?.role === 'admin'
+            if (item.adminOnly) return user?.role === 'admin' || user?.role === 'division_admin'
+            return true
+          }).map(({ to, icon: Icon, label }) => (
             <NavLink
               key={to}
               to={to}
@@ -112,7 +119,7 @@ export default function AppLayout() {
             </NavLink>
           ))}
 
-          {user?.role === 'admin' && (
+          {(user?.role === 'admin' || user?.role === 'division_admin') && (
             <NavLink
               to="/admin"
               className={({ isActive }) => clsx(

@@ -70,6 +70,9 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 type ModalMode = 'create' | 'edit' | 'delete' | 'reset' | null
 type AdminTab = 'users' | 'divisions' | 'branding' | 'ocr' | 'ai_backends'
 
+const CENTRAL_ADMIN_TABS: AdminTab[] = ['users', 'divisions', 'ocr', 'ai_backends', 'branding']
+const DIVISION_ADMIN_TABS: AdminTab[] = ['users']
+
 // ─── OCR Engine definitions ───────────────────────────────────────────────────
 const OCR_ENGINES = [
   {
@@ -921,6 +924,12 @@ function AiBackendsPanel() {
     chunk_size: s.chunk_size || 500,
     chunk_overlap: s.chunk_overlap || 50,
     llm_context_size: s.llm_context_size || 4096,
+    // Text Corrector dedicated backend
+    text_correction_enabled: s.text_correction_enabled ?? false,
+    text_correction_backend: (s.text_correction_backend || 'ollama') as Backend,
+    text_correction_model: s.text_correction_model || '',
+    text_correction_host: s.text_correction_host || '',
+    text_correction_api_key: s.text_correction_api_key || '',
   })
 
   const [form, setForm] = useState(() => buildForm(settings))
@@ -1034,6 +1043,11 @@ function AiBackendsPanel() {
         llamacpp_host: form.llamacpp_host.trim() || null,
         llamacpp_chat_model: form.llamacpp_chat_model.trim() || null,
         llamacpp_embedding_model: form.llamacpp_embedding_model.trim() || null,
+        text_correction_enabled: form.text_correction_enabled,
+        text_correction_backend: form.text_correction_backend,
+        text_correction_model: form.text_correction_model.trim() || null,
+        text_correction_host: form.text_correction_host.trim() || null,
+        text_correction_api_key: form.text_correction_api_key.trim() || null,
         default_model: form.default_model.trim() || undefined,
         embedding_model: form.embedding_model.trim() || undefined,
         chunk_size: form.chunk_size,
@@ -1117,6 +1131,96 @@ function AiBackendsPanel() {
           value={form.correction_backend}
           onChange={v => setForm(f => ({ ...f, correction_backend: v }))}
         />
+      </div>
+
+      {/* Text Corrector dedicated backend */}
+      <div className="rounded-xl p-6 elevated" style={{ border: '1px solid var(--border-subtle)' }}>
+        <div className="flex items-center justify-between mb-4">
+          <div>
+            <h3 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+              Text Corrector Backend
+            </h3>
+            <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+              Dedicated backend for the Text Corrector feature. Completely independent from the
+              document-indexing correction backend — point it at a different model if needed.
+            </p>
+          </div>
+          {/* Enable toggle */}
+          <button
+            onClick={() => setForm(f => ({ ...f, text_correction_enabled: !f.text_correction_enabled }))}
+            className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium transition-all flex-shrink-0 ml-4"
+            style={{
+              background: form.text_correction_enabled ? 'var(--accent)20' : 'var(--bg-overlay)',
+              color: form.text_correction_enabled ? 'var(--accent)' : 'var(--text-muted)',
+              border: `1px solid ${form.text_correction_enabled ? 'var(--accent)40' : 'var(--border)'}`,
+            }}>
+            <span className={`w-2 h-2 rounded-full ${form.text_correction_enabled ? 'bg-green-400' : 'bg-gray-500'}`} />
+            {form.text_correction_enabled ? 'Enabled' : 'Disabled'}
+          </button>
+        </div>
+
+        {form.text_correction_enabled && (
+          <div className="space-y-4">
+            <BackendToggle
+              label="Text Corrector Engine"
+              description="Which backend processes LLM correction for the Text Corrector feature."
+              value={form.text_correction_backend}
+              onChange={v => setForm(f => ({ ...f, text_correction_backend: v }))}
+            />
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
+              <div>
+                <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                  Model Name
+                </label>
+                <input
+                  type="text"
+                  value={form.text_correction_model}
+                  onChange={e => setForm(f => ({ ...f, text_correction_model: e.target.value }))}
+                  placeholder={form.text_correction_backend === 'ollama' ? 'e.g. llama3.2' : 'e.g. mistral-7b-instruct'}
+                  className="w-full px-3 py-2 rounded-lg text-sm"
+                  style={{ background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)', outline: 'none' }}
+                />
+                <p className="text-[10px] mt-1" style={{ color: 'var(--text-muted)' }}>
+                  Overrides the per-backend model for text correction only. Leave blank to use the backend default.
+                </p>
+              </div>
+              {form.text_correction_backend !== 'ollama' && (
+                <div>
+                  <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                    Host URL
+                  </label>
+                  <input
+                    type="text"
+                    value={form.text_correction_host}
+                    onChange={e => setForm(f => ({ ...f, text_correction_host: e.target.value }))}
+                    placeholder="http://host:port"
+                    className="w-full px-3 py-2 rounded-lg text-sm"
+                    style={{ background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)', outline: 'none' }}
+                  />
+                  <p className="text-[10px] mt-1" style={{ color: 'var(--text-muted)' }}>
+                    Overrides the shared backend host for text correction. Falls back to the shared host if blank.
+                  </p>
+                </div>
+              )}
+              {['anythingllm', 'localai', 'lmstudio'].includes(form.text_correction_backend) && (
+                <div>
+                  <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                    API Key <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>(optional)</span>
+                  </label>
+                  <input
+                    type="password"
+                    value={form.text_correction_api_key}
+                    onChange={e => setForm(f => ({ ...f, text_correction_api_key: e.target.value }))}
+                    placeholder="sk-…"
+                    className="w-full px-3 py-2 rounded-lg text-sm"
+                    style={{ background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)', outline: 'none' }}
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Advanced AI Settings */}
@@ -1708,23 +1812,27 @@ function AiBackendsPanel() {
 export default function AdminPage() {
   const qc = useQueryClient()
   const currentUser = useAuthStore((s) => s.user)
+  const isCentralAdmin = currentUser?.role === 'admin'
+  const isDivisionAdmin = currentUser?.role === 'division_admin'
+  const allowedTabs = isCentralAdmin ? CENTRAL_ADMIN_TABS : DIVISION_ADMIN_TABS
   const [activeTab, setActiveTab] = useState<AdminTab>('users')
 
   const { data: stats } = useQuery('admin-stats', () => adminApi.stats().then(r => r.data))
   const { data: users = [] } = useQuery('admin-users', () => adminApi.users().then(r => r.data))
+  const { data: divisions = [] } = useQuery('admin-divisions', () => adminDivisionsApi.listDivisions().then((r: any) => r.data), { enabled: isCentralAdmin })
 
   const [modalMode, setModalMode] = useState<ModalMode>(null)
   const [selectedUser, setSelectedUser] = useState<User | null>(null)
 
   // Create form state
   const [createForm, setCreateForm] = useState({
-    username: '', email: '', full_name: '', password: '', role: 'user',
+    username: '', email: '', full_name: '', password: '', role: 'user', division_id: null as number | null,
   })
   const [showCreatePass, setShowCreatePass] = useState(false)
 
   // Edit form state
   const [editForm, setEditForm] = useState({
-    username: '', email: '', full_name: '', role: 'user',
+    username: '', email: '', full_name: '', role: 'user', division_id: null as number | null,
   })
 
   // Reset password state
@@ -1734,8 +1842,8 @@ export default function AdminPage() {
   const closeModal = () => {
     setModalMode(null)
     setSelectedUser(null)
-    setCreateForm({ username: '', email: '', full_name: '', password: '', role: 'user' })
-    setEditForm({ username: '', email: '', full_name: '', role: 'user' })
+    setCreateForm({ username: '', email: '', full_name: '', password: '', role: 'user', division_id: null })
+    setEditForm({ username: '', email: '', full_name: '', role: 'user', division_id: null })
     setNewPassword('')
   }
 
@@ -1746,6 +1854,7 @@ export default function AdminPage() {
       email: user.email,
       full_name: user.full_name || '',
       role: user.role,
+      division_id: user.division_id ?? null,
     })
     setModalMode('edit')
   }
@@ -1841,10 +1950,10 @@ export default function AdminPage() {
           </div>
           <div>
             <h1 className="text-2xl font-bold" style={{ fontFamily: 'Syne, sans-serif', color: 'var(--text-primary)' }}>
-              Admin Panel
+              {isDivisionAdmin ? 'Division Admin Panel' : 'Admin Panel'}
             </h1>
             <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-              System management & user administration
+              {isDivisionAdmin ? 'Manage users in your division' : 'System management & user administration'}
             </p>
           </div>
         </div>
@@ -1869,28 +1978,30 @@ export default function AdminPage() {
         <StatCard icon={Database} label="Storage (MB)" value={stats?.total_storage_mb} color="var(--warning)" />
       </div>
 
-      {/* Tab switcher */}
-      <div className="flex flex-wrap gap-1 p-1 rounded-xl w-fit" style={{ background: 'var(--bg-overlay)', border: '1px solid var(--border-subtle)' }}>
-        {([
-          ['users', Users, 'User Management'],
-          ['divisions', Layers, 'Divisions & Categories'],
-          ['ocr', ScanText, 'OCR Engine'],
-          ['ai_backends', Cpu, 'AI Backends'],
-          ['branding', Settings, 'Branding & Security'],
-        ] as const).map(([tab, Icon, label]) => (
-          <button
-            key={tab}
-            onClick={() => setActiveTab(tab)}
-            className="flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all"
-            style={activeTab === tab
-              ? { background: tab === 'ai_backends' ? '#6366f1' : 'var(--accent)', color: '#fff' }
-              : { color: 'var(--text-secondary)' }}
-          >
-            <Icon size={14} />
-            {label}
-          </button>
-        ))}
-      </div>
+      {/* Tab switcher — division_admin sees only Users tab */}
+      {allowedTabs.length > 1 && (
+        <div className="flex flex-wrap gap-1 p-1 rounded-xl w-fit" style={{ background: 'var(--bg-overlay)', border: '1px solid var(--border-subtle)' }}>
+          {([
+            ['users', Users, 'User Management'],
+            ['divisions', Layers, 'Divisions & Categories'],
+            ['ocr', ScanText, 'OCR Engine'],
+            ['ai_backends', Cpu, 'AI Backends'],
+            ['branding', Settings, 'Branding & Security'],
+          ] as const).filter(([tab]) => allowedTabs.includes(tab as AdminTab)).map(([tab, Icon, label]) => (
+            <button
+              key={tab}
+              onClick={() => setActiveTab(tab)}
+              className="flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all"
+              style={activeTab === tab
+                ? { background: tab === 'ai_backends' ? '#6366f1' : 'var(--accent)', color: '#fff' }
+                : { color: 'var(--text-secondary)' }}
+            >
+              <Icon size={14} />
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Divisions & Categories tab */}
       {activeTab === 'divisions' && <DivisionsPanel />}
@@ -1920,7 +2031,11 @@ export default function AdminPage() {
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b" style={{ borderColor: 'var(--border-subtle)' }}>
-                {['User', 'Role', 'Status', 'Last Login', 'Joined', 'Actions'].map(h => (
+                {[
+                  'User',
+                  ...(isCentralAdmin ? ['Division'] : []),
+                  'Role', 'Status', 'Last Login', 'Joined', 'Actions'
+                ].map(h => (
                   <th key={h} className="px-4 py-3 text-left text-xs font-semibold"
                     style={{ color: 'var(--text-muted)', background: 'var(--bg-overlay)' }}>
                     {h}
@@ -1951,14 +2066,24 @@ export default function AdminPage() {
                     </div>
                   </td>
 
+                  {/* Division — central admin only */}
+                  {isCentralAdmin && (
+                    <td className="px-4 py-3 text-xs" style={{ color: 'var(--text-secondary)' }}>
+                      {user.division_id
+                        ? (divisions as any[]).find((d: any) => d.id === user.division_id)?.name ?? `#${user.division_id}`
+                        : <span style={{ color: 'var(--text-muted)' }}>—</span>}
+                    </td>
+                  )}
+
                   {/* Role badge */}
                   <td className="px-4 py-3">
                     <span className={`text-xs px-2 py-1 rounded-full font-medium ${
                       user.role === 'admin' ? 'bg-purple-500/20 text-purple-400' :
+                      user.role === 'division_admin' ? 'bg-orange-500/20 text-orange-400' :
                       user.role === 'viewer' ? 'bg-blue-500/20 text-blue-400' :
                       'bg-green-500/20 text-green-400'
                     }`}>
-                      {user.role}
+                      {user.role === 'division_admin' ? 'Div Admin' : user.role}
                     </span>
                   </td>
 
@@ -2061,11 +2186,24 @@ export default function AdminPage() {
                   value={createForm.role}
                   onChange={e => setCreateForm(f => ({ ...f, role: e.target.value }))}>
                   <option value="user">User</option>
-                  <option value="admin">Admin</option>
                   <option value="viewer">Viewer</option>
+                  {isCentralAdmin && <option value="division_admin">Division Admin</option>}
+                  {isCentralAdmin && <option value="admin">Admin</option>}
                 </select>
               </Field>
             </div>
+            {isCentralAdmin && (
+              <Field label="Division (optional)">
+                <select className="input-field"
+                  value={createForm.division_id ?? ''}
+                  onChange={e => setCreateForm(f => ({ ...f, division_id: e.target.value ? parseInt(e.target.value) : null }))}>
+                  <option value="">— No division —</option>
+                  {(divisions as any[]).map((d: any) => (
+                    <option key={d.id} value={d.id}>{d.name}</option>
+                  ))}
+                </select>
+              </Field>
+            )}
             <Field label="Email">
               <input type="email" className="input-field" placeholder="jane@company.com"
                 value={createForm.email}
@@ -2126,11 +2264,24 @@ export default function AdminPage() {
                   value={editForm.role}
                   onChange={e => setEditForm(f => ({ ...f, role: e.target.value }))}>
                   <option value="user">User</option>
-                  <option value="admin">Admin</option>
                   <option value="viewer">Viewer</option>
+                  {isCentralAdmin && <option value="division_admin">Division Admin</option>}
+                  {isCentralAdmin && <option value="admin">Admin</option>}
                 </select>
               </Field>
             </div>
+            {isCentralAdmin && (
+              <Field label="Division (optional)">
+                <select className="input-field"
+                  value={editForm.division_id ?? ''}
+                  onChange={e => setEditForm(f => ({ ...f, division_id: e.target.value ? parseInt(e.target.value) : null }))}>
+                  <option value="">— No division —</option>
+                  {(divisions as any[]).map((d: any) => (
+                    <option key={d.id} value={d.id}>{d.name}</option>
+                  ))}
+                </select>
+              </Field>
+            )}
             <Field label="Email">
               <input type="email" className="input-field"
                 value={editForm.email}

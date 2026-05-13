@@ -67,7 +67,9 @@ class _RuntimeConfig:
                         "localai_host, localai_api_key, localai_chat_model, localai_embedding_model, "
                         "lmstudio_host, lmstudio_api_key, lmstudio_chat_model, lmstudio_embedding_model, "
                         "llamacpp_host, llamacpp_chat_model, llamacpp_embedding_model, "
-                        "reranker_model "
+                        "reranker_model, "
+                        "text_correction_enabled, text_correction_backend, text_correction_model, "
+                        "text_correction_host, text_correction_api_key "
                         "FROM app_settings WHERE id = 1"
                     )
                     row = cur.fetchone()
@@ -239,6 +241,29 @@ class _RuntimeConfig:
     @property
     def llamacpp_embedding_model(self) -> str:
         return self._get().get("llamacpp_embedding_model") or ""
+
+    # ── Text Corrector dedicated backend ─────────────────────────────────────
+
+    @property
+    def text_correction_enabled(self) -> bool:
+        v = self._get().get("text_correction_enabled")
+        return bool(v) if v is not None else False
+
+    @property
+    def text_correction_backend(self) -> str:
+        return self._get().get("text_correction_backend") or "ollama"
+
+    @property
+    def text_correction_model(self) -> str:
+        return (self._get().get("text_correction_model") or "").strip()
+
+    @property
+    def text_correction_host(self) -> str:
+        return (self._get().get("text_correction_host") or "").strip()
+
+    @property
+    def text_correction_api_key(self) -> str:
+        return (self._get().get("text_correction_api_key") or "").strip()
 
     @property
     def embed_context_length(self) -> int:

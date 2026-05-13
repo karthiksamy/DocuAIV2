@@ -85,6 +85,12 @@ class AppSettingsResponse(BaseModel):
     llamacpp_chat_model: Optional[str] = None
     llamacpp_embedding_model: Optional[str] = None
     reranker_model: Optional[str] = None
+    # Text Corrector dedicated backend
+    text_correction_enabled: bool = False
+    text_correction_backend: str = "ollama"
+    text_correction_model: Optional[str] = None
+    text_correction_host: Optional[str] = None
+    text_correction_api_key: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -131,6 +137,12 @@ class UpdateSettingsRequest(BaseModel):
     llamacpp_chat_model: Optional[str] = None
     llamacpp_embedding_model: Optional[str] = None
     reranker_model: Optional[str] = None
+    # Text Corrector dedicated backend
+    text_correction_enabled: Optional[bool] = None
+    text_correction_backend: Optional[str] = None
+    text_correction_model: Optional[str] = None
+    text_correction_host: Optional[str] = None
+    text_correction_api_key: Optional[str] = None
 
 
 async def _get_or_create_settings(db: AsyncSession) -> AppSettings:
@@ -184,7 +196,12 @@ def _format_settings_response(s: AppSettings) -> dict:
         "llamacpp_host":          s.llamacpp_host,
         "llamacpp_chat_model":    s.llamacpp_chat_model,
         "llamacpp_embedding_model": s.llamacpp_embedding_model,
-        "reranker_model":         runtime_cfg.reranker_model,
+        "reranker_model":             runtime_cfg.reranker_model,
+        "text_correction_enabled":    runtime_cfg.text_correction_enabled,
+        "text_correction_backend":    runtime_cfg.text_correction_backend,
+        "text_correction_model":      runtime_cfg.text_correction_model or None,
+        "text_correction_host":       runtime_cfg.text_correction_host or None,
+        "text_correction_api_key":    s.text_correction_api_key,
     }
 
 
@@ -349,6 +366,20 @@ async def update_settings(
     if data.reranker_model is not None:
         s.reranker_model = data.reranker_model.strip() or None
         reranker_changed = True
+
+    # Text Corrector backend
+    if data.text_correction_enabled is not None:
+        s.text_correction_enabled = data.text_correction_enabled
+    if data.text_correction_backend is not None:
+        if data.text_correction_backend not in VALID_BACKENDS:
+            raise HTTPException(400, f"text_correction_backend must be one of: {_backend_names}")
+        s.text_correction_backend = data.text_correction_backend
+    if data.text_correction_model is not None:
+        s.text_correction_model = data.text_correction_model.strip() or None
+    if data.text_correction_host is not None:
+        s.text_correction_host = data.text_correction_host.strip() or None
+    if data.text_correction_api_key is not None:
+        s.text_correction_api_key = data.text_correction_api_key.strip() or None
 
     s.updated_at = datetime.now(timezone.utc)
     await db.commit()

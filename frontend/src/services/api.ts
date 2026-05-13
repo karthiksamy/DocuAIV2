@@ -263,6 +263,20 @@ export const settingsApi = {
   },
 }
 
+// Text Corrector
+export const textCorrectorApi = {
+  upload: (file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return api.post('/text-corrector/upload', fd, { headers: { 'Content-Type': 'multipart/form-data' } })
+  },
+  list: (skip = 0, limit = 50) => api.get('/text-corrector/', { params: { skip, limit } }),
+  get: (id: number) => api.get(`/text-corrector/${id}`),
+  download: (id: number, format: 'pdf' | 'docx' | 'txt') =>
+    api.get(`/text-corrector/${id}/download`, { params: { format }, responseType: 'blob' }),
+  delete: (id: number) => api.delete(`/text-corrector/${id}`),
+}
+
 // User self-service
 export const userApi = {
   changePassword: (current_password: string, new_password: string) =>
