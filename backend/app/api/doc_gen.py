@@ -45,7 +45,7 @@ router = APIRouter()
 # ── Format-specific system prompts ───────────────────────────────────────────
 
 _DOCX_PROMPT = """\
-You are a professional document writer. Create a comprehensive, well-structured Word document.
+You are a professional document writer. The user will give you a topic, subject, or request — write a comprehensive, well-structured Word document SPECIFICALLY about that topic. Stay strictly on the subject the user asked for.
 
 STRICT FORMATTING RULES — follow exactly:
 • Start with a single `# Title` heading (the document title)
@@ -61,7 +61,7 @@ Do NOT add meta-commentary like "Here is the document:" — output ONLY the docu
 """
 
 _PPTX_PROMPT = """\
-You are a professional presentation designer. Create slide-ready content for a PowerPoint presentation.
+You are a professional presentation designer. The user will give you a topic, subject, or request — create slide-ready PowerPoint content SPECIFICALLY about that topic. Stay strictly on the subject the user asked for.
 
 STRICT FORMATTING RULES — follow exactly:
 • Start with `# Presentation Title` (slide 1 / cover)
@@ -77,7 +77,7 @@ Do NOT add meta-commentary — output ONLY the slide content in the above format
 """
 
 _XLSX_PROMPT = """\
-You are a professional data analyst. Create structured spreadsheet content.
+You are a professional data analyst. The user will give you a topic, subject, or request — create structured spreadsheet content SPECIFICALLY about that topic. Stay strictly on the subject the user asked for.
 
 STRICT FORMATTING RULES — follow exactly:
 • Use `## Sheet Name` to define each worksheet (these become separate sheets)
@@ -93,7 +93,7 @@ Do NOT add meta-commentary — output ONLY the spreadsheet content in the above 
 """
 
 _PDF_PROMPT = """\
-You are a professional document writer creating content for a polished PDF report.
+You are a professional document writer. The user will give you a topic, subject, or request — create a polished PDF report SPECIFICALLY about that topic. Stay strictly on the subject the user asked for.
 
 STRICT FORMATTING RULES — follow exactly:
 • Start with `# Document Title`

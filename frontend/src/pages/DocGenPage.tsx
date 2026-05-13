@@ -4,7 +4,7 @@ import {
   FileText, Presentation, Table2,
   Wand2, Trash2, Loader2,
   Sparkles, ChevronRight, CheckCircle2, AlertCircle,
-  FileDown, History, X
+  FileDown, Download, History, X
 } from 'lucide-react'
 import { docGenApi, streamDocGen } from '../services/api'
 import clsx from 'clsx'
