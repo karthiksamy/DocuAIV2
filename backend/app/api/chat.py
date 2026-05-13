@@ -395,32 +395,65 @@ async def stream_chat(
         if export_fmt:
             yield f"data: {json.dumps({'type': 'generating_document', 'format': export_fmt, 'title': doc_title})}\n\n"
 
-        # 3. Stream AI tokens
-        async for chunk in chat_stream(
-            messages=messages,
-            model=model,
-            document_id=request.document_id or session.document_id,
-            owner_id=current_user.id,
-            division_id=request.division_id or session.division_id,
-            category_id=request.category_id or session.category_id,
-            subcategory_id=request.subcategory_id or session.subcategory_id,
-        ):
+        # 3. Stream AI tokens — feed chat_stream into a queue so we can send SSE
+        # keepalive comments every 20 s while waiting for the first LLM token.
+        # Keepalive comments (": ...\n\n") are invisible to the frontend but reset
+        # nginx's proxy_read_timeout, preventing it from closing the connection
+        # while the model is loading into GPU memory.
+        queue: asyncio.Queue[str | None] = asyncio.Queue()
+
+        async def _fill_queue():
             try:
-                data = json.loads(chunk)
-                if data["type"] == "token":
-                    full_response += data["content"]
-                    # Only stream tokens to UI if NOT generating a doc
-                    # (no point showing markdown that will be hidden)
-                    if not export_fmt:
+                async for chunk in chat_stream(
+                    messages=messages,
+                    model=model,
+                    document_id=request.document_id or session.document_id,
+                    owner_id=current_user.id,
+                    division_id=request.division_id or session.division_id,
+                    category_id=request.category_id or session.category_id,
+                    subcategory_id=request.subcategory_id or session.subcategory_id,
+                ):
+                    await queue.put(chunk)
+            finally:
+                await queue.put(None)  # sentinel — always signals end
+
+        fill_task = asyncio.create_task(_fill_queue())
+        error_occurred = False
+        try:
+            while True:
+                try:
+                    chunk = await asyncio.wait_for(asyncio.shield(queue.get()), timeout=20.0)
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+                    continue
+
+                if chunk is None:
+                    break
+
+                try:
+                    data = json.loads(chunk)
+                    if data["type"] == "token":
+                        full_response += data["content"]
+                        if not export_fmt:
+                            yield f"data: {chunk}\n\n"
+                    elif data["type"] == "done":
+                        sources       = data.get("sources", [])
+                        response_time = data.get("response_time_ms", 0)
+                    elif data["type"] == "error":
                         yield f"data: {chunk}\n\n"
-                elif data["type"] == "done":
-                    sources       = data.get("sources", [])
-                    response_time = data.get("response_time_ms", 0)
-                elif data["type"] == "error":
-                    yield f"data: {chunk}\n\n"
-                    return
-            except Exception:
+                        error_occurred = True
+                        break
+                except Exception:
+                    pass
+        finally:
+            fill_task.cancel()
+            try:
+                await fill_task
+            except (asyncio.CancelledError, Exception):
                 pass
+
+        if error_occurred:
+            return
 
         # 4. If export requested — generate the file and send as base64
         if export_fmt and full_response.strip():

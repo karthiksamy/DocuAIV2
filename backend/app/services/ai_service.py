@@ -1191,10 +1191,14 @@ async def chat_stream(
                     },
                 ) as response:
                     if response.status_code == 404:
+                        logger.error("Ollama model not found", model=model)
                         yield json.dumps({"type": "error",
                             "content": f"Model '{model}' is not installed. Go to Models page to pull it."})
                         return
                     if response.status_code != 200:
+                        body = await response.aread()
+                        logger.error("Ollama returned error status",
+                                     status=response.status_code, body=body[:300].decode(errors="replace"))
                         yield json.dumps({"type": "error",
                             "content": f"Ollama returned HTTP {response.status_code}."})
                         return
@@ -1218,7 +1222,7 @@ async def chat_stream(
                             except json.JSONDecodeError:
                                 continue
 
-    except httpx.ConnectError:
+    except httpx.ConnectError as e:
         _backend_map = {
             "vllm":        ("vLLM",        _runtime_cfg.vllm_host),
             "anythingllm": ("AnythingLLM", _runtime_cfg.anythingllm_host),
@@ -1227,9 +1231,11 @@ async def chat_stream(
             "llamacpp":    ("llama.cpp",   _runtime_cfg.llamacpp_host),
         }
         backend_label, host_label = _backend_map.get(chat_backend, ("Ollama", settings.OLLAMA_HOST))
+        logger.error("Chat backend unreachable", backend=backend_label, host=host_label, error=str(e))
         yield json.dumps({"type": "error",
             "content": f"Cannot reach {backend_label} at {host_label}. Make sure the service is running."})
-    except httpx.TimeoutException:
+    except httpx.TimeoutException as e:
+        logger.error("Chat backend timeout", backend=chat_backend, error=str(e))
         yield json.dumps({"type": "error",
             "content": "Request timed out. The model may still be loading — try again."})
     except Exception as e:
