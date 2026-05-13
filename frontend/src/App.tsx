@@ -102,9 +102,9 @@ export default function App() {
           <Route index element={<RootRedirect />} />
           <Route path="dashboard" element={<AdminRoute><DashboardPage /></AdminRoute>} />
           <Route path="documents" element={<AdminRoute><DocumentsPage /></AdminRoute>} />
-          <Route path="/web-sources" element={<AdminRoute><WebSourcesPage /></AdminRoute>} />
-          <Route path="/cloud-sync" element={<AdminRoute><CloudSyncPage /></AdminRoute>} />
-          <Route path="/extraction" element={<AdminRoute><ExtractionPage /></AdminRoute>} />
+          <Route path="/web-sources" element={<AdminOnlyRoute><WebSourcesPage /></AdminOnlyRoute>} />
+          <Route path="/cloud-sync" element={<AdminOnlyRoute><CloudSyncPage /></AdminOnlyRoute>} />
+          <Route path="/extraction" element={<AdminOnlyRoute><ExtractionPage /></AdminOnlyRoute>} />
           <Route path="chat" element={<ChatPage />} />
           <Route path="chat/:sessionId" element={<ChatPage />} />
           <Route path="letter-assist" element={<LetterAssistPage />} />

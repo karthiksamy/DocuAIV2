@@ -9,6 +9,7 @@ import {
 import { documentsApi, divisionsApi } from '../services/api'
 import { useNavigate, Link } from 'react-router-dom'
 import { useSettingsStore } from '../store/settingsStore'
+import { useAuthStore } from '../store/authStore'
 import toast from 'react-hot-toast'
 import { format } from 'date-fns'
 import type { Document, Division, DocumentCategory, DocumentSubCategory } from '../types'
@@ -43,19 +44,27 @@ function FileIcon({ filename, size = 15 }: { filename: string; size?: number }) 
 }
 
 function UploadModal({ onClose }: { onClose: () => void }) {
+  const currentUser = useAuthStore(s => s.user)
+  const isDivisionAdmin = currentUser?.role === 'division_admin'
   const [files, setFiles] = useState<File[]>([])
   const [fileTags, setFileTags] = useState<string[]>([])
   const [form, setForm] = useState({
     doc_type: '', is_public: false, auto_categorize: true,
-    division_id: '', category_id: '', subcategory_id: '',
+    // Pre-select and lock division for division admins
+    division_id: isDivisionAdmin && currentUser?.division_id ? String(currentUser.division_id) : '',
+    category_id: '', subcategory_id: '',
   })
   const [uploading, setUploading] = useState(false)
   const [progress, setProgress] = useState(0)
   const qc = useQueryClient()
 
-  const { data: divisions = [] } = useQuery<Division[]>(
+  const { data: allDivisions = [] } = useQuery<Division[]>(
     'divisions-list', () => divisionsApi.list().then(r => r.data)
   )
+  // Division admins only see their own division
+  const divisions = isDivisionAdmin && currentUser?.division_id
+    ? (allDivisions as Division[]).filter(d => d.id === currentUser.division_id)
+    : allDivisions
   const { data: categories = [] } = useQuery<DocumentCategory[]>(
     ['categories-for-division', form.division_id],
     () => divisionsApi.categories(parseInt(form.division_id)).then(r => r.data),
@@ -190,14 +199,21 @@ function UploadModal({ onClose }: { onClose: () => void }) {
               <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
                 Division
               </label>
-              <select className="input-field text-sm"
-                value={form.division_id}
-                onChange={e => setForm(f => ({ ...f, division_id: e.target.value, category_id: '', subcategory_id: '' }))}>
-                <option value="">Select division…</option>
-                {divisions.map((d: Division) => (
-                  <option key={d.id} value={d.id}>{d.name}</option>
-                ))}
-              </select>
+              {isDivisionAdmin ? (
+                <div className="input-field text-sm flex items-center gap-1.5"
+                  style={{ color: 'var(--text-primary)', cursor: 'not-allowed', opacity: 0.8 }}>
+                  {divisions[0]?.name ?? '—'}
+                </div>
+              ) : (
+                <select className="input-field text-sm"
+                  value={form.division_id}
+                  onChange={e => setForm(f => ({ ...f, division_id: e.target.value, category_id: '', subcategory_id: '' }))}>
+                  <option value="">Select division…</option>
+                  {(divisions as Division[]).map((d: Division) => (
+                    <option key={d.id} value={d.id}>{d.name}</option>
+                  ))}
+                </select>
+              )}
             </div>
             <div>
               <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
@@ -515,19 +531,28 @@ function DesktopDownloadModal({ onClose }: { onClose: () => void }) {
 
 export default function DocumentsPage() {
   const { settings } = useSettingsStore()
+  const currentUser = useAuthStore(s => s.user)
+  const isDivisionAdmin = currentUser?.role === 'division_admin'
   const [showUpload, setShowUpload] = useState(false)
   const [showDesktopDownload, setShowDesktopDownload] = useState(false)
   const [chunkViewDoc, setChunkViewDoc] = useState<Document | null>(null)
   const [search, setSearch] = useState('')
-  const [divisionFilter, setDivisionFilter] = useState<number | null>(null)
+  // Division admins are locked to their own division
+  const [divisionFilter, setDivisionFilter] = useState<number | null>(
+    isDivisionAdmin && currentUser?.division_id ? currentUser.division_id : null
+  )
   const [categoryFilter, setCategoryFilter] = useState<number | null>(null)
   const [subcategoryFilter, setSubcategoryFilter] = useState<number | null>(null)
   const qc = useQueryClient()
   const navigate = useNavigate()
 
-  const { data: divisions = [] } = useQuery<Division[]>(
+  const { data: allDivisions = [] } = useQuery<Division[]>(
     'divisions-list', () => divisionsApi.list().then(r => r.data)
   )
+  // Division admins only see their own division in the filter bar
+  const divisions = isDivisionAdmin && currentUser?.division_id
+    ? (allDivisions as Division[]).filter(d => d.id === currentUser.division_id)
+    : allDivisions
   const { data: filterCategories = [] } = useQuery<DocumentCategory[]>(
     ['filter-categories', divisionFilter],
     () => divisionsApi.categories(divisionFilter!).then(r => r.data),
@@ -630,23 +655,25 @@ export default function DocumentsPage() {
             value={search} onChange={e => setSearch(e.target.value)} />
         </div>
 
-        {/* Division filter */}
-        <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs"
-          style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}>
-          <Layers size={12} style={{ color: 'var(--accent)' }} />
-          <select className="bg-transparent outline-none text-xs"
-            style={{ color: 'var(--text-secondary)' }}
-            value={divisionFilter || ''}
-            onChange={e => {
-              setDivisionFilter(e.target.value ? parseInt(e.target.value) : null)
-              setCategoryFilter(null)
-            }}>
-            <option value="">All Divisions</option>
-            {divisions.map((d: Division) => (
-              <option key={d.id} value={d.id}>{d.name}</option>
-            ))}
-          </select>
-        </div>
+        {/* Division filter — hidden for division_admin (locked to their division) */}
+        {!isDivisionAdmin && (
+          <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs"
+            style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}>
+            <Layers size={12} style={{ color: 'var(--accent)' }} />
+            <select className="bg-transparent outline-none text-xs"
+              style={{ color: 'var(--text-secondary)' }}
+              value={divisionFilter || ''}
+              onChange={e => {
+                setDivisionFilter(e.target.value ? parseInt(e.target.value) : null)
+                setCategoryFilter(null)
+              }}>
+              <option value="">All Divisions</option>
+              {(divisions as Division[]).map((d: Division) => (
+                <option key={d.id} value={d.id}>{d.name}</option>
+              ))}
+            </select>
+          </div>
+        )}
 
         {/* Category filter — shown only when a division is selected */}
         {divisionFilter && (

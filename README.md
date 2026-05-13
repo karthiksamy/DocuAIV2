@@ -1,6 +1,6 @@
 # DocuAI — Intelligent Document Chat System
 
-A production-ready, fully local AI-powered document analysis and chat platform. Upload PDFs, DOCX, images, and more — index them with a multi-stage processing pipeline and chat with them using a local LLM — **no data leaves your server**.
+A production-ready, fully local AI-powered document analysis and productivity platform. Upload PDFs, DOCX, images, and more — index them with a multi-stage processing pipeline, chat with them using a local LLM, draft letters and documents with AI assistance, and convert scanned files to searchable output — **no data leaves your server**.
 
 ---
 
@@ -174,6 +174,12 @@ Upload (any file type)
 | Layout analysis | Docling |
 | Search | pgvector ANN + BM25 + cross-encoder rerank (ms-marco / Jina / mxbai) |
 | Auth | JWT (access 60 min + refresh 7 days, session extension × 4); email-or-username login |
+| RBAC | Three-tier: Central Admin / Division Admin / User — division-scoped document and user management |
+| Letter drafting | LetterAssist — persistent AI writing sessions with attachment context |
+| Document generation | DocGen — prompt → PDF / DOCX / TXT in one click |
+| Text correction | Text Corrector — OCR + optional LLM correction → searchable PDF / DOCX / TXT |
+| PDF generation | ReportLab (searchable PDF output for DocGen and Text Corrector) |
+| DOCX generation | python-docx (Word output for DocGen and Text Corrector) |
 | Infrastructure | Docker Compose + Nginx + BuildKit cache |
 | Management | `./docuai.sh` — interactive start/stop/status/logs |
 
@@ -456,6 +462,13 @@ docker compose exec backend python -m app.bootstrap
 | Service | URL |
 |---------|-----|
 | Web App | http://localhost |
+| Chat | http://localhost/chat |
+| LetterAssist | http://localhost/letter-assist |
+| Doc Generator | http://localhost/doc-gen |
+| Text Corrector | http://localhost/text-corrector |
+| Documents | http://localhost/documents *(admin / division_admin)* |
+| Admin Panel | http://localhost/admin *(admin / division_admin)* |
+| Models | http://localhost/models *(central admin only)* |
 | API Docs | http://localhost/api/docs *(only when `DEBUG=True`)* |
 | AnythingLLM UI | http://localhost:3001 *(when --profile anythingllm is running)* |
 | PostgreSQL | localhost:5433 (internal — do not expose in production) |
@@ -625,9 +638,63 @@ If **LLM Correction** is enabled in **Admin → AI Settings**, the edited text i
 
 ## Features
 
+### Three-Tier Role-Based Access Control (RBAC)
+
+DocuAI supports three distinct roles with carefully scoped permissions:
+
+| Role | Access |
+|------|--------|
+| **Central Admin** (`admin`) | Full access to every feature and setting — Models, AI Backends, Branding, OCR Engine, all Divisions, all Documents, all Users |
+| **Division Admin** (`division_admin`) | Access to Dashboard, Documents (own division only), Chat, LetterAssist, DocGen, Text Corrector, Web Sources, Cloud Sync, Extraction; can create/manage users in their own division; cannot access Models or Admin settings |
+| **User** (`user` / `viewer`) | Chat (all division data), LetterAssist, DocGen, Text Corrector; documents scoped to own uploads |
+
+**Division Admin scoping rules:**
+- Document list and stats: restricted to documents whose `division_id` matches the admin's division
+- User management: can create users with `user` or `viewer` role only; cannot elevate to `division_admin` or `admin`
+- Admin Panel: shows only the User Management tab; Divisions, OCR, AI Backends, and Branding tabs are hidden
+- Statistics: counts reflect their division only
+
+Central Admins assign users to divisions when creating or editing accounts, and can promote users to Division Admin.
+
+### LetterAssist
+
+A dedicated AI writing assistant for drafting formal letters, memos, and correspondence:
+
+- Persistent sessions with full conversation history — resume any draft at any time
+- Attach supporting documents (PDF, DOCX, TXT, etc.) as context — the LLM reads the attachment and incorporates relevant information into the letter
+- Streaming responses for a responsive writing experience
+- Session list in the sidebar with auto-generated titles
+- Archive/unarchive sessions to keep the workspace tidy
+- Uses the same configurable chat backend as RAG chat (Ollama / vLLM / AnythingLLM)
+- Available to all roles (admin, division_admin, user, viewer)
+
+### Document Generator (DocGen)
+
+Generate structured multi-page documents from a natural-language prompt:
+
+- Supports three output formats: **PDF** (searchable, styled), **DOCX** (editable Word), and **TXT**
+- Prompt-driven generation — describe the document type, content, and tone; the LLM produces the full draft
+- One-click download in any supported format immediately after generation
+- Full generation history with title, prompt, format, and timestamp
+- Re-download any previous generation from history
+- Available to all roles (admin, division_admin, user, viewer)
+
+### Text Corrector
+
+Convert any uploaded file to a clean, searchable output using the existing OCR pipeline plus an optional LLM correction pass:
+
+- **Supported input formats:** PDF (searchable or scanned), DOCX, DOC, ODT, RTF, TXT, MD, CSV, PNG, JPG, JPEG, TIFF, BMP, WEBP (up to 50 MB)
+- **Output formats:** Searchable PDF, DOCX (editable Word), plain TXT — all generated simultaneously; user downloads whichever they need
+- **LLM correction:** optional post-OCR LLM pass using a **dedicated, independently configured backend** — separate from the document-indexing correction backend so it does not compete with RAG workloads
+- **No content stored in DB** — only file metadata (name, type, size, status, timestamps, file paths) is persisted; all actual content lives in output files on disk
+- Real-time job status: `pending → extracting → correcting → exporting → completed`
+- Admin configures the dedicated Text Corrector backend from **Admin → AI Backends → Text Corrector Backend**
+- Available to all roles
+
 ### AI Backend Routing
 
 - Three functions (Chat, Embedding, OCR Correction) each have an independently configurable backend: Ollama, vLLM, or AnythingLLM
+- **Text Corrector** has its own dedicated backend slot — configure it separately to avoid contention with the upload pipeline
 - Switching backends takes effect immediately — no restart needed (settings are cached for 30 seconds)
 - Admin configures backends from **Admin → AI Backends**
 
@@ -842,45 +909,56 @@ DocuAI/
 │       │   ├── redis_client.py      Redis connection + JTI blocklist
 │       │   └── security.py         JWT + bcrypt + session extension logic
 │       ├── models/
-│       │   ├── user.py
+│       │   ├── user.py              User + UserRole (admin / division_admin / user / viewer)
 │       │   ├── document.py          Document + Chat + Division + Category models
-│       │   └── settings.py          AppSettings (branding, OCR engine, AI backends)
+│       │   ├── settings.py          AppSettings (branding, OCR engine, AI backends, text corrector)
+│       │   ├── letter.py            LetterSession + LetterMessage
+│       │   ├── doc_gen.py           DocGenHistory
+│       │   └── text_correction.py   TextCorrectionJob (metadata only — no content)
 │       ├── api/
 │       │   ├── auth.py              Login, logout, extend-session, /me
-│       │   ├── documents.py         Upload, list, delete, reindex, chunk edit (with LLM correction)
+│       │   ├── documents.py         Upload, list, delete, reindex, chunk edit — RBAC scoped
 │       │   ├── chat.py              Streaming RAG chat + sessions
 │       │   ├── divisions.py         Divisions + categories + subcategories
 │       │   ├── users.py             Profile + self-service password change
-│       │   ├── admin.py             Admin CRUD — users, divisions, categories
-│       │   └── settings.py          Branding + OCR engine + AI backend selection
+│       │   ├── admin.py             Admin CRUD — users (division-scoped), divisions, categories; stats
+│       │   ├── settings.py          Branding + OCR engine + AI backend + text corrector backend
+│       │   ├── letter_assist.py     LetterAssist sessions + streaming drafting + attachment upload
+│       │   ├── doc_gen.py           DocGen — prompt → PDF / DOCX / TXT + history
+│       │   └── text_corrector.py    Text Corrector upload, job tracking, multi-format download
 │       └── services/
-│           ├── document_processor.py  5-stage pipeline + Stage 4 LLM correction (Ollama/vLLM/AnythingLLM)
+│           ├── document_processor.py  5-stage pipeline + Stage 4 LLM correction
 │           ├── ocr_client.py          HTTP client for all OCR microservices
 │           ├── extractor.py           Per-format text extractors
 │           ├── embedding.py           Embedding client (Ollama / vLLM / AnythingLLM)
 │           ├── vector_store.py        pgvector layer (chunk store + update + search)
 │           ├── pdf_service.py         Indexing entry + hybrid search
 │           ├── web_search.py          Web chunk indexing + search
-│           └── ai_service.py          RAG stream — query rewrite + chat (Ollama / vLLM / AnythingLLM)
+│           ├── ai_service.py          RAG stream — query rewrite + chat
+│           └── text_correction_service.py  OCR extract + optional LLM correct + PDF/DOCX/TXT export
 │
 └── frontend/
     ├── Dockerfile
     └── src/
-        ├── App.tsx
+        ├── App.tsx                   Routes + RBAC guards (AdminRoute / AdminOnlyRoute)
         ├── store/
-        │   ├── authStore.ts          Zustand auth state
+        │   ├── authStore.ts          Zustand auth state (user incl. role + division_id)
         │   ├── themeStore.ts
         │   └── settingsStore.ts      App settings + AI backend state
         ├── services/
-        │   └── api.ts                Axios client + 401 interceptor
+        │   └── api.ts                Axios client + 401 interceptor; all API modules
         ├── components/
         │   ├── layout/
+        │   │   └── AppLayout.tsx     Sidebar nav — role-aware visibility (Models hidden from Div Admin)
         │   └── SessionTimeoutManager.tsx  Warning modal + extend-session
         └── pages/
             ├── LoginPage.tsx
-            ├── DocumentsPage.tsx     Upload, chunk viewer + inline editor
-            ├── ChatPage.tsx          Scoped RAG chat
-            └── AdminPage.tsx         Users · Divisions · Branding · OCR Engine · AI Backends
+            ├── DocumentsPage.tsx     Upload, chunk viewer + inline editor (RBAC-scoped)
+            ├── ChatPage.tsx          Scoped RAG chat (all divisions for users)
+            ├── LetterAssistPage.tsx  AI letter drafting with attachment context
+            ├── DocGenPage.tsx        Prompt-driven document generation (PDF/DOCX/TXT)
+            ├── TextCorrectorPage.tsx OCR + LLM correction → searchable output download
+            └── AdminPage.tsx         Central Admin: all tabs; Division Admin: Users tab only
 ```
 
 ---
@@ -929,6 +1007,18 @@ docker exec -it docuai_postgres psql -U docuai -d docuai \
 # Check active OCR engine
 docker exec -it docuai_postgres psql -U docuai -d docuai \
   -c "SELECT ocr_engine FROM app_settings WHERE id = 1;"
+
+# Check Text Corrector dedicated backend
+docker exec -it docuai_postgres psql -U docuai -d docuai \
+  -c "SELECT text_correction_enabled, text_correction_backend, text_correction_model FROM app_settings WHERE id = 1;"
+
+# Check Text Corrector jobs
+docker exec -it docuai_postgres psql -U docuai -d docuai \
+  -c "SELECT id, original_filename, status, llm_correction_applied, created_at FROM text_correction_jobs ORDER BY created_at DESC LIMIT 20;"
+
+# List users by role and division
+docker exec -it docuai_postgres psql -U docuai -d docuai \
+  -c "SELECT u.username, u.role, d.name AS division FROM users u LEFT JOIN divisions d ON u.division_id = d.id ORDER BY u.role, u.username;"
 
 # ── Worker / OCR ──────────────────────────────────────────────────────────────
 docker compose logs -f worker | grep "Stage 1:"         # see which engine ran
@@ -1010,6 +1100,13 @@ cp data/postgres.enc /backup/postgres-$(date +%Y%m%d).enc
 | Desktop app won't open (Linux) | Run `export DISPLAY=:0 && ./desktop/launch.sh` or install WSLg |
 | Documents not indexing | `./docuai.sh logs worker` — check which stage failed |
 | `vector` extension missing | Use `pgvector/pgvector:pg16` image, not `postgres:16-alpine` |
+| Division Admin redirected to /chat instead of /dashboard | User's `role` field must be exactly `division_admin` — check DB: `SELECT username, role FROM users;` |
+| Division Admin sees documents from other divisions | Backend `_doc_access_filter` applies `WHERE division_id = ...` — ensure the user has a `division_id` set in the DB |
+| LetterAssist sessions not saving | Check that `letter_sessions` and `letter_messages` tables exist — they are created automatically on startup |
+| DocGen download returns 404 | The generated file path may have been cleaned up — regenerate from the history entry |
+| Text Corrector job stuck in `extracting` | Check worker logs: `./docuai.sh logs worker \| grep "text_correction"` — ensure the uploaded file format is supported |
+| Text Corrector LLM correction not running | Enable Text Corrector backend in **Admin → AI Backends → Text Corrector Backend** and set a model |
+| Text Corrector PDF download blank | ReportLab requires the output directory to be writable — check container volume mounts |
 | Swagger UI not accessible | Set `DEBUG=True` in `.env` and restart backend |
 | Rate limit 429 on login | > 5 login attempts/min per IP — wait 1 min or adjust `login_zone` in `nginx.conf.template` |
 | DNS failure during build | Add `{"dns":["8.8.8.8","8.8.4.4"]}` to `/etc/docker/daemon.json` and restart Docker |

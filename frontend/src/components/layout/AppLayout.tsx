@@ -20,9 +20,9 @@ const navItems = [
   { to: '/doc-gen', icon: Wand2, label: 'DocGen', adminOnly: false, centralAdminOnly: false },
   { to: '/text-corrector', icon: ScanText, label: 'Text Corrector', adminOnly: false, centralAdminOnly: false },
   { to: '/models', icon: Cpu, label: 'Models', adminOnly: true, centralAdminOnly: true },
-  { to: '/web-sources', icon: Globe, label: 'Web Sources', adminOnly: true, centralAdminOnly: false },
-  { to: '/cloud-sync', icon: Cloud, label: 'Cloud Sync', adminOnly: true, centralAdminOnly: false },
-  { to: '/extraction', icon: Database, label: 'Extraction', adminOnly: true, centralAdminOnly: false },
+  { to: '/web-sources', icon: Globe, label: 'Web Sources', adminOnly: true, centralAdminOnly: true },
+  { to: '/cloud-sync', icon: Cloud, label: 'Cloud Sync', adminOnly: true, centralAdminOnly: true },
+  { to: '/extraction', icon: Database, label: 'Extraction', adminOnly: true, centralAdminOnly: true },
 ]
 
 export default function AppLayout() {
