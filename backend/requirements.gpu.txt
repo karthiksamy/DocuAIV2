@@ -78,3 +78,12 @@ llama-index-readers-file>=0.1
 # ── sentence-transformers ─────────────────────────────────────────────────────
 sentence-transformers>=2.7.0
 einops>=0.7.0
+
+# ── Document generation (text_correction_service generates searchable PDFs) ───
+reportlab==4.2.5
+
+# ── PDF text probe (pdfminer.six used by document_processor native-PDF probe) ─
+pdfminer.six>=20221105
+
+# ── OCR fallback (extractor.py uses pytesseract when microservice unavailable) ─
+pytesseract
