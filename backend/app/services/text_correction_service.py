@@ -71,14 +71,14 @@ def extract_text_from_file(file_path: str, file_type: str) -> tuple[str, int]:
     from app.services.extractor import extract_text, SUPPORTED_EXTENSIONS
     from pathlib import Path
 
-    ext = Path(file_path).suffix.lower().lstrip(".")
-    if ext not in SUPPORTED_EXTENSIONS:
-        raise ValueError(f"Unsupported file type: .{ext}")
+    ext_dot = Path(file_path).suffix.lower()   # e.g. ".pdf"
+    if ext_dot not in SUPPORTED_EXTENSIONS:
+        raise ValueError(f"Unsupported file type: {ext_dot}")
 
-    result = extract_text(file_path)
-    text = result.get("text", "") if isinstance(result, dict) else str(result)
-    page_count = result.get("page_count", 1) if isinstance(result, dict) else 1
-    return text, page_count
+    # extract_text(file_path, filename) → (text, page_count, detected_type)
+    filename = os.path.basename(file_path)
+    text, page_count, _ = extract_text(file_path, filename)
+    return text or "", page_count or 1
 
 
 # ─────────────────────────────────────────────────────────────────────────────

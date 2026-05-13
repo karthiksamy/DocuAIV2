@@ -251,7 +251,7 @@ cmd_start() {
       echo -e "\n  ${ARROW} Starting ${W}vLLM service${N}…\n"
       $COMPOSE --profile vllm up -d svc-vllm
       ;;
-    lmstudio)
+    lms|lmstudio)
       echo -e "\n  ${ARROW} Starting ${W}LM Studio server${N}…\n"
       if command -v lms &>/dev/null || [[ -f ~/.lmstudio/bin/lms ]]; then
           LMS_BIN="$(command -v lms || echo ~/.lmstudio/bin/lms)"
@@ -317,7 +317,7 @@ cmd_stop() {
       $COMPOSE --profile vllm stop svc-vllm
       echo -e "\n  ${TICK} vLLM service stopped.\n"
       ;;
-    lmstudio)
+    lms|lmstudio)
       echo -e "\n  ${ARROW} Stopping ${W}LM Studio server${N}…\n"
       if command -v lms &>/dev/null || [[ -f ~/.lmstudio/bin/lms ]]; then
           LMS_BIN="$(command -v lms || echo ~/.lmstudio/bin/lms)"
@@ -416,7 +416,7 @@ menu() {
       6) cmd_start lmstudio    ; pause ;;
       7) cmd_stop              ; pause ;;
       8)
-        echo -e "\n  ${ARROW} Restart which profile? [full/core/ocr/anythingllm/vllm/lmstudio] (default: full): "
+        echo -e "\n  ${ARROW} Restart which profile? [full/core/ocr/anythingllm/vllm/lms|lmstudio] (default: full): "
         read -rp "  > " rmode
         cmd_restart "${rmode:-full}"; pause ;;
       9)  cmd_logs    ; pause ;;
