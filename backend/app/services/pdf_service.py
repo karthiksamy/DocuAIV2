@@ -329,7 +329,7 @@ async def search_documents(
     # Fallback: if sentence_transformers unavailable, RRF order is used.
     RERANK_CAP = min(30, len(merged))
     rerank_pool = merged[:RERANK_CAP]
-    reranker = _get_reranker()
+    reranker = await asyncio.to_thread(_get_reranker)
     reranked = False
 
     if reranker is not None and len(rerank_pool) > 1:

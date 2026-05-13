@@ -8,6 +8,8 @@ import os
 
 from app.core.config import settings
 from app.core.database import engine, Base
+from app.core.logging_config import configure_logging
+configure_logging()
 from app.services.vector_store import ensure_schema
 ensure_schema()
 

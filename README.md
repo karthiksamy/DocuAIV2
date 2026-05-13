@@ -115,7 +115,7 @@ Upload (any file type)
     │  │ Mistral OCR       │ Cloud OCR (requires API key)             │
     │  └───────────────────┴──────────────────────────────────────────┘
     │
-    ▼  Stage 2 — Layout Analysis (YOLOv8 DocLayNet)
+    ▼  Stage 2 — Layout Analysis (Docling)
     │  Detects: Title, Section-header, Text, List, Table, Figure
     │  Reorders text to match visual reading order
     │  Skipped for: native-text PDFs, digital text files
@@ -171,7 +171,7 @@ Upload (any file type)
 | PDF text probe | pdfminer.six (native-text fast path) |
 | Markdown → text | Pandoc |
 | Deep learning | PyTorch 2.6 + CUDA 12.4 |
-| Layout analysis | YOLOv8 DocLayNet |
+| Layout analysis | Docling |
 | Search | pgvector ANN + BM25 + cross-encoder rerank (ms-marco / Jina / mxbai) |
 | Auth | JWT (access 60 min + refresh 7 days, session extension × 4); email-or-username login |
 | Infrastructure | Docker Compose + Nginx + BuildKit cache |
@@ -827,7 +827,7 @@ DocuAI/
 ├── backend/
 │   ├── Dockerfile.cpu               Backend web service (CPU)
 │   ├── Dockerfile.gpu               Celery worker (GPU)
-│   ├── Dockerfile.gpu.base          Heavy base layer — PyTorch CUDA, YOLOv8
+│   ├── Dockerfile.gpu.base          Heavy base layer — PyTorch CUDA
 │   ├── requirements.cpu.txt
 │   ├── requirements.gpu.txt
 │   └── app/
@@ -1047,7 +1047,7 @@ See [SECURITY.md](SECURITY.md) for the full security posture and hardening check
 1. **Batch uploads** — use the Desktop App to queue files sequentially (prevents browser hangs)
 2. **More Celery workers** — `docker compose up --scale worker=3`
 3. **Increase concurrency** — add `--concurrency=4` to the Celery command in `docker-compose.yml`
-4. **GPU acceleration** — Surya, EasyOCR, docTR, and YOLOv8 use CUDA automatically
+4. **GPU acceleration** — Surya, EasyOCR, and docTR use CUDA automatically
 5. **Larger LLM** — use `llama3.1:70b` for best quality (requires 40 GB+ RAM)
 6. **Separate chat from embedding** — run AnythingLLM for chat (`--profile anythingllm`) and keep Ollama for embeddings to eliminate contention during uploads
 7. **pgvector tuning** — increase HNSW `ef_construction` and `m` for large datasets

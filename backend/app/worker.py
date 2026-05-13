@@ -3,11 +3,22 @@ import os
 import structlog
 
 from celery import Celery, chain
-from celery.signals import worker_ready
+from celery.signals import worker_ready, setup_logging as celery_setup_logging
 
 from app.core.config import settings
+from app.core.logging_config import configure_logging
 
 logger = structlog.get_logger()
+
+
+@celery_setup_logging.connect
+def _configure_worker_logging(**kwargs):
+    """
+    Called by Celery before it installs its own log handlers.
+    We configure structlog here so it routes through stdlib logging,
+    which Celery then handles natively — no more WARNING/MainProcess wrapping.
+    """
+    configure_logging()
 
 # ─────────────────────────────────────────────────────────────
 # Celery app

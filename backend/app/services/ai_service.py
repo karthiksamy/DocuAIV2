@@ -1048,8 +1048,9 @@ async def chat_stream(
             rag_error = str(e)
             logger.error("RAG search config error", error=rag_error)
         except Exception as e:
-            rag_error = f"Document retrieval failed ({type(e).__name__}): {e}"
-            logger.error("Unified search failed — answering without context", error=str(e), exc_info=True)
+            # Transient error (embedding service busy, connection blip) — continue
+            # without document context rather than aborting the whole response.
+            logger.warning("RAG search failed — answering without context", error=str(e))
 
     context_str = _build_context_string(doc_chunks, web_chunks)
     if graph_context:

@@ -409,7 +409,12 @@ def _get_image_generator(file_path: str, dpi: int) -> Tuple[int, any]:
             return len(images), iter(images)
     else:
         from PIL import Image
-        return 1, iter([Image.open(file_path)])
+        try:
+            img = Image.open(file_path)
+            img.load()  # force decode now so corrupt files fail here, not mid-loop
+        except Exception as e:
+            raise ValueError(f"Cannot open image file '{file_path}': {e}") from e
+        return 1, iter([img])
 
 async def _ocr_with_kraken(file_path: str) -> Tuple[str, int]:
     """
@@ -497,6 +502,18 @@ async def _ocr_with_kraken(file_path: str) -> Tuple[str, int]:
     page_engines: List[str] = []
 
     for page_idx, img in enumerate(images):
+        try:
+            img.load()  # verify the page image is decodable before OCR
+        except Exception as e:
+            logger.warning(
+                "Stage 1: skipping corrupt page",
+                page=page_idx + 1,
+                error=str(e),
+            )
+            page_texts.append("")
+            page_engines.append("skipped-corrupt")
+            continue
+
         page_type = _classify_page(img)
         logger.info(
             "Stage 1: page classified",
