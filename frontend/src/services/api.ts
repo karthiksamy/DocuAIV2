@@ -222,6 +222,7 @@ export const modelsApi = {
 
 // App Settings
 export const settingsApi = {
+  getPublic: () => api.get('/settings/public'),
   get: () => api.get('/settings'),
   update: (data: {
     app_name?: string

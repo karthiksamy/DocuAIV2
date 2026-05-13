@@ -8,7 +8,7 @@ from pydantic import BaseModel, EmailStr
 from typing import Optional
 
 from app.core.database import get_db
-from app.core.security import get_current_admin
+from app.core.security import get_current_admin, get_current_user
 from app.core.config import settings as app_config
 from app.core.runtime_config import runtime_cfg
 from app.models.settings import AppSettings
@@ -26,6 +26,19 @@ VALID_OCR_ENGINES = {
     "easyocr", "tesseract", "trocr", "surya", "got_ocr",
     "doctr", "docling", "qwen_vl", "mistral",
 }
+
+
+class PublicSettingsResponse(BaseModel):
+    """Only branding fields — safe to expose before login."""
+    app_name: str
+    tagline: Optional[str]
+    logo_url: Optional[str]
+    favicon_url: Optional[str]
+    primary_color: str
+    support_email: Optional[str]
+
+    class Config:
+        from_attributes = True
 
 
 class AppSettingsResponse(BaseModel):
@@ -175,8 +188,25 @@ def _format_settings_response(s: AppSettings) -> dict:
     }
 
 
+@router.get("/public", response_model=PublicSettingsResponse)
+async def get_public_settings(db: AsyncSession = Depends(get_db)):
+    """Branding-only settings — no auth required, safe for the login page."""
+    s = await _get_or_create_settings(db)
+    return {
+        "app_name": s.app_name,
+        "tagline": s.tagline,
+        "logo_url": s.logo_url,
+        "favicon_url": s.favicon_url,
+        "primary_color": s.primary_color,
+        "support_email": s.support_email,
+    }
+
+
 @router.get("", response_model=AppSettingsResponse)
-async def get_settings(db: AsyncSession = Depends(get_db)):
+async def get_settings(
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
     s = await _get_or_create_settings(db)
     return _format_settings_response(s)
 

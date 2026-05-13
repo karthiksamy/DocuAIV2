@@ -44,15 +44,23 @@ function RootRedirect() {
 }
 
 export default function App() {
-  const { setSettings } = useSettingsStore()
+  const { setPublicSettings, setSettings } = useSettingsStore()
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated)
 
-  // Load app branding on startup (public endpoint — no auth needed)
+  // Load branding-only settings on startup — safe public endpoint, no auth required
   useEffect(() => {
-    settingsApi.get()
-      .then(res => setSettings(res.data))
+    settingsApi.getPublic()
+      .then(res => setPublicSettings(res.data))
       .catch(() => {/* keep defaults */})
   }, [])
+
+  // Load full settings only after the user is authenticated
+  useEffect(() => {
+    if (!isAuthenticated) return
+    settingsApi.get()
+      .then(res => setSettings(res.data))
+      .catch(() => {/* keep cached settings */})
+  }, [isAuthenticated])
 
   return (
     <>

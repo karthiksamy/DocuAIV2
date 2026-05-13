@@ -108,13 +108,16 @@ export interface TokenResponse {
   needs_model_setup: boolean
 }
 
-export interface AppSettings {
+export interface PublicSettings {
   app_name: string
   tagline: string | null
   logo_url: string | null
   favicon_url: string | null
   primary_color: string
   support_email: string | null
+}
+
+export interface AppSettings extends PublicSettings {
   password_expiry_days: number
   default_model: string
   embedding_model: string

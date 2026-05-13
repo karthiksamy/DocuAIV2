@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
-import type { AppSettings } from '../types'
+import type { AppSettings, PublicSettings } from '../types'
 
 const DEFAULTS: AppSettings = {
   app_name: 'DocuAI',
@@ -44,6 +44,7 @@ const DEFAULTS: AppSettings = {
 interface SettingsState {
   settings: AppSettings
   loaded: boolean
+  setPublicSettings: (s: PublicSettings) => void
   setSettings: (s: AppSettings) => void
 }
 
@@ -52,7 +53,13 @@ export const useSettingsStore = create<SettingsState>()(
     (set) => ({
       settings: DEFAULTS,
       loaded: false,
-      setSettings: (s) => set({ settings: s, loaded: true }),
+      // Merges only branding fields — called before login
+      setPublicSettings: (s: PublicSettings) =>
+        set(state => ({
+          settings: { ...state.settings, ...s },
+        })),
+      // Replaces all settings — called after login
+      setSettings: (s: AppSettings) => set({ settings: s, loaded: true }),
     }),
     {
       name: 'docuai-app-settings',
