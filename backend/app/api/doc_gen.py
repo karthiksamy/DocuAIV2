@@ -6,15 +6,18 @@ AI Document Generator — produces DOCX, PPTX, XLSX, PDF from a user prompt.
 Unlike the chat export flow (which detects keywords and piggybacks on RAG),
 this is a dedicated generation endpoint that:
   - Uses format-specific system prompts optimised for each output type
+  - Retrieves relevant chunks from the local pgvector store (docs + crawled
+    web pages) and injects them as context — no live internet access
   - Streams AI content live, then builds the file and sends it as a base64
     `file_ready` SSE event (same protocol as chat.py so the frontend reuses
     the same download helper)
   - Persists each generation to `doc_gen_history` for re-download
   - Works with any configured backend (Ollama / vLLM / LocalAI / LM Studio /
     llama.cpp / AnythingLLM)
-  - 100 % local — no RAG / vector search / internet access
+  - 100 % local — all content comes from uploaded documents and crawled pages
 """
 
+import asyncio
 import base64
 import json
 import re
@@ -37,6 +40,9 @@ from app.core.security import get_current_user
 from app.models.doc_gen import DocGenHistory
 from app.models.user import User
 from app.services.doc_generator import EXPORT_FORMATS, generate_document
+from app.services.embedding import embed_texts
+from app.services.vector_store import search_documents
+from app.services.web_search import search_web_content
 
 logger = structlog.get_logger()
 
@@ -44,9 +50,15 @@ router = APIRouter()
 
 # ── Format-specific system prompts ───────────────────────────────────────────
 
+_CONTEXT_RULE = """\
+
+IMPORTANT — LOCAL CONTEXT:
+If a context block marked ---CONTEXT START--- / ---CONTEXT END--- is provided in the user message, you MUST base the document content on that local source material. Quote, summarise, and structure information drawn directly from those excerpts. Do not invent facts that are absent from the context. If the context does not fully cover the topic, use only what is available and note any gaps.
+"""
+
 _DOCX_PROMPT = """\
 You are a professional document writer. The user will give you a topic, subject, or request — write a comprehensive, well-structured Word document SPECIFICALLY about that topic. Stay strictly on the subject the user asked for.
-
+""" + _CONTEXT_RULE + """
 STRICT FORMATTING RULES — follow exactly:
 • Start with a single `# Title` heading (the document title)
 • Use `## Section` for major sections and `### Sub-section` for sub-sections
@@ -62,7 +74,7 @@ Do NOT add meta-commentary like "Here is the document:" — output ONLY the docu
 
 _PPTX_PROMPT = """\
 You are a professional presentation designer. The user will give you a topic, subject, or request — create slide-ready PowerPoint content SPECIFICALLY about that topic. Stay strictly on the subject the user asked for.
-
+""" + _CONTEXT_RULE + """
 STRICT FORMATTING RULES — follow exactly:
 • Start with `# Presentation Title` (slide 1 / cover)
 • Use `## Slide Title` for each new slide (these become individual slides)
@@ -78,7 +90,7 @@ Do NOT add meta-commentary — output ONLY the slide content in the above format
 
 _XLSX_PROMPT = """\
 You are a professional data analyst. The user will give you a topic, subject, or request — create structured spreadsheet content SPECIFICALLY about that topic. Stay strictly on the subject the user asked for.
-
+""" + _CONTEXT_RULE + """
 STRICT FORMATTING RULES — follow exactly:
 • Use `## Sheet Name` to define each worksheet (these become separate sheets)
 • Use `| Col1 | Col2 | Col3 |` pipe-delimited tables for all data
@@ -94,7 +106,7 @@ Do NOT add meta-commentary — output ONLY the spreadsheet content in the above 
 
 _PDF_PROMPT = """\
 You are a professional document writer. The user will give you a topic, subject, or request — create a polished PDF report SPECIFICALLY about that topic. Stay strictly on the subject the user asked for.
-
+""" + _CONTEXT_RULE + """
 STRICT FORMATTING RULES — follow exactly:
 • Start with `# Document Title`
 • Use `## Section` and `### Sub-section` for hierarchy
@@ -287,6 +299,65 @@ class HistoryResponse(BaseModel):
         from_attributes = True
 
 
+# ── Local RAG context retrieval ───────────────────────────────────────────────
+
+async def _fetch_local_context(query: str, owner_id: int) -> str:
+    """
+    Search the local pgvector store (uploaded docs + crawled pages) and return
+    a context block ready to be appended to the user message.
+    Returns an empty string when no relevant chunks are found.
+    """
+    try:
+        query_vec = await asyncio.to_thread(embed_texts, [query])
+        qv = query_vec[0]
+
+        doc_chunks, web_chunks = await asyncio.gather(
+            search_documents(query=query, owner_id=owner_id, n_results=15, query_vector=qv),
+            search_web_content(query=query, owner_id=owner_id, n_results=6, query_vector=qv),
+        )
+    except Exception as e:
+        logger.warning("DocGen RAG search failed", error=str(e))
+        return ""
+
+    num_ctx     = runtime_cfg.llm_context_size
+    char_budget = max(8000, (num_ctx - 1800) * 3)
+    parts: list[str] = []
+    used = 0
+
+    if doc_chunks:
+        parts.append("=== DOCUMENT EXCERPTS ===")
+        for i, c in enumerate(doc_chunks[:15], 1):
+            fname  = c["metadata"].get("filename", "Unknown")
+            score  = c.get("score", 0)
+            header = f"\n[Excerpt {i} — {fname} (relevance: {score:.2f})]"
+            body   = c["content"][:4000]
+            if used + len(header) + len(body) > char_budget:
+                break
+            parts.append(header)
+            parts.append(body)
+            used += len(header) + len(body)
+
+    if web_chunks:
+        parts.append("\n=== WEB PAGE EXCERPTS ===")
+        for i, c in enumerate(web_chunks[:6], 1):
+            url    = c.get("url") or c["metadata"].get("url", "Unknown")
+            title  = c.get("title") or c["metadata"].get("title", "")
+            label  = f"{title} ({url})" if title else url
+            header = f"\n[Web {i}: {label}]"
+            body   = c["content"][:3000]
+            if used + len(header) + len(body) > char_budget:
+                break
+            parts.append(header)
+            parts.append(body)
+            used += len(header) + len(body)
+
+    if not parts:
+        return ""
+
+    logger.info("DocGen RAG context ready", doc_chunks=len(doc_chunks), web_chunks=len(web_chunks), chars=used)
+    return "\n---CONTEXT START---\n" + "\n".join(parts) + "\n---CONTEXT END---"
+
+
 # ── Routes ────────────────────────────────────────────────────────────────────
 
 @router.post("/stream")
@@ -303,10 +374,21 @@ async def stream_doc_gen(
     model  = request.model or runtime_cfg.default_model
     prompt = request.prompt
 
+    # Retrieve relevant chunks from local storage (docs + crawled pages)
+    local_context = await _fetch_local_context(prompt, current_user.id)
+
+    user_content = prompt
+    if local_context:
+        user_content = (
+            f"{prompt}\n\n"
+            f"Use ONLY the following local source material to write the document:\n"
+            f"{local_context}"
+        )
+
     sys_prompt = FORMAT_SYSTEM_PROMPTS[fmt]
     messages = [
         {"role": "system", "content": sys_prompt},
-        {"role": "user",   "content": prompt},
+        {"role": "user",   "content": user_content},
     ]
 
     async def event_generator() -> AsyncGenerator[str, None]:
