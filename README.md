@@ -93,14 +93,14 @@ Upload (any file type)
     │  PASS → extract text directly, skip Stages 1+2+4
     │  FAIL → continue to Stage 1 OCR
     │
-    ▼  Stage 1 — Extraction / OCR
+    ▼  Stage 1 — Extraction / OCR  (only for PDFs that failed the probe + images)
     │
-    │  PDFs with embedded text layer:
+    │  PDFs (probe failed — text layer too sparse or garbage-heavy):
     │    1. Docling (layout-aware, skipped for PDFs > DOCLING_MAX_PAGES)
     │    2. MinerU via PyMuPDF  (text-layer fallback — returns empty for scanned PDFs)
-    │    Either returns text → normalise → done
+    │    3. Per-page Surya OCR  (last resort for fully scanned PDFs)
     │
-    │  Scanned PDFs + images (per-page OCR):
+    │  Images (PNG, JPG, TIFF …) — always per-page OCR:
     │    1. Admin-selected engine  (default: Surya)
     │    2. Tesseract fallback     (if primary returns empty)
     │
@@ -643,6 +643,7 @@ If **LLM Correction** is enabled in **Admin → AI Settings**, the edited text i
 
 ### High-Performance Reindexing & RAG Pipeline
 
+- **Native PDF Fast Path**: PDFs with selectable text skip Stage 1 (OCR) and Stage 4 (LLM correction) entirely. A pdfminer.six pre-flight probe checks char density (≥ 300/page), word density (≥ 60/page), and garbage ratio (≤ 5%) — all three must pass. Digital PDFs index significantly faster with no OCR overhead.
 - **Memory-Safe GPU Reindexing**: Uses Celery task isolation, manual garbage collection, and aggressive caching to prevent VRAM exhaustion and OOM crashes during heavy document indexing.
 - **Accurate Retrieval**: Hybrid vector + BM25 search with cross-encoder reranking ensures high-quality, relevant context injection for RAG interactions.
 - **Multilingual Embeddings**: Embedding retry-with-halving handles Indian and CJK scripts where character-to-token ratios are lower than Latin text — automatically retries with progressively shorter text on Ollama context-length errors.
@@ -990,6 +991,8 @@ cp data/postgres.enc /backup/postgres-$(date +%Y%m%d).enc
 | Surya `No module named 'surya.model'` | Rebuild: `sudo docker compose build svc-surya && sudo docker compose up -d svc-surya` |
 | Surya crash-looping | Check logs: `./docuai.sh logs svc-surya` — ensure GPU memory is available |
 | MinerU returns empty | Expected for scanned PDFs — PyMuPDF only extracts the text layer; per-page OCR runs instead |
+| Scanned PDF indexed with no text | pdfminer probe may have passed on a mixed PDF — check logs for `Native PDF probe complete` with `is_native=true`; the thresholds (`_MIN_CHARS_PER_PAGE`, `_MIN_WORDS_PER_PAGE`) are in `document_processor.py` |
+| Digital PDF going through OCR unnecessarily | pdfminer probe failed — PDF may have sparse text or high garbage ratio; check `Native PDF probe complete` log entry for which threshold failed |
 | Docling timeout on large PDFs | Increase `DOCLING_MAX_PAGES` or reduce it to skip Docling for large files |
 | OCR producing empty pages | Primary engine returned nothing; Tesseract fallback ran. Check `docker compose logs worker \| grep "fallback"` |
 | `PermissionError at /app/models/huggingface` | `data/huggingface` owned by root — fix: `docker run --rm -v "$(pwd)/data/huggingface:/fix" --user root --entrypoint sh redis:7-alpine -c "chown -R 1000:1000 /fix"` |

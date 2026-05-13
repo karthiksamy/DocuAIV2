@@ -1164,11 +1164,16 @@ async def process_and_index_document(
     is_ocr    = file_type in _OCR_TYPES
     is_text   = file_type in _TEXT_TYPES
 
-    # ── Native-PDF fast path (DISABLED) ───────────────────────────────────────
-    # The user requested that native text PDFs should also go through ALL steps
-    # (OCR, LLM) for better accuracy (e.g. to preserve complex layouts
-    # that native text extraction often messes up).
+    # ── Native-PDF fast path ───────────────────────────────────────────────────
+    # pdfminer.six probes for embedded (selectable) text.
+    # PASS → skip Stage 1 (OCR) and Stage 4 (LLM correction).
+    # FAIL → full OCR pipeline runs as normal.
     is_native_pdf = False
+    native_text = ""
+    native_page_count = 1
+
+    if file_type == "pdf":
+        is_native_pdf, native_text, native_page_count = _is_pdf_text_native(file_path)
 
     logger.info(
         "Pipeline start",
@@ -1184,7 +1189,7 @@ async def process_and_index_document(
     # ── Stage 1: OCR ─────────────────────────────────── worker GPU ──────────
     # For PDFs: Docling → MinerU+Pandoc → per-page Surya
     # For images: admin-selected engine (default: Surya) → Surya fallback
-    if is_ocr:
+    if is_ocr and not is_native_pdf:
         logger.info("Stage 1: OCR [Docling (PDF) → MinerU fallback → Surya per-page]")
         raw_text, page_count = await _ocr_with_kraken(file_path)
         if not raw_text.strip():
@@ -1215,7 +1220,7 @@ async def process_and_index_document(
     # ── Stage 4: LLM correction ──────────────────────── Ollama on host ──────
     # Only runs when admin has enabled it in Settings AND the file is scanned OCR output.
     from app.core.runtime_config import runtime_cfg as _rcfg
-    if _rcfg.llm_correction_enabled and is_ocr:
+    if _rcfg.llm_correction_enabled and is_ocr and not is_native_pdf:
         logger.info("Stage 4: LLM correction")
         corrected = await llm_correct_text(normalized)
         logger.info("Stage 4 complete", chars=len(corrected))
@@ -1265,7 +1270,7 @@ async def process_and_index_document(
             f"S1={'SKIP(native-pdf)' if is_native_pdf else ('OCR' if is_ocr else 'SKIP')} "
             f"S2=REMOVED(was-yolo) "
             f"S3=Norm "
-            f"S4={'LLM' if (is_ocr or is_native_pdf) else 'SKIP'} "
+            f"S4={'SKIP(native-pdf)' if is_native_pdf else ('LLM' if is_ocr else 'SKIP')} "
             f"S5=Store"
         ),
     )
