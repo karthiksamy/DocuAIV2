@@ -23,6 +23,7 @@
 #          ./docuai.sh restart localai
 #          ./docuai.sh restart llamacpp
 #          ./docuai.sh status
+#          ./docuai.sh urls
 #          ./docuai.sh logs [service]
 #          ./docuai.sh desktop
 #          ./docuai.sh build
@@ -319,7 +320,66 @@ cmd_start() {
   fi
 
   echo ""
-  echo -e "  ${TICK} ${W}DocuAI is up!${N}  Open ${C}http://localhost${N} in your browser."
+  show_urls "$mode"
+}
+
+# ── Service URL summary ────────────────────────────────────────────────────────
+show_urls() {
+  local mode="${1:-full}"
+
+  echo -e "  ${TICK} ${W}DocuAI is up!${N}"
+  echo ""
+  echo -e "  ${W}Service URLs${N}"
+  echo -e "  ${D}──────────────────────────────────────────────────────${N}"
+
+  # Core — always shown
+  echo -e "  ${G}●${N} ${W}Web App          ${N}  ${C}http://localhost${N}"
+  echo -e "  ${G}●${N} ${W}REST API         ${N}  ${C}http://localhost/api${N}"
+  echo -e "  ${G}●${N} ${W}API Docs         ${N}  ${C}http://localhost/api/docs${N}"
+
+  echo ""
+  echo -e "  ${D}── AI Backends ────────────────────────────────────────${N}"
+
+  # AnythingLLM — port 3001
+  if [[ "$(container_state docuai_anythingllm)" == "running" ]]; then
+    echo -e "  ${G}●${N} ${W}AnythingLLM      ${N}  ${C}http://localhost:3001${N}  ${D}(first-time setup wizard)${N}"
+  else
+    echo -e "  ${D}○  AnythingLLM         not running${N}   ${D}→ ./docuai.sh start anythingllm${N}"
+  fi
+
+  # vLLM — port 8010 (maps container :8000)
+  if [[ "$(container_state docuai_svc_vllm)" == "running" ]]; then
+    echo -e "  ${G}●${N} ${W}vLLM             ${N}  ${C}http://localhost:8010${N}  ${D}(OpenAI-compatible /v1)${N}"
+    echo -e "     ${D}└─ Models list:  ${N}  ${C}http://localhost:8010/v1/models${N}"
+  else
+    echo -e "  ${D}○  vLLM                not running${N}   ${D}→ ./docuai.sh start vllm${N}"
+  fi
+
+  # LocalAI — port 8080
+  if [[ "$(container_state docuai_svc_localai)" == "running" ]]; then
+    echo -e "  ${G}●${N} ${W}LocalAI          ${N}  ${C}http://localhost:8080${N}  ${D}(OpenAI-compatible /v1)${N}"
+    echo -e "     ${D}└─ Models list:  ${N}  ${C}http://localhost:8080/v1/models${N}"
+  else
+    echo -e "  ${D}○  LocalAI             not running${N}   ${D}→ ./docuai.sh start localai${N}"
+  fi
+
+  # llama.cpp — port 8081
+  if [[ "$(container_state docuai_svc_llamacpp)" == "running" ]]; then
+    echo -e "  ${G}●${N} ${W}llama.cpp        ${N}  ${C}http://localhost:8081${N}  ${D}(OpenAI-compatible /v1)${N}"
+  else
+    echo -e "  ${D}○  llama.cpp           not running${N}   ${D}→ ./docuai.sh start llamacpp${N}"
+  fi
+
+  # LM Studio — external process, default port 1234
+  if curl -sf --max-time 2 http://localhost:1234/v1/models >/dev/null 2>&1; then
+    echo -e "  ${G}●${N} ${W}LM Studio        ${N}  ${C}http://localhost:1234${N}  ${D}(OpenAI-compatible /v1)${N}"
+  else
+    echo -e "  ${D}○  LM Studio           not running${N}   ${D}→ ./docuai.sh start lmstudio${N}"
+  fi
+
+  echo ""
+  echo -e "  ${D}── Admin ───────────────────────────────────────────────${N}"
+  echo -e "  ${D}○${N}  Default login:  ${W}admin${N} / ${W}admin123${N}  ${D}(change on first login)${N}"
   echo ""
 }
 
@@ -441,12 +501,13 @@ menu() {
     echo -e "  ${D}── Manage ────────────────────────────────────${N}"
     echo -e "  ${C}10${N}  ⏹   Stop   — all services"
     echo -e "  ${C}11${N}  🔄  Restart services"
-    echo -e "  ${C}12${N}  📋  View logs"
-    echo -e "  ${C}13${N}  🏗️   Build / Rebuild images"
-    echo -e "  ${C}14${N}  🖥️   Launch Desktop App"
+    echo -e "  ${C}12${N}  🌐  Show service URLs"
+    echo -e "  ${C}13${N}  📋  View logs"
+    echo -e "  ${C}14${N}  🏗️   Build / Rebuild images"
+    echo -e "  ${C}15${N}  🖥️   Launch Desktop App"
     echo -e "  ${C} 0${N}  ✖   Exit"
     echo ""
-    read -rp "  Enter choice [0-14]: " choice
+    read -rp "  Enter choice [0-15]: " choice
 
     case "$choice" in
       1)  cmd_start full        ; pause ;;
@@ -463,9 +524,10 @@ menu() {
         echo -e "\n  ${ARROW} Restart which profile? [full/core/ocr/pdf/anythingllm/vllm/lmstudio/localai/llamacpp] (default: full): "
         read -rp "  > " rmode
         cmd_restart "${rmode:-full}"; pause ;;
-      12) cmd_logs    ; pause ;;
-      13) cmd_build   ; pause ;;
-      14) cmd_desktop ; pause ;;
+      12) show_urls   ; pause ;;
+      13) cmd_logs    ; pause ;;
+      14) cmd_build   ; pause ;;
+      15) cmd_desktop ; pause ;;
       0)  echo -e "\n  ${D}Bye!${N}\n"; exit 0 ;;
       *)  echo -e "\n  ${R}Invalid choice.${N}"; sleep 1 ;;
     esac
@@ -482,7 +544,8 @@ case "${1:-menu}" in
   start)   cmd_start   "${2:-full}" ;;
   stop)    cmd_stop    "${2:-}" ;;
   restart) cmd_restart "${2:-full}" ;;
-  status)  show_status ;;
+  status)  header; show_status ;;
+  urls)    header; show_urls ;;
   logs)    cmd_logs    "${2:-}" ;;
   build)   cmd_build ;;
   desktop) cmd_desktop ;;

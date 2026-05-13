@@ -1,6 +1,8 @@
 # DocuAI — Intelligent Document Chat System
 
-A production-ready, fully local AI-powered document analysis and productivity platform. Upload PDFs, DOCX, images, and more — index them with a multi-stage processing pipeline, chat with them using a local LLM, draft letters and documents with AI assistance, and convert scanned files to searchable output — **no data leaves your server**.
+A production-ready, fully local AI-powered document management, chat, and generation platform. Upload PDFs, DOCX, images, and more — index them with a multi-stage OCR pipeline, chat using RAG, generate structured documents, extract data, draft letters, and sync cloud sources — **no data leaves your server**.
+
+Supports six interchangeable AI backends: **Ollama**, **vLLM**, **AnythingLLM**, **LocalAI**, **LM Studio**, and **llama.cpp**. Role-based access control (Admin, Division Admin, User, Viewer) with division-scoped document management.
 
 ---
 
@@ -36,6 +38,7 @@ chmod +x docuai.sh
 ./docuai.sh start ocr    # core + OCR microservices
 ./docuai.sh stop
 ./docuai.sh status
+./docuai.sh urls         # show all service URLs
 ```
 
 Open **http://localhost** in your browser.  
@@ -81,6 +84,9 @@ Default admin credentials: `admin` / `Admin@1234!` — **change on first login**
     Ollama        — host machine, GPU-accelerated (default for all)
     vLLM          — optional GPU inference server  (--profile vllm)
     AnythingLLM   — optional OpenAI-compatible API (--profile anythingllm)
+    LocalAI       — optional Docker OpenAI-compatible server (--profile localai)
+    llama.cpp     — optional lightweight inference  (--profile llamacpp)
+    LM Studio     — optional desktop server (host-based, no Docker)
 ```
 
 ### Document Processing Pipeline
@@ -157,9 +163,9 @@ Upload (any file type)
 | Database | PostgreSQL 16 (`pgvector/pgvector:pg16`) |
 | Vector Store | pgvector — stored inside PostgreSQL |
 | AI / Chat (default) | Ollama — llama3.2, mistral, deepseek-r1, qwen2.5, etc. |
-| AI / Chat (optional) | vLLM (GPU server) or AnythingLLM (OpenAI-compatible proxy) |
-| Embeddings | Configurable: Ollama / vLLM / AnythingLLM |
-| OCR Correction | Configurable: Ollama / vLLM / AnythingLLM (Stage 4) |
+| AI / Chat (optional) | vLLM · AnythingLLM · LocalAI · LM Studio · llama.cpp |
+| Embeddings | Configurable: Ollama / vLLM / AnythingLLM / LocalAI / LM Studio / llama.cpp |
+| OCR Correction | Configurable: any of the six backends (Stage 4) |
 | Cache / Queue | Redis 7 |
 | OCR — Default | Surya (predictor API, layout-aware, 90+ languages) |
 | OCR — Lightweight | Tesseract (automatic fallback when primary returns empty) |
@@ -174,7 +180,7 @@ Upload (any file type)
 | Layout analysis | Docling |
 | Search | pgvector ANN + BM25 + cross-encoder rerank (ms-marco / Jina / mxbai) |
 | Auth | JWT (access 60 min + refresh 7 days, session extension × 4); email-or-username login |
-| RBAC | Three-tier: Central Admin / Division Admin / User — division-scoped document and user management |
+| RBAC | Four-tier: Admin / Division Admin / User / Viewer — division-scoped document and user management |
 | Letter drafting | LetterAssist — persistent AI writing sessions with attachment context |
 | Document generation | DocGen — prompt → PDF / DOCX / TXT in one click |
 | Text correction | Text Corrector — OCR + optional LLM correction → searchable PDF / DOCX / TXT |
@@ -459,20 +465,25 @@ docker compose exec backend python -m app.bootstrap
 
 ### 7. Access
 
-| Service | URL |
-|---------|-----|
-| Web App | http://localhost |
-| Chat | http://localhost/chat |
-| LetterAssist | http://localhost/letter-assist |
-| Doc Generator | http://localhost/doc-gen |
-| Text Corrector | http://localhost/text-corrector |
-| Documents | http://localhost/documents *(admin / division_admin)* |
-| Admin Panel | http://localhost/admin *(admin / division_admin)* |
-| Models | http://localhost/models *(central admin only)* |
-| API Docs | http://localhost/api/docs *(only when `DEBUG=True`)* |
-| AnythingLLM UI | http://localhost:3001 *(when --profile anythingllm is running)* |
-| PostgreSQL | localhost:5433 (internal — do not expose in production) |
-| Redis | localhost:6380 (internal — do not expose in production) |
+| Service | URL | Notes |
+|---------|-----|-------|
+| Web App | http://localhost | Main application |
+| Chat | http://localhost/chat | RAG document chat |
+| LetterAssist | http://localhost/letter-assist | AI letter drafting |
+| Doc Generator | http://localhost/doc-gen | Prompt → PDF/DOCX/XLSX/PPTX |
+| Text Corrector | http://localhost/text-corrector | OCR + LLM correction |
+| Documents | http://localhost/documents | Admin / Division Admin |
+| Admin Panel | http://localhost/admin | Admin / Division Admin |
+| Models | http://localhost/models | Central Admin only |
+| REST API | http://localhost/api | All endpoints |
+| API Docs | http://localhost/api/docs | Only when `DEBUG=True` |
+| AnythingLLM | http://localhost:3001 | `--profile anythingllm` |
+| vLLM | http://localhost:8010/v1 | `--profile vllm` (GPU) |
+| LocalAI | http://localhost:8080/v1 | `--profile localai` |
+| llama.cpp | http://localhost:8081/v1 | `--profile llamacpp` |
+| LM Studio | http://localhost:1234/v1 | Host-based, not Docker |
+| PostgreSQL | localhost:5433 | Internal — do not expose |
+| Redis | localhost:6380 | Internal — do not expose |
 
 ---
 
@@ -495,34 +506,52 @@ docker compose exec backend python -m app.bootstrap
     Frontend             ✔  running
     Nginx (Web :80)      ✔  running
 
-  OCR Services
-    Surya OCR            ✔  running
-    Tesseract            ✔  running
-    ...
+  OCR Services          PDF Services
+    Surya OCR  ✔           Docling  ✔
+    Tesseract  ✔           MinerU   ✔
+    EasyOCR    ✔           Pandoc   ✔
+    DocTR      ✔
+
+  AI Backend Services
+    AnythingLLM          ✔  running
+    vLLM Server          ○  stopped
+    LocalAI              ○  stopped
+    llama.cpp            ○  stopped
 
   What would you like to do?
 
-  1  🚀  Start  — full stack  (core + OCR + PDF)
-  2  ⚡  Start  — core only   (db, redis, api, worker, web)
-  3  🔧  Start  — core + OCR  (adds surya, tesseract, easyocr, doctr)
-  4  🤖  Start  — AnythingLLM (local OpenAI-compatible chat, no GPU)
-  5  ⚙️   Start  — vLLM        (GPU inference server)
-  6  ⏹   Stop   — all services
-  7  🔄  Restart services
-  8  📋  View logs
-  9  🏗️  Build / Rebuild images
-  10 🖥️  Launch Desktop App
-  0  ✖   Exit
+  ── Start ─────────────────────────────────────
+   1  🚀  Full stack      (core + OCR + PDF)
+   2  ⚡  Core only       (db, redis, api, worker, web)
+   3  🔧  Core + OCR      (surya, tesseract, easyocr, doctr)
+   4  📄  Core + PDF      (docling, mineru, pandoc)
+  ── AI Backends ───────────────────────────────
+   5  🤖  AnythingLLM     (OpenAI-compatible, no GPU needed)
+   6  ⚙️   vLLM            (GPU inference server)
+   7  🧠  LM Studio       (local desktop server)
+   8  🔌  LocalAI         (OpenAI-compatible API server)
+   9  💻  llama.cpp       (lightweight CPU/GPU inference)
+  ── Manage ────────────────────────────────────
+  10  ⏹   Stop   — all services
+  11  🔄  Restart services
+  12  🌐  Show service URLs
+  13  📋  View logs
+  14  🏗️   Build / Rebuild images
+  15  🖥️   Launch Desktop App
+   0  ✖   Exit
 ```
+
+After every `start`, a URL panel is printed automatically showing which services are reachable and their addresses. Run `./docuai.sh urls` anytime to see it again.
 
 **CLI usage (non-interactive):**
 
 ```bash
-./docuai.sh start [full|core|ocr|pdf|anythingllm|vllm]
+./docuai.sh start [full|core|ocr|pdf|anythingllm|vllm|lmstudio|localai|llamacpp]
 ./docuai.sh stop
-./docuai.sh stop [anythingllm|vllm]
-./docuai.sh restart [full|core|ocr|anythingllm|vllm]
+./docuai.sh stop [anythingllm|vllm|localai|llamacpp|lmstudio]
+./docuai.sh restart [full|core|ocr|pdf|anythingllm|vllm|lmstudio|localai|llamacpp]
 ./docuai.sh status
+./docuai.sh urls
 ./docuai.sh logs [service-name]
 ./docuai.sh build
 ./docuai.sh desktop
@@ -538,10 +567,12 @@ Services are grouped into profiles so you only start what you need:
 |---------|-----------------|----------|
 | *(none / core)* | db, redis, backend, worker, frontend, nginx | Text files, DOCX, native-text PDFs only |
 | `ocr` | core + svc-surya, svc-tesseract, svc-easyocr, svc-doctr | Scanned PDFs and images |
-| `pdf` | core + svc-docling, svc-mineru | Text-layer PDFs with layout |
+| `pdf` | core + svc-docling, svc-mineru | Text-layer PDFs with complex layout |
 | `full` | all of the above + svc-pandoc | Full processing capability |
 | `anythingllm` | core + svc-anythingllm | Local OpenAI-compatible chat backend (no GPU) |
 | `vllm` | core + svc-vllm | GPU inference server (requires NVIDIA GPU) |
+| `localai` | core + svc-localai | OpenAI-compatible CPU/GPU inference server |
+| `llamacpp` | core + svc-llamacpp | Lightweight GGUF model inference |
 
 ```bash
 # GPU machine
@@ -551,6 +582,8 @@ docker compose --profile pdf up -d                # core + PDF
 docker compose --profile full up -d               # everything
 docker compose --profile anythingllm up -d        # core + AnythingLLM
 docker compose --profile vllm up -d               # core + vLLM (GPU required)
+docker compose --profile localai up -d            # core + LocalAI
+docker compose --profile llamacpp up -d           # core + llama.cpp
 
 # CPU-only machine — add the cpu override file to every command
 docker compose -f docker-compose.yml -f docker-compose.cpu.yml up -d
@@ -571,6 +604,9 @@ Each AI function — **Chat & RAG**, **Embedding**, and **OCR Correction** — c
 | **Ollama** | Installed on host, always available | Default for all functions; embedding and correction |
 | **vLLM** | `docker compose --profile vllm up -d` | High-throughput GPU chat with HuggingFace models |
 | **AnythingLLM** | `docker compose --profile anythingllm up -d` | Isolating chat from embedding/OCR workloads; no GPU needed |
+| **LocalAI** | `docker compose --profile localai up -d` | OpenAI-compatible CPU+GPU server; runs GGUF/GGML models in Docker |
+| **LM Studio** | Start via LM Studio desktop app or `./docuai.sh start lmstudio` | Local desktop inference; no Docker needed |
+| **llama.cpp** | `docker compose --profile llamacpp up -d` | Lightweight GGUF inference; lowest resource footprint |
 
 ### Recommended Split (avoids Ollama contention)
 
@@ -582,7 +618,7 @@ Embedding       → Ollama       (fast embedding model — nomic-embed-text)
 OCR Correction  → Ollama       (only runs during upload, if enabled)
 ```
 
-Configure in **Admin → AI Backends** after starting the relevant profile.
+All six backends are independently assignable per function in **Admin → AI Backends**. Settings take effect immediately — no restart needed.
 
 ### Configuring AnythingLLM
 
@@ -604,9 +640,34 @@ Configure in **Admin → AI Backends** after starting the relevant profile.
 2. Start vLLM: `docker compose --profile vllm up -d` (downloads the model on first run)
 3. In DocuAI **Admin → AI Backends**, set the desired function to vLLM and enter the model name
 
+### Configuring LocalAI
+
+1. Start LocalAI: `./docuai.sh start localai` (or `docker compose --profile localai up -d`)
+2. Place GGUF model files in `./data/models/localai/` — LocalAI auto-discovers them
+3. In DocuAI **Admin → AI Backends**, set the desired function to LocalAI
+   - Host URL: `http://localhost:8080/v1`
+   - Model name: matches the filename without the `.gguf` extension
+
+### Configuring LM Studio
+
+1. Open LM Studio desktop app → **Local Server** tab → load a model → click **Start Server**
+2. In DocuAI **Admin → AI Backends**, set the desired function to LM Studio
+   - Host URL: `http://localhost:1234/v1` (default LM Studio port)
+   - Model name: matches the model identifier shown in LM Studio
+
+> LM Studio runs on the host machine (not in Docker). It must be started separately via the app or `./docuai.sh start lmstudio`.
+
+### Configuring llama.cpp
+
+1. Place a GGUF model in `./data/models/llamacpp/`
+2. Edit the `svc-llamacpp` service command in `docker-compose.yml` to reference your model file
+3. Start: `./docuai.sh start llamacpp` (or `docker compose --profile llamacpp up -d`)
+4. In DocuAI **Admin → AI Backends**, set the desired function to llama.cpp
+   - Host URL: `http://localhost:8081/v1`
+
 ### All-Ollama (default)
 
-No additional setup — Ollama is used for everything out of the box. All three functions default to `ollama` unless changed in Admin.
+No additional setup — Ollama is used for everything out of the box. All six functions default to `ollama` unless changed in Admin.
 
 ---
 
@@ -638,23 +699,29 @@ If **LLM Correction** is enabled in **Admin → AI Settings**, the edited text i
 
 ## Features
 
-### Three-Tier Role-Based Access Control (RBAC)
+### Four-Tier Role-Based Access Control (RBAC)
 
-DocuAI supports three distinct roles with carefully scoped permissions:
+DocuAI supports four distinct roles with carefully scoped permissions:
 
 | Role | Access |
 |------|--------|
-| **Central Admin** (`admin`) | Full access to every feature and setting — Models, AI Backends, Branding, OCR Engine, all Divisions, all Documents, all Users |
-| **Division Admin** (`division_admin`) | Access to Dashboard, Documents (own division only), Chat, LetterAssist, DocGen, Text Corrector, Web Sources, Cloud Sync, Extraction; can create/manage users in their own division; cannot access Models or Admin settings |
-| **User** (`user` / `viewer`) | Chat (all division data), LetterAssist, DocGen, Text Corrector; documents scoped to own uploads |
+| **Admin** (`admin`) | Full access to every feature — Models, AI Backends, Branding, OCR Engine, all Divisions, all Documents, all Users |
+| **Division Admin** (`division_admin`) | Documents (own division only), Chat, LetterAssist, DocGen, Text Corrector, Web Sources, Cloud Sync, Extraction; create/manage users in own division only |
+| **User** (`user`) | Upload documents, Chat (all division data), LetterAssist, DocGen, Text Corrector, Web Sources; documents scoped to own uploads + public docs |
+| **Viewer** (`viewer`) | Read-only access to public documents and shared chat sessions; cannot upload, generate, or modify content — suitable for auditors and external stakeholders |
 
 **Division Admin scoping rules:**
-- Document list and stats: restricted to documents whose `division_id` matches the admin's division
-- User management: can create users with `user` or `viewer` role only; cannot elevate to `division_admin` or `admin`
-- Admin Panel: shows only the User Management tab; Divisions, OCR, AI Backends, and Branding tabs are hidden
-- Statistics: counts reflect their division only
+- Document list and stats: restricted to documents whose `division_id` matches the admin's own division
+- User management: can create `user` or `viewer` accounts only; cannot promote to `division_admin` or `admin`
+- Admin Panel: shows User Management tab only; Divisions, OCR, AI Backends, and Branding tabs are hidden
+- Statistics dashboard: counts reflect their division only
 
-Central Admins assign users to divisions when creating or editing accounts, and can promote users to Division Admin.
+**Session management:**
+- Force-logout: Admin or Division Admin can terminate any user's active session instantly via **Admin → Users → Force Logout** (Redis blocklist, 24-hour TTL)
+- Unblock: Admin can restore access if a user was blocked by mistake
+- Password expiry: configurable per-day policy in **Admin → Branding & Security**; users are prompted to change on next login when expired
+
+Central Admins assign users to divisions when creating or editing accounts and can promote users to Division Admin.
 
 ### LetterAssist
 
@@ -787,6 +854,26 @@ Query
   ▼ Top results → LLM context → streaming response (via configured chat backend)
 ```
 
+### Cloud Source Integration
+
+Connect external cloud storage as document source inputs that sync and auto-index locally:
+
+- **Supported providers:** Amazon S3, Google Drive, Dropbox
+- Add a connection URI and optional credentials from **Documents → Cloud Sources**
+- Files are downloaded and indexed through the same 5-stage processing pipeline as manual uploads
+- Sync modes: `manual` (on-demand) or scheduled (`hourly` / `daily`)
+- Per-source file list shows sync status, file sizes, and link to the indexed document
+
+### Structured Data Extraction
+
+Extract specific fields from one or more documents simultaneously and export the results as structured data:
+
+- Define custom fields with a name and description (e.g. "Invoice Number", "Total Amount")
+- AI reads each document via RAG context and extracts field values to a JSON object
+- Bulk extraction across multiple documents in one request
+- Export results as **JSON** or **CSV** for downstream processing
+- Available from the **Extraction** tab (Division Admin and above)
+
 ### App Branding
 
 Admins can fully white-label the application via **Admin → Branding & Security**:
@@ -831,6 +918,7 @@ All settings in `.env`:
 | `VLLM_MAX_MODEL_LEN` | `8192` | vLLM max context window (lower = less VRAM) |
 | `ANYTHINGLLM_HOST` | `http://svc-anythingllm:3001/api/openai` | AnythingLLM API URL — include `/api/openai` path prefix |
 | `ANYTHINGLLM_JWT_SECRET` | *(placeholder)* | AnythingLLM internal JWT secret — **change before deploy** |
+| `LOCALAI_HOST` | `http://svc-localai:8080` | LocalAI container URL (internal Docker network) |
 | `SURYA_SERVICE_URL` | `http://svc-surya:8000` | Surya microservice URL |
 | `TESSERACT_SERVICE_URL` | `http://svc-tesseract:8000` | Tesseract microservice URL |
 | `EASYOCR_SERVICE_URL` | `http://svc-easyocr:8000` | EasyOCR microservice URL |
@@ -970,11 +1058,23 @@ DocuAI/
 ./docuai.sh                          # interactive menu
 ./docuai.sh start                    # full stack
 ./docuai.sh start core               # core only
+./docuai.sh start pdf                # core + PDF services
 ./docuai.sh stop
 ./docuai.sh status
+./docuai.sh urls                     # show service URLs
 ./docuai.sh logs worker              # tail worker logs
 ./docuai.sh logs backend
 ./docuai.sh desktop                  # launch Electron desktop app
+
+# ── AI Backends ───────────────────────────────────────────────────────────────
+./docuai.sh start anythingllm        # AnythingLLM (no GPU needed)
+./docuai.sh start vllm               # vLLM GPU inference server
+./docuai.sh start lmstudio           # LM Studio local server
+./docuai.sh start localai            # LocalAI OpenAI-compatible server
+./docuai.sh start llamacpp           # llama.cpp lightweight inference
+./docuai.sh stop anythingllm
+./docuai.sh stop localai
+./docuai.sh stop llamacpp
 
 # ── Build ─────────────────────────────────────────────────────────────────────
 ./build.sh                           # backend + worker + frontend (BuildKit cache)
@@ -987,9 +1087,11 @@ DocuAI/
 ./build.sh backend                   # rebuild a single compose service
 sudo docker compose build svc-surya  # rebuild one microservice directly
 
-# ── AI Backend Profiles ───────────────────────────────────────────────────────
+# ── AI Backend Profiles (direct docker compose) ───────────────────────────────
 docker compose --profile anythingllm up -d    # start AnythingLLM (no GPU needed)
 docker compose --profile vllm up -d           # start vLLM GPU server
+docker compose --profile localai up -d        # start LocalAI
+docker compose --profile llamacpp up -d       # start llama.cpp
 docker compose --profile anythingllm stop     # stop AnythingLLM only
 
 # ── Database ──────────────────────────────────────────────────────────────────
@@ -1042,6 +1144,17 @@ ollama pull llama3.2
 # ── AnythingLLM ───────────────────────────────────────────────────────────────
 docker compose logs svc-anythingllm   # check startup logs
 curl http://localhost:3001/api/ping   # health check
+
+# ── LocalAI ───────────────────────────────────────────────────────────────────
+docker compose logs svc-localai
+curl http://localhost:8080/v1/models  # list loaded models
+
+# ── llama.cpp ─────────────────────────────────────────────────────────────────
+docker compose logs svc-llamacpp
+curl http://localhost:8081/v1/models  # check server is responding
+
+# ── LM Studio (host) ──────────────────────────────────────────────────────────
+curl http://localhost:1234/v1/models  # check LM Studio server is running
 ```
 
 ---
@@ -1094,6 +1207,9 @@ cp data/postgres.enc /backup/postgres-$(date +%Y%m%d).enc
 | AnythingLLM not reachable from DocuAI | Ensure `ANYTHINGLLM_HOST` includes the path prefix: `http://svc-anythingllm:3001/api/openai` |
 | AnythingLLM chat returns 401 | Generate an API key in AnythingLLM Settings → API Keys and enter it in Admin → AI Backends |
 | vLLM fails to start | Check `docker compose logs svc-vllm` — ensure `VLLM_MODEL` is set and GPU has enough VRAM |
+| LocalAI returns 404 on models | No model files found — place GGUF files in `./data/models/localai/` and restart the container |
+| llama.cpp returns connection refused | Container started but no model loaded — update the `command:` in `docker-compose.yml` to point to your GGUF file and restart |
+| LM Studio not reachable from DocuAI | LM Studio server is not running — open LM Studio → Local Server → Start Server, then verify port 1234 |
 | Stage 4 LLM correction skipped | Enable it in Admin → AI Settings; also check `LLM_CORRECTION_MAX_CHARS` — document may be too large |
 | Redis `vm.overcommit_memory` warning | `sudo sysctl -w vm.overcommit_memory=1` + add to `/etc/sysctl.conf` |
 | Session expires mid-upload (desktop) | Use the "Extend +15 min" button in the session warning — up to 4 extensions |
@@ -1101,6 +1217,7 @@ cp data/postgres.enc /backup/postgres-$(date +%Y%m%d).enc
 | Documents not indexing | `./docuai.sh logs worker` — check which stage failed |
 | `vector` extension missing | Use `pgvector/pgvector:pg16` image, not `postgres:16-alpine` |
 | Division Admin redirected to /chat instead of /dashboard | User's `role` field must be exactly `division_admin` — check DB: `SELECT username, role FROM users;` |
+| Viewer can see upload button | Frontend RBAC guard checks `role === 'viewer'` — ensure the user's role in DB is exactly `viewer` |
 | Division Admin sees documents from other divisions | Backend `_doc_access_filter` applies `WHERE division_id = ...` — ensure the user has a `division_id` set in the DB |
 | LetterAssist sessions not saving | Check that `letter_sessions` and `letter_messages` tables exist — they are created automatically on startup |
 | DocGen download returns 404 | The generated file path may have been cleaned up — regenerate from the history entry |
