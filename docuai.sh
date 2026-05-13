@@ -1,18 +1,27 @@
 #!/usr/bin/env bash
 # ============================================================
 #  DocuAI — Management Script
-#  Usage:  ./docuai.sh                    (interactive menu)
-#          ./docuai.sh start              (start full stack)
-#          ./docuai.sh start core         (core only)
-#          ./docuai.sh start ocr          (core + OCR services)
-#          ./docuai.sh start anythingllm  (AnythingLLM — no GPU needed)
-#          ./docuai.sh start vllm         (vLLM GPU inference server)
+#  Usage:  ./docuai.sh                     (interactive menu)
+#          ./docuai.sh start               (start full stack)
+#          ./docuai.sh start core          (core only)
+#          ./docuai.sh start ocr           (core + OCR services)
+#          ./docuai.sh start pdf           (core + PDF services)
+#          ./docuai.sh start anythingllm   (AnythingLLM — no GPU needed)
+#          ./docuai.sh start vllm          (vLLM GPU inference server)
+#          ./docuai.sh start lmstudio      (LM Studio local server)
+#          ./docuai.sh start localai       (LocalAI OpenAI-compatible server)
+#          ./docuai.sh start llamacpp      (llama.cpp inference server)
 #          ./docuai.sh stop
 #          ./docuai.sh stop anythingllm
 #          ./docuai.sh stop vllm
+#          ./docuai.sh stop localai
+#          ./docuai.sh stop llamacpp
+#          ./docuai.sh stop lmstudio
 #          ./docuai.sh restart
 #          ./docuai.sh restart anythingllm
 #          ./docuai.sh restart vllm
+#          ./docuai.sh restart localai
+#          ./docuai.sh restart llamacpp
 #          ./docuai.sh status
 #          ./docuai.sh logs [service]
 #          ./docuai.sh desktop
@@ -129,13 +138,16 @@ show_status() {
     [docuai_svc_docling]="Docling          "
     [docuai_svc_mineru]="MinerU           "
     [docuai_svc_pandoc]="Pandoc           "
-    [docuai_svc_vllm]="vLLM Server      "
     [docuai_anythingllm]="AnythingLLM      "
+    [docuai_svc_vllm]="vLLM Server      "
+    [docuai_svc_localai]="LocalAI          "
+    [docuai_svc_llamacpp]="llama.cpp        "
   )
 
   local core=(docuai_postgres docuai_redis docuai_backend docuai_worker docuai_frontend docuai_nginx)
   local ocr=(docuai_svc_surya docuai_svc_tesseract docuai_svc_easyocr docuai_svc_doctr)
   local pdf=(docuai_svc_docling docuai_svc_mineru docuai_svc_pandoc)
+  local ai=(docuai_anythingllm docuai_svc_vllm docuai_svc_localai docuai_svc_llamacpp)
 
   echo -e "  ${D}Core${N}"
   for c in "${core[@]}"; do
@@ -155,18 +167,17 @@ show_status() {
   done
 
   echo ""
-  echo -e "  ${D}AI Backend Services${N}"
-  local s h badge
-  s=$(container_state "docuai_anythingllm"); h=$(container_health "docuai_anythingllm")
-  badge=$(status_badge "$s" "$h")
-  printf "    %-22s%b\n" "${NAMES[docuai_anythingllm]}" "$badge"
-  s=$(container_state "docuai_svc_vllm"); h=$(container_health "docuai_svc_vllm")
-  badge=$(status_badge "$s" "$h")
-  printf "    %-22s%b\n" "${NAMES[docuai_svc_vllm]}" "$badge"
-
-  echo ""
   echo -e "  ${D}PDF Services${N}"
   for c in "${pdf[@]}"; do
+    local s h badge
+    s=$(container_state "$c"); h=$(container_health "$c")
+    badge=$(status_badge "$s" "$h")
+    printf "    %-22s%b\n" "${NAMES[$c]}" "$badge"
+  done
+
+  echo ""
+  echo -e "  ${D}AI Backend Services${N}"
+  for c in "${ai[@]}"; do
     local s h badge
     s=$(container_state "$c"); h=$(container_health "$c")
     badge=$(status_badge "$s" "$h")
@@ -261,6 +272,16 @@ cmd_start() {
           echo -e "\n  ${CROSS} LM Studio CLI (lms) not found. Run 'bash build.sh --lmstudio' to install.\n"
       fi
       ;;
+    localai)
+      echo -e "\n  ${ARROW} Starting ${W}LocalAI service${N}…\n"
+      $COMPOSE --profile localai up -d svc-localai
+      echo -e "\n  ${TICK} LocalAI started — OpenAI-compatible API at ${C}http://localhost:8080${N}"
+      ;;
+    llamacpp)
+      echo -e "\n  ${ARROW} Starting ${W}llama.cpp service${N}…\n"
+      $COMPOSE --profile llamacpp up -d svc-llamacpp
+      echo -e "\n  ${TICK} llama.cpp server started."
+      ;;
     full|*)
       echo -e "\n  ${ARROW} Starting ${W}all services${N} (core + OCR + PDF)…\n"
       $COMPOSE --profile full up -d
@@ -325,9 +346,20 @@ cmd_stop() {
           echo -e "\n  ${TICK} LM Studio server stopped.\n"
       fi
       ;;
+    localai)
+      echo -e "\n  ${ARROW} Stopping ${W}LocalAI service${N}…\n"
+      $COMPOSE --profile localai stop svc-localai
+      echo -e "\n  ${TICK} LocalAI service stopped.\n"
+      ;;
+    llamacpp)
+      echo -e "\n  ${ARROW} Stopping ${W}llama.cpp service${N}…\n"
+      $COMPOSE --profile llamacpp stop svc-llamacpp
+      echo -e "\n  ${TICK} llama.cpp service stopped.\n"
+      ;;
     *)
       echo -e "\n  ${ARROW} Stopping all services…\n"
-      $COMPOSE --profile full --profile anythingllm --profile vllm down
+      $COMPOSE --profile full --profile anythingllm --profile vllm \
+               --profile localai --profile llamacpp down
       echo -e "\n  ${TICK} All services stopped.\n"
       ;;
   esac
@@ -349,10 +381,12 @@ cmd_logs() {
     local services=("backend" "worker" "frontend" "nginx" "db" "redis"
                     "svc-surya" "svc-tesseract" "svc-easyocr" "svc-doctr"
                     "svc-docling" "svc-mineru" "svc-pandoc"
-                    "svc-anythingllm" "svc-vllm" "ALL (all services)")
+                    "svc-anythingllm" "svc-vllm" "svc-localai" "svc-llamacpp"
+                    "ALL (all services)")
     select opt in "${services[@]}"; do
       if [[ "$opt" == "ALL (all services)" ]]; then
-        $COMPOSE --profile full --profile anythingllm --profile vllm logs -f --tail=80
+        $COMPOSE --profile full --profile anythingllm --profile vllm \
+                 --profile localai --profile llamacpp logs -f --tail=80
       elif [[ -n "$opt" ]]; then
         $COMPOSE logs -f --tail=80 "$opt"
       fi
@@ -369,7 +403,8 @@ cmd_build() {
   echo -e "\n  ${ARROW} What do you want to build?\n"
   local opts=("All services" "backend" "worker" "frontend"
               "svc-surya" "svc-tesseract" "svc-easyocr" "svc-doctr"
-              "svc-docling" "svc-mineru" "svc-pandoc" "Cancel")
+              "svc-docling" "svc-mineru" "svc-pandoc"
+              "svc-anythingllm" "svc-vllm" "svc-localai" "svc-llamacpp" "Cancel")
   select opt in "${opts[@]}"; do
     case "$opt" in
       "All services") $COMPOSE --profile full build; break ;;
@@ -392,38 +427,47 @@ menu() {
     show_status
 
     echo -e "  ${W}What would you like to do?${N}\n"
-    echo -e "  ${C}1${N}  🚀  Start  — full stack  (core + OCR + PDF)"
-    echo -e "  ${C}2${N}  ⚡  Start  — core only   (db, redis, api, worker, web)"
-    echo -e "  ${C}3${N}  🔧  Start  — core + OCR  (adds surya, tesseract, easyocr, doctr)"
-    echo -e "  ${C}4${N}  🤖  Start  — AnythingLLM ${D}(local OpenAI-compatible chat, no GPU)${N}"
-    echo -e "  ${C}5${N}  ⚙️   Start  — vLLM        ${D}(GPU inference server)${N}"
-    echo -e "  ${C}6${N}  🧠  Start  — LM Studio   ${D}(local server)${N}"
-    echo -e "  ${C}7${N}  ⏹   Stop   — all services"
-    echo -e "  ${C}8${N}  🔄  Restart services"
-    echo -e "  ${C}9${N}  📋  View logs"
-    echo -e "  ${C}10${N} 🏗️  Build / Rebuild images"
-    echo -e "  ${C}11${N} 🖥️  Launch Desktop App"
-    echo -e "  ${C}0${N}  ✖   Exit"
+    echo -e "  ${D}── Start ─────────────────────────────────────${N}"
+    echo -e "  ${C} 1${N}  🚀  Full stack      (core + OCR + PDF)"
+    echo -e "  ${C} 2${N}  ⚡  Core only       (db, redis, api, worker, web)"
+    echo -e "  ${C} 3${N}  🔧  Core + OCR      (surya, tesseract, easyocr, doctr)"
+    echo -e "  ${C} 4${N}  📄  Core + PDF      (docling, mineru, pandoc)"
+    echo -e "  ${D}── AI Backends ───────────────────────────────${N}"
+    echo -e "  ${C} 5${N}  🤖  AnythingLLM     ${D}(OpenAI-compatible, no GPU needed)${N}"
+    echo -e "  ${C} 6${N}  ⚙️   vLLM            ${D}(GPU inference server)${N}"
+    echo -e "  ${C} 7${N}  🧠  LM Studio       ${D}(local desktop server)${N}"
+    echo -e "  ${C} 8${N}  🔌  LocalAI         ${D}(OpenAI-compatible API server)${N}"
+    echo -e "  ${C} 9${N}  💻  llama.cpp       ${D}(lightweight CPU/GPU inference)${N}"
+    echo -e "  ${D}── Manage ────────────────────────────────────${N}"
+    echo -e "  ${C}10${N}  ⏹   Stop   — all services"
+    echo -e "  ${C}11${N}  🔄  Restart services"
+    echo -e "  ${C}12${N}  📋  View logs"
+    echo -e "  ${C}13${N}  🏗️   Build / Rebuild images"
+    echo -e "  ${C}14${N}  🖥️   Launch Desktop App"
+    echo -e "  ${C} 0${N}  ✖   Exit"
     echo ""
-    read -rp "  Enter choice [0-11]: " choice
+    read -rp "  Enter choice [0-14]: " choice
 
     case "$choice" in
-      1) cmd_start full        ; pause ;;
-      2) cmd_start core        ; pause ;;
-      3) cmd_start ocr         ; pause ;;
-      4) cmd_start anythingllm ; pause ;;
-      5) cmd_start vllm        ; pause ;;
-      6) cmd_start lmstudio    ; pause ;;
-      7) cmd_stop              ; pause ;;
-      8)
-        echo -e "\n  ${ARROW} Restart which profile? [full/core/ocr/anythingllm/vllm/lms|lmstudio] (default: full): "
+      1)  cmd_start full        ; pause ;;
+      2)  cmd_start core        ; pause ;;
+      3)  cmd_start ocr         ; pause ;;
+      4)  cmd_start pdf         ; pause ;;
+      5)  cmd_start anythingllm ; pause ;;
+      6)  cmd_start vllm        ; pause ;;
+      7)  cmd_start lmstudio    ; pause ;;
+      8)  cmd_start localai     ; pause ;;
+      9)  cmd_start llamacpp    ; pause ;;
+      10) cmd_stop              ; pause ;;
+      11)
+        echo -e "\n  ${ARROW} Restart which profile? [full/core/ocr/pdf/anythingllm/vllm/lmstudio/localai/llamacpp] (default: full): "
         read -rp "  > " rmode
         cmd_restart "${rmode:-full}"; pause ;;
-      9)  cmd_logs    ; pause ;;
-      10)  cmd_build   ; pause ;;
-      11) cmd_desktop ; pause ;;
-      0) echo -e "\n  ${D}Bye!${N}\n"; exit 0 ;;
-      *) echo -e "\n  ${R}Invalid choice.${N}"; sleep 1 ;;
+      12) cmd_logs    ; pause ;;
+      13) cmd_build   ; pause ;;
+      14) cmd_desktop ; pause ;;
+      0)  echo -e "\n  ${D}Bye!${N}\n"; exit 0 ;;
+      *)  echo -e "\n  ${R}Invalid choice.${N}"; sleep 1 ;;
     esac
   done
 }
@@ -435,11 +479,11 @@ pause() {
 
 # ── Entrypoint ─────────────────────────────────────────────────────────────────
 case "${1:-menu}" in
-  start)   cmd_start  "${2:-full}" ;;
-  stop)    cmd_stop ;;
+  start)   cmd_start   "${2:-full}" ;;
+  stop)    cmd_stop    "${2:-}" ;;
   restart) cmd_restart "${2:-full}" ;;
   status)  show_status ;;
-  logs)    cmd_logs "${2:-}" ;;
+  logs)    cmd_logs    "${2:-}" ;;
   build)   cmd_build ;;
   desktop) cmd_desktop ;;
   menu|*)  menu ;;
