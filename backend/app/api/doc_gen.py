@@ -41,7 +41,7 @@ from app.models.doc_gen import DocGenHistory
 from app.models.user import User
 from app.services.doc_generator import EXPORT_FORMATS, generate_document
 from app.services.embedding import embed_texts
-from app.services.vector_store import search_documents
+from app.services.pdf_service import search_documents
 from app.services.web_search import search_web_content
 
 logger = structlog.get_logger()
