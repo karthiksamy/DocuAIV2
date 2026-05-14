@@ -185,12 +185,9 @@ def _extract_docx(data: bytes) -> str:
 
 def extract_file_text(filename: str, data: bytes) -> str:
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
-    if ext == "pdf":
-        return _extract_pdf(data)
-    if ext in ("docx", "doc"):
-        return _extract_docx(data)
-    if ext in ("rtf", "odt", "md", "csv", "xlsx", "xls"):
-        # Route through the main extractor via a temp file
+    if ext in ("pdf", "docx", "doc", "rtf", "odt", "md", "csv", "xlsx", "xls"):
+        # Route all supported formats through the main extractor which has
+        # the full pipeline: pypdf → pdfplumber → Surya OCR → pytesseract
         import tempfile, os
         from app.services.extractor import extract_text as main_extract
         with tempfile.NamedTemporaryFile(suffix=f".{ext}", delete=False) as tmp:
@@ -509,7 +506,18 @@ async def stream_letter(
 
         yield f"data: {json.dumps({'type': 'session_id', 'session_id': session.id})}\n\n"
 
-        async for chunk in _stream_letter(llm_messages, model):
+        gen = _stream_letter(llm_messages, model).__aiter__()
+        while True:
+            try:
+                chunk = await asyncio.wait_for(gen.__anext__(), timeout=20)
+            except StopAsyncIteration:
+                break
+            except asyncio.TimeoutError:
+                yield ": keepalive\n\n"
+                continue
+            except Exception as e:
+                yield f"data: {json.dumps({'type': 'error', 'content': str(e)})}\n\n"
+                return
             try:
                 data = json.loads(chunk)
                 if data["type"] == "token":

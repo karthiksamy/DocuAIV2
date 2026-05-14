@@ -95,50 +95,112 @@ def _clean_text(text: str) -> str:
     return text.strip()
 # ── Per-format extractors ─────────────────────────────────────────────────────
 
+def _surya_ocr_pdf(path: str) -> str:
+    """Call the Surya OCR microservice on each page of a PDF. Returns "" if unavailable."""
+    import os, io
+    import httpx
+
+    surya_url = os.getenv("SURYA_SERVICE_URL", "").rstrip("/")
+    if not surya_url:
+        return ""
+
+    try:
+        from pdf2image import convert_from_path
+        images = convert_from_path(path, dpi=200)
+    except Exception as e:
+        logger.warning("pdf2image failed for Surya OCR", error=str(e))
+        return ""
+
+    parts: list[str] = []
+    with httpx.Client(timeout=httpx.Timeout(connect=5.0, read=120.0, write=30.0, pool=5.0)) as client:
+        for i, img in enumerate(images):
+            try:
+                buf = io.BytesIO()
+                img.save(buf, format="JPEG", quality=90)
+                resp = client.post(
+                    f"{surya_url}/ocr",
+                    files={"file": (f"page_{i+1}.jpg", buf.getvalue(), "image/jpeg")},
+                )
+                if resp.is_success:
+                    text = resp.json().get("text", "")
+                    if text.strip():
+                        parts.append(text.strip())
+                else:
+                    logger.warning("Surya OCR page error", page=i+1, status=resp.status_code)
+            except Exception as e:
+                logger.warning("Surya OCR page failed", page=i+1, error=str(e))
+
+    return "\n\n".join(parts)
+
+
 def _extract_pdf(path: str) -> str:
     """
-    Smart PDF extraction:
-    1. Try LlamaIndex (best for structured/searchable PDFs)
-    2. If poor text → fallback to pytesseract (scanned PDFs)
-    3. If pytesseract unavailable, return whatever LlamaIndex found
+    PDF extraction chain (best result wins):
+    1. pypdf       — fast, great for searchable PDFs
+    2. pdfplumber  — richer layout handling
+    3. Surya OCR   — neural OCR microservice (scanned / image PDFs)
+    4. pytesseract — local OCR fallback if Surya unavailable
+    Returns the best text found; never raises.
     """
-
-    from pathlib import Path
     import re
 
-    llama_text = ""
+    best = ""
 
-    # ── 1. Try LlamaIndex first ─────────────────────────────
+    # ── 1. pypdf ────────────────────────────────────────────
     try:
-        from llama_index.readers.file import PDFReader
-
-        reader = PDFReader(return_full_document=True)
-        docs = reader.load_data(file=Path(path))
-
-        llama_text = "\n\n".join([doc.text for doc in docs if doc.text])
-
-        # Heuristic: if enough text → likely a searchable PDF
-        if len(llama_text.strip()) > 200:
-            return llama_text
-
+        import pypdf
+        reader = pypdf.PdfReader(path)
+        parts = []
+        for page in reader.pages:
+            t = page.extract_text() or ""
+            if t.strip():
+                parts.append(t)
+        best = "\n\n".join(parts)
+        if len(best.strip()) > 200:
+            return best
     except Exception as e:
-        logger.warning("LlamaIndex extraction failed", error=str(e))
+        logger.warning("pypdf extraction failed", error=str(e))
 
-    # ── 2. pytesseract fallback (for scanned PDFs) ──────────
+    # ── 2. pdfplumber ────────────────────────────────────────
+    try:
+        import pdfplumber
+        parts = []
+        with pdfplumber.open(path) as pdf:
+            for page in pdf.pages:
+                t = page.extract_text() or ""
+                if t.strip():
+                    parts.append(t)
+        plumber_text = "\n\n".join(parts)
+        if len(plumber_text.strip()) > len(best.strip()):
+            best = plumber_text
+        if len(best.strip()) > 200:
+            return best
+    except Exception as e:
+        logger.warning("pdfplumber extraction failed", error=str(e))
+
+    # ── 3. Surya OCR microservice (scanned / image PDFs) ────
+    try:
+        surya_text = _surya_ocr_pdf(path)
+        if len(surya_text.strip()) > len(best.strip()):
+            best = surya_text
+        if len(best.strip()) > 50:
+            return best
+    except Exception as e:
+        logger.warning("Surya OCR failed", error=str(e))
+
+    # ── 4. pytesseract (local fallback) ─────────────────────
     try:
         import pytesseract
         from pdf2image import convert_from_path
-
         images = convert_from_path(path, dpi=200)
         text_parts = [pytesseract.image_to_string(img, config="--psm 3") for img in images]
-
-        text = re.sub(r"\s+", " ", " ".join(text_parts))
-        return text
-
+        ocr_text = re.sub(r"\s+", " ", " ".join(text_parts)).strip()
+        if len(ocr_text) > len(best.strip()):
+            return ocr_text
     except Exception as e:
-        logger.warning("pytesseract fallback failed", error=str(e))
-        # Return whatever LlamaIndex extracted rather than empty string
-        return llama_text
+        logger.warning("pytesseract OCR fallback failed", error=str(e))
+
+    return best
 
 
 def _extract_docx(path: str) -> str:

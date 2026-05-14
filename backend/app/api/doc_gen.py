@@ -165,6 +165,46 @@ def _extract_slide_count(prompt: str) -> Optional[int]:
     return None
 
 
+def _trim_to_slide_count(markdown: str, n: int) -> str:
+    """
+    Hard-enforce exactly n `##` sections in the generated markdown.
+    Keeps the `#` cover title unchanged.
+    If the LLM produced more than n `##` sections, the excess is dropped.
+    If it produced fewer, the content is returned as-is (LLM undershot; not truncated).
+    """
+    lines = markdown.splitlines(keepends=True)
+    cover = []
+    rest  = []
+    # Separate the # cover line(s) from the ## slide content
+    in_cover = True
+    for line in lines:
+        if in_cover and not line.startswith("## "):
+            cover.append(line)
+        else:
+            in_cover = False
+            rest.append(line)
+
+    # Split rest into sections at each "## " heading
+    sections: list[list[str]] = []
+    current: list[str] = []
+    for line in rest:
+        if line.startswith("## "):
+            if current:
+                sections.append(current)
+            current = [line]
+        else:
+            current.append(line)
+    if current:
+        sections.append(current)
+
+    if len(sections) <= n:
+        return markdown  # LLM already at or below the limit
+
+    # Keep only the first n sections (the LLM may have put Thank You last — keep it)
+    kept = sections[:n]
+    return "".join(cover) + "".join("".join(s) for s in kept)
+
+
 def _detect_format(prompt: str) -> str:
     lower = prompt.lower()
     for fmt in ("pptx", "xlsx", "pdf", "docx"):
@@ -447,7 +487,20 @@ async def stream_doc_gen(
 
         yield f"data: {json.dumps({'type': 'start', 'format': fmt, 'title': title})}\n\n"
 
-        async for chunk in _stream_gen(messages, model):
+        # Stream LLM tokens with periodic keepalive pings so nginx doesn't
+        # close the connection during long generations (proxy_read_timeout).
+        gen = _stream_gen(messages, model).__aiter__()
+        while True:
+            try:
+                chunk = await asyncio.wait_for(gen.__anext__(), timeout=20)
+            except StopAsyncIteration:
+                break
+            except asyncio.TimeoutError:
+                yield ": keepalive\n\n"   # SSE comment — ignored by browser, resets nginx timer
+                continue
+            except Exception as e:
+                yield f"data: {json.dumps({'type': 'error', 'content': str(e)})}\n\n"
+                return
             try:
                 data = json.loads(chunk)
                 if data["type"] == "token":
@@ -464,6 +517,12 @@ async def stream_doc_gen(
         if not full_response.strip():
             yield f"data: {json.dumps({'type': 'error', 'content': 'No content was generated. Please try again.'})}\n\n"
             return
+
+        # Hard-enforce requested slide count BEFORE building the file
+        if fmt == "pptx":
+            slide_count = _extract_slide_count(prompt)
+            if slide_count:
+                full_response = _trim_to_slide_count(full_response, slide_count)
 
         # Build the file
         try:
