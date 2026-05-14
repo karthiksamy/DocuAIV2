@@ -604,6 +604,21 @@ _MOJIBAKE = {
 }
 
 
+_WORD_END_RE = re.compile(
+    r"(?:ing|tion|sion|ness|ment|ful|less|ous|ive|ary|ory|ent|ant|"
+    r"ance|ence|able|ible|ized|ised|ward|wise|ling|ding|ning|ring|"
+    r"sing|ting|ving|wing|ying|zing|ered|ened|ated|sted|nted|rned|"
+    r"lled|pped|tted|nned|mmed|rred|ssed|zed|ied|ued)$"
+)
+
+
+def _rejoin_broken_word(m: re.Match) -> str:
+    combined = m.group(1) + m.group(2)
+    if _WORD_END_RE.search(combined) and len(combined) <= 22:
+        return combined
+    return m.group(0)
+
+
 def normalize_text(text: str) -> str:
     """
     Stage 3: Clean and normalise text.
@@ -630,6 +645,7 @@ def normalize_text(text: str) -> str:
 
     text = text.replace("­", "")                        # soft hyphen
     text = re.sub(r"(\w)-\n(\w)", r"\1\2", text)            # hyphenated line-break
+    text = re.sub(r"([a-z]{4,})\n([a-z]{2,6})\b", _rejoin_broken_word, text)  # bare line-break mid-word
     text = re.sub(r"[^\S\n]+", " ", text)                   # collapse spaces/tabs
     text = re.sub(r"\n{3,}", "\n\n", text)                  # max 2 newlines
     text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", text)  # control chars

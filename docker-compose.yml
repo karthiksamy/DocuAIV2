@@ -349,7 +349,7 @@ services:
   # Start with: docker compose --profile localai up -d
   # Access at http://localhost:8080/v1
   svc-localai:
-    image: localai/localai:latest-aio-cpu
+    image: localai/localai:v2.24.2-aio-cpu
     container_name: docuai_svc_localai
     restart: unless-stopped
     ports:

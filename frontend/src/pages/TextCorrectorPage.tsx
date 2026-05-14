@@ -183,7 +183,14 @@ export default function TextCorrectorPage() {
   const { data: jobs = [], isLoading } = useQuery<TextCorrectionJob[]>(
     'text-corrector-jobs',
     () => textCorrectorApi.list().then(r => r.data),
-    { refetchInterval: 5000 }
+    {
+      refetchInterval: (data) => {
+        const active = data?.some(j =>
+          ['pending', 'extracting', 'correcting', 'exporting'].includes(j.status)
+        )
+        return active ? 5000 : false
+      },
+    }
   )
 
   const hasActive = jobs.some(j =>

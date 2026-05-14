@@ -58,6 +58,41 @@ Text to correct:
 _CHUNK_SIZE = 1200
 _MAX_TOKENS = 1200
 
+# ── Pre-LLM broken-word repair ────────────────────────────────────────────────
+# Fixes PDF extraction artifacts where words are split with a spurious space,
+# e.g. "determini ng" → "determining".  Uses word-ending detection so common
+# two-word phrases are not accidentally merged.
+
+_SHORT_WORDS = frozenset({
+    "a", "an", "as", "at", "be", "by", "do", "go", "he", "if", "in", "is",
+    "it", "me", "my", "no", "of", "on", "or", "so", "to", "up", "us", "we",
+    "and", "are", "but", "can", "did", "for", "get", "had", "has", "him",
+    "his", "how", "its", "let", "not", "now", "old", "one", "our", "out",
+    "put", "say", "see", "she", "the", "too", "two", "use", "was", "way",
+    "who", "you", "all", "any", "may", "own", "per", "set", "run", "try",
+    "far", "yet", "man", "new", "big", "few", "age", "bad",
+})
+
+_WORD_SUFFIX_RE = re.compile(
+    r"(?:ing|tion|sion|ness|ment|ful|less|ous|ive|ary|ory|ent|ant|"
+    r"ance|ence|able|ible|ized|ised|ward|wise|ling|ding|ning|ring|"
+    r"sing|ting|ving|wing|ying|zing|ered|ened|ated|sted|nted|rned|"
+    r"lled|pped|tted|nned|mmed|rred|ssed|zed|ied|ued)$"
+)
+
+
+def _fix_space_broken_words(text: str) -> str:
+    def _try_join(m: re.Match) -> str:
+        first, second = m.group(1), m.group(2)
+        if second in _SHORT_WORDS:
+            return m.group(0)
+        combined = first + second
+        if _WORD_SUFFIX_RE.search(combined) and len(combined) <= 22:
+            return combined
+        return m.group(0)
+
+    return re.sub(r"\b([a-z]{4,}) ([a-z]{2,6})\b", _try_join, text)
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 1. Text extraction
@@ -114,97 +149,123 @@ def _split_chunks(text: str) -> list[str]:
     return [c for c in chunks if c.strip()]
 
 
-async def _correct_chunk(client: httpx.AsyncClient, chunk: str) -> str:
-    """Call the dedicated Text Corrector backend for one chunk."""
-    backend = runtime_cfg.text_correction_backend
-    model = runtime_cfg.text_correction_model
-    host = runtime_cfg.text_correction_host
-    api_key = runtime_cfg.text_correction_api_key
-    prompt = _CORRECTION_PROMPT + chunk
+_TRANSIENT_ERRORS = (
+    httpx.ReadError,
+    httpx.ConnectError,
+    httpx.RemoteProtocolError,
+    httpx.TimeoutException,
+)
 
-    try:
-        if backend == "ollama":
-            ollama_host = host or settings.OLLAMA_HOST
-            ollama_model = model or runtime_cfg.default_model
-            r = await client.post(
-                f"{ollama_host}/api/generate",
-                json={
-                    "model": ollama_model,
-                    "prompt": prompt,
-                    "stream": False,
-                    "keep_alive": -1,
-                    "options": {
-                        "temperature": 0.0,
-                        "num_predict": _MAX_TOKENS,
-                        "num_ctx": runtime_cfg.llm_context_size,
-                    },
-                },
-                timeout=90,
-            )
-            if r.status_code != 200:
-                return chunk
-            body = r.json()
-            return body.get("response", "").strip() or chunk
+# Per-phase timeouts: fast connect, generous read for LLM inference
+_LLM_TIMEOUT = httpx.Timeout(connect=10.0, read=180.0, write=30.0, pool=10.0)
 
-        else:
-            # All OpenAI-compatible backends (vllm, anythingllm, localai, lmstudio, llamacpp)
-            if not host:
-                # Fall back to per-backend host if text_correction_host is not set
-                host_map = {
-                    "vllm": runtime_cfg.vllm_host,
-                    "anythingllm": runtime_cfg.anythingllm_host,
-                    "localai": runtime_cfg.localai_host,
-                    "lmstudio": runtime_cfg.lmstudio_host,
-                    "llamacpp": runtime_cfg.llamacpp_host,
-                }
-                host = host_map.get(backend, "")
-            if not host:
-                logger.warning("text_corrector: no host configured", backend=backend)
-                return chunk
-            if not model:
-                model_map = {
-                    "vllm": runtime_cfg.vllm_chat_model,
-                    "anythingllm": runtime_cfg.anythingllm_chat_model,
-                    "localai": runtime_cfg.localai_chat_model,
-                    "lmstudio": runtime_cfg.lmstudio_chat_model,
-                    "llamacpp": runtime_cfg.llamacpp_chat_model,
-                }
-                model = model_map.get(backend, "")
-            if not model:
-                logger.warning("text_corrector: no model configured", backend=backend)
-                return chunk
+_MAX_RETRIES = 2
 
-            if not api_key:
-                key_map = {
-                    "anythingllm": runtime_cfg.anythingllm_api_key,
-                    "localai": runtime_cfg.localai_api_key,
-                    "lmstudio": runtime_cfg.lmstudio_api_key,
-                }
-                api_key = key_map.get(backend, "")
 
-            path = "/chat/completions" if backend == "anythingllm" else "/v1/chat/completions"
-            headers = {"Content-Type": "application/json"}
-            if api_key:
-                headers["Authorization"] = f"Bearer {api_key}"
-            r = await client.post(
-                f"{host.rstrip('/')}{path}",
-                headers=headers,
-                json={
-                    "model": model,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "stream": False,
+async def _call_once(client: httpx.AsyncClient, backend: str, host: str, model: str,
+                     api_key: str, prompt: str) -> str:
+    """Single LLM call — raises on error, returns corrected text on success."""
+    if backend == "ollama":
+        r = await client.post(
+            f"{host}/api/generate",
+            json={
+                "model": model,
+                "prompt": prompt,
+                "stream": False,
+                "keep_alive": -1,
+                "options": {
                     "temperature": 0.0,
-                    "max_tokens": _MAX_TOKENS,
+                    "num_predict": _MAX_TOKENS,
+                    "num_ctx": runtime_cfg.llm_context_size,
                 },
-                timeout=90,
-            )
-            if r.status_code != 200:
-                return chunk
-            return r.json()["choices"][0]["message"]["content"].strip() or chunk
+            },
+            timeout=_LLM_TIMEOUT,
+        )
+        r.raise_for_status()
+        return r.json().get("response", "").strip()
+    else:
+        path = "/chat/completions" if backend == "anythingllm" else "/v1/chat/completions"
+        headers: dict[str, str] = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        r = await client.post(
+            f"{host.rstrip('/')}{path}",
+            headers=headers,
+            json={
+                "model": model,
+                "messages": [{"role": "user", "content": prompt}],
+                "stream": False,
+                "temperature": 0.0,
+                "max_tokens": _MAX_TOKENS,
+            },
+            timeout=_LLM_TIMEOUT,
+        )
+        r.raise_for_status()
+        return r.json()["choices"][0]["message"]["content"].strip()
 
-    except Exception as e:
-        logger.warning("text_corrector: chunk correction failed", error=repr(e))
+
+async def _correct_chunk(client: httpx.AsyncClient, chunk: str) -> str:
+    """Call the dedicated Text Corrector backend for one chunk, with retry on transient errors."""
+    backend = runtime_cfg.text_correction_backend
+    model   = runtime_cfg.text_correction_model
+    host    = runtime_cfg.text_correction_host
+    api_key = runtime_cfg.text_correction_api_key
+
+    # Resolve host / model / key from per-backend config if not explicitly set
+    if backend == "ollama":
+        host  = host  or settings.OLLAMA_HOST
+        model = model or runtime_cfg.default_model
+    else:
+        host_map = {
+            "vllm":        runtime_cfg.vllm_host,
+            "anythingllm": runtime_cfg.anythingllm_host,
+            "localai":     runtime_cfg.localai_host,
+            "lmstudio":    runtime_cfg.lmstudio_host,
+            "llamacpp":    runtime_cfg.llamacpp_host,
+        }
+        model_map = {
+            "vllm":        runtime_cfg.vllm_chat_model,
+            "anythingllm": runtime_cfg.anythingllm_chat_model,
+            "localai":     runtime_cfg.localai_chat_model,
+            "lmstudio":    runtime_cfg.lmstudio_chat_model,
+            "llamacpp":    runtime_cfg.llamacpp_chat_model,
+        }
+        key_map = {
+            "anythingllm": runtime_cfg.anythingllm_api_key,
+            "localai":     runtime_cfg.localai_api_key,
+            "lmstudio":    runtime_cfg.lmstudio_api_key,
+        }
+        host    = host    or host_map.get(backend,  "")
+        model   = model   or model_map.get(backend, "")
+        api_key = api_key or key_map.get(backend,   "")
+
+    if not host:
+        logger.warning("text_corrector: no host configured", backend=backend)
         return chunk
+    if not model:
+        logger.warning("text_corrector: no model configured", backend=backend)
+        return chunk
+
+    prompt = _CORRECTION_PROMPT + chunk
+    last_err: Exception | None = None
+
+    for attempt in range(1, _MAX_RETRIES + 2):  # 1, 2, 3 (up to MAX_RETRIES+1 attempts)
+        try:
+            result = await _call_once(client, backend, host, model, api_key, prompt)
+            return result or chunk
+        except _TRANSIENT_ERRORS as e:
+            last_err = e
+            if attempt <= _MAX_RETRIES:
+                wait = 2 ** attempt          # 2s, 4s
+                logger.warning("text_corrector: transient error, retrying",
+                               attempt=attempt, wait=wait, error=repr(e))
+                await asyncio.sleep(wait)
+        except Exception as e:
+            logger.warning("text_corrector: chunk correction failed", error=repr(e))
+            return chunk
+
+    logger.warning("text_corrector: gave up after retries", error=repr(last_err))
+    return chunk
 
 
 async def llm_correct(text: str) -> str:
@@ -217,7 +278,7 @@ async def llm_correct(text: str) -> str:
         async with sem:
             return await _correct_chunk(client, chunk)
 
-    async with httpx.AsyncClient(timeout=120) as client:
+    async with httpx.AsyncClient() as client:
         results = await asyncio.gather(*[_limited(client, c) for c in chunks])
 
     return "\n\n".join(results)
@@ -324,6 +385,9 @@ def run_pipeline(job_id: int, file_path: str, file_type: str,
     # 2. Normalise
     from app.services.document_processor import normalize_text
     normalised = normalize_text(raw_text)
+
+    # 2b. Pre-LLM: fix space-broken words ("determini ng" → "determining")
+    normalised = _fix_space_broken_words(normalised)
 
     # 3. LLM correction (only if enabled and text came from OCR)
     llm_applied = False
