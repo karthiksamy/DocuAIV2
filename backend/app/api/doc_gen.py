@@ -304,6 +304,7 @@ class DocGenRequest(BaseModel):
     model: Optional[str] = None
     attachment_text: Optional[str] = None  # text extracted from a user-uploaded file
     attachment_name: Optional[str] = None  # original filename for display in the context block
+    pptx_template: Optional[str] = None   # one of the PPTX_TEMPLATES keys (pptx only)
 
 
 class HistoryResponse(BaseModel):
@@ -465,6 +466,7 @@ async def stream_doc_gen(
                 content=full_response,
                 fmt=fmt,
                 title=title,
+                pptx_template=request.pptx_template or "dark_purple",
             )
             b64 = base64.b64encode(file_bytes).decode("utf-8")
 

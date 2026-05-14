@@ -96,6 +96,25 @@ const FORMATS: FormatCard[] = [
 
 const FORMAT_MAP = Object.fromEntries(FORMATS.map(f => [f.key, f]))
 
+// ── PPTX template definitions ─────────────────────────────────────────────────
+
+interface PptxTemplate {
+  key: string
+  name: string
+  bg: string        // slide background preview color
+  accent: string    // accent strip color
+  text: string      // text color
+}
+
+const PPTX_TEMPLATES: PptxTemplate[] = [
+  { key: 'dark_purple',    name: 'Executive Dark',  bg: '#0D0F1A', accent: '#7C6AF5', text: '#E8E9F0' },
+  { key: 'corporate_blue', name: 'Corporate Blue',  bg: '#0D1F3C', accent: '#2563EB', text: '#E2E8F0' },
+  { key: 'clean_light',    name: 'Clean Light',     bg: '#F4F5F7', accent: '#7C6AF5', text: '#1A1A2E' },
+  { key: 'ocean_teal',     name: 'Ocean Teal',      bg: '#0F2537', accent: '#0EA5E9', text: '#E0F2FE' },
+  { key: 'forest_green',   name: 'Forest Green',    bg: '#0F2A0F', accent: '#22C55E', text: '#F0FDF4' },
+  { key: 'crimson_pro',    name: 'Crimson Pro',     bg: '#1F0F0F', accent: '#EF4444', text: '#FEF2F2' },
+]
+
 // ── Helper: trigger browser download from base64 ─────────────────────────────
 
 function triggerDownload(b64: string, mime: string, filename: string) {
@@ -291,6 +310,7 @@ export default function DocGenPage() {
   const [responseMs, setResponseMs]         = useState(0)
   const [attachment, setAttachment]         = useState<AttachmentFile | null>(null)
   const [uploadingFile, setUploadingFile]   = useState(false)
+  const [selectedTemplate, setSelectedTemplate] = useState('dark_purple')
 
   const abortRef    = useRef<AbortController | null>(null)
   const previewRef  = useRef<HTMLDivElement>(null)
@@ -346,6 +366,7 @@ export default function DocGenPage() {
         format: selectedFormat,
         attachment_text: attachment?.text,
         attachment_name: attachment?.name,
+        pptx_template: selectedFormat === 'pptx' ? selectedTemplate : undefined,
       },
       (data) => {
         setDetectedFormat(data.format)
@@ -477,11 +498,61 @@ export default function DocGenPage() {
               <FormatSelector selected={selectedFormat} onSelect={setSelectedFormat} />
             </section>
 
+            {/* PPTX template picker — only visible when PowerPoint is selected */}
+            {selectedFormat === 'pptx' && (
+              <section>
+                <p className="text-xs font-semibold uppercase tracking-wider mb-3"
+                  style={{ color: 'var(--text-muted)' }}>
+                  2. Choose a slide theme
+                </p>
+                <div className="grid grid-cols-3 gap-3 sm:grid-cols-6">
+                  {PPTX_TEMPLATES.map(tpl => {
+                    const active = selectedTemplate === tpl.key
+                    return (
+                      <button
+                        key={tpl.key}
+                        onClick={() => setSelectedTemplate(tpl.key)}
+                        className="flex flex-col items-center gap-2 p-2 rounded-xl border-2 transition-all duration-150"
+                        style={{
+                          borderColor: active ? tpl.accent : 'var(--border-subtle)',
+                          background: active ? `${tpl.accent}18` : 'var(--bg-surface)',
+                        }}
+                        title={tpl.name}
+                      >
+                        {/* Mini slide preview */}
+                        <div
+                          className="w-full rounded-md overflow-hidden flex flex-col gap-0"
+                          style={{
+                            background: tpl.bg,
+                            aspectRatio: '16/9',
+                            border: `1px solid ${active ? tpl.accent : 'rgba(255,255,255,0.08)'}`,
+                          }}
+                        >
+                          {/* Accent strip */}
+                          <div style={{ height: 3, background: tpl.accent, flexShrink: 0 }} />
+                          {/* Mock title */}
+                          <div className="flex-1 flex flex-col justify-center px-1.5 gap-1">
+                            <div style={{ height: 3, width: '70%', background: tpl.text, opacity: 0.9, borderRadius: 2 }} />
+                            <div style={{ height: 2, width: '50%', background: tpl.text, opacity: 0.4, borderRadius: 2 }} />
+                            <div style={{ height: 2, width: '60%', background: tpl.text, opacity: 0.4, borderRadius: 2 }} />
+                          </div>
+                        </div>
+                        <span className="text-xs leading-tight text-center"
+                          style={{ color: active ? tpl.accent : 'var(--text-muted)', fontWeight: active ? 600 : 400 }}>
+                          {tpl.name}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </section>
+            )}
+
             {/* File upload */}
             <section>
               <p className="text-xs font-semibold uppercase tracking-wider mb-3"
                 style={{ color: 'var(--text-muted)' }}>
-                2. Upload a reference document <span className="font-normal normal-case">(optional)</span>
+                {selectedFormat === 'pptx' ? '3' : '2'}. Upload a reference document <span className="font-normal normal-case">(optional)</span>
               </p>
               <input
                 ref={fileInputRef}
@@ -534,7 +605,9 @@ export default function DocGenPage() {
               <section>
                 <p className="text-xs font-semibold uppercase tracking-wider mb-3"
                   style={{ color: 'var(--text-muted)' }}>
-                  {attachment ? '3. Describe what to generate from this document' : 'Quick start'}
+                  {attachment
+                    ? `${selectedFormat === 'pptx' ? '4' : '3'}. Describe what to generate from this document`
+                    : 'Quick start'}
                 </p>
                 <div className="grid gap-2 sm:grid-cols-1">
                   {(FORMAT_MAP[selectedFormat]?.examples || []).map((ex, i) => (
@@ -563,7 +636,9 @@ export default function DocGenPage() {
             <section>
               <p className="text-xs font-semibold uppercase tracking-wider mb-3"
                 style={{ color: 'var(--text-muted)' }}>
-                {attachment ? '3. Your instruction' : '3. Describe what you want'}
+                {attachment
+                  ? `${selectedFormat === 'pptx' ? '4' : '3'}. Your instruction`
+                  : `${selectedFormat === 'pptx' ? '4' : '3'}. Describe what you want`}
               </p>
               <div className="rounded-xl overflow-hidden" style={{ border: '1px solid var(--border-subtle)', background: 'var(--bg-surface)' }}>
                 <textarea

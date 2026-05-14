@@ -316,7 +316,7 @@ export const docGenApi = {
 }
 
 export const streamDocGen = (
-  payload: { prompt: string; format?: string; model?: string; attachment_text?: string; attachment_name?: string },
+  payload: { prompt: string; format?: string; model?: string; attachment_text?: string; attachment_name?: string; pptx_template?: string },
   onStart: (data: { format: string; title: string }) => void,
   onToken: (token: string) => void,
   onBuildingFile: (format: string) => void,

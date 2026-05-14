@@ -22,6 +22,70 @@ BRAND_MUTED    = "8B8FA8"
 BRAND_SUCCESS  = "34D399"
 BRAND_WARNING  = "FBBF24"
 
+# ── PPTX Theme Templates ───────────────────────────────────────────────────────
+PPTX_TEMPLATES: dict = {
+    "dark_purple": {
+        "name": "Executive Dark",
+        "bg_title": "0D0F1A",
+        "bg_slide": "131629",
+        "accent":   "7C6AF5",
+        "text":     "E8E9F0",
+        "muted":    "8B8FA8",
+        "subhead":  "7C6AF5",
+        "code":     "34D399",
+    },
+    "corporate_blue": {
+        "name": "Corporate Blue",
+        "bg_title": "0A1628",
+        "bg_slide": "0D1F3C",
+        "accent":   "2563EB",
+        "text":     "E2E8F0",
+        "muted":    "94A3B8",
+        "subhead":  "60A5FA",
+        "code":     "34D399",
+    },
+    "clean_light": {
+        "name": "Clean Light",
+        "bg_title": "FFFFFF",
+        "bg_slide": "F4F5F7",
+        "accent":   "7C6AF5",
+        "text":     "1A1A2E",
+        "muted":    "6B7280",
+        "subhead":  "7C6AF5",
+        "code":     "059669",
+    },
+    "ocean_teal": {
+        "name": "Ocean Teal",
+        "bg_title": "0B1E2D",
+        "bg_slide": "0F2537",
+        "accent":   "0EA5E9",
+        "text":     "E0F2FE",
+        "muted":    "7DD3FC",
+        "subhead":  "38BDF8",
+        "code":     "34D399",
+    },
+    "forest_green": {
+        "name": "Forest Green",
+        "bg_title": "0A1F0A",
+        "bg_slide": "0F2A0F",
+        "accent":   "22C55E",
+        "text":     "F0FDF4",
+        "muted":    "86EFAC",
+        "subhead":  "4ADE80",
+        "code":     "FCD34D",
+    },
+    "crimson_pro": {
+        "name": "Crimson Pro",
+        "bg_title": "1A0808",
+        "bg_slide": "1F0F0F",
+        "accent":   "EF4444",
+        "text":     "FEF2F2",
+        "muted":    "FCA5A5",
+        "subhead":  "F87171",
+        "code":     "34D399",
+    },
+}
+
 # ── Markdown parser helpers ───────────────────────────────────────────────────
 
 def parse_markdown(text: str) -> List[Dict]:
@@ -246,29 +310,48 @@ def generate_docx(content: str, title: str = "Document", author: str = "DocuAI")
 
 # ── PPTX Generator ────────────────────────────────────────────────────────────
 
-def generate_pptx(content: str, title: str = "Presentation", author: str = "DocuAI") -> bytes:
+def _darken_or_lighten(hex_color: str, delta: int) -> str:
+    """Shift each RGB channel by delta (positive = lighter, negative = darker). Clamps 0-255."""
+    h = hex_color.lstrip("#")
+    r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    r = max(0, min(255, r + delta))
+    g = max(0, min(255, g + delta))
+    b = max(0, min(255, b + delta))
+    return f"{r:02X}{g:02X}{b:02X}"
+
+
+def generate_pptx(content: str, title: str = "Presentation", author: str = "DocuAI",
+                   template: str = "dark_purple") -> bytes:
     from pptx import Presentation
-    from pptx.util import Inches, Pt, Emu
+    from pptx.util import Inches, Pt
     from pptx.dml.color import RGBColor as PptxRGB
     from pptx.enum.text import PP_ALIGN
 
-    prs    = Presentation()
+    theme = PPTX_TEMPLATES.get(template, PPTX_TEMPLATES["dark_purple"])
+    T_BG_TITLE  = theme["bg_title"]
+    T_BG_SLIDE  = theme["bg_slide"]
+    T_ACCENT    = theme["accent"]
+    T_TEXT      = theme["text"]
+    T_MUTED     = theme["muted"]
+    T_SUBHEAD   = theme["subhead"]
+    T_CODE      = theme["code"]
+    # table alternating rows — derive from slide bg
+    T_ROW_ODD   = _darken_or_lighten(T_BG_SLIDE, -10)
+    T_ROW_EVEN  = _darken_or_lighten(T_BG_SLIDE, 8)
+
+    prs = Presentation()
     blocks = parse_markdown(content)
     doc_title = extract_title(blocks, title)
 
     prs.slide_width  = Inches(13.33)
     prs.slide_height = Inches(7.5)
-
     W = prs.slide_width
-    H = prs.slide_height
 
     def hex_rgb(h: str) -> PptxRGB:
         h = h.lstrip("#")
         return PptxRGB(int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
 
     def add_bg(slide, color_hex: str):
-        from pptx.oxml.ns import qn
-        import lxml.etree as etree
         bg = slide.background
         fill = bg.fill
         fill.solid()
@@ -291,37 +374,32 @@ def generate_pptx(content: str, title: str = "Presentation", author: str = "Docu
     # ── Slide 1: Title slide ──────────────────────────────────────────────────
     blank_layout = prs.slide_layouts[6]
     slide = prs.slides.add_slide(blank_layout)
-    add_bg(slide, BRAND_DARK)
+    add_bg(slide, T_BG_TITLE)
 
-    # Purple accent bar
     bar = slide.shapes.add_shape(1, 0, Inches(3.2), W, Inches(0.06))
-    bar.fill.solid(); bar.fill.fore_color.rgb = hex_rgb(BRAND_PURPLE)
+    bar.fill.solid(); bar.fill.fore_color.rgb = hex_rgb(T_ACCENT)
     bar.line.fill.background()
 
     add_textbox(slide, doc_title, Inches(1), Inches(1.5), Inches(11.33), Inches(2.5),
-                size=40, bold=True, color=BRAND_TEXT, align=PP_ALIGN.CENTER)
+                size=40, bold=True, color=T_TEXT, align=PP_ALIGN.CENTER)
     add_textbox(slide, f"Generated by DocuAI  ·  {datetime.now().strftime('%B %d, %Y')}",
                 Inches(1), Inches(4.5), Inches(11.33), Inches(0.8),
-                size=16, color=BRAND_MUTED, align=PP_ALIGN.CENTER)
+                size=16, color=T_MUTED, align=PP_ALIGN.CENTER)
 
     # ── Build slides from content ─────────────────────────────────────────────
-    # Group blocks into slides: only H2 starts a new slide.
-    # H3 becomes a styled sub-heading bullet within the current slide (not a new slide).
-    # Items are stored as {"kind": "bullet"|"subhead"|"numbered"|"paragraph", "text": str}
     slides_data: List[Dict] = []
     current: Dict = {"heading": doc_title, "items": [], "table": None, "code": None}
 
     for block in blocks:
         t = block.get("type")
         if t == "h1":
-            continue   # already used as title
+            continue
         elif t == "h2":
             if current["items"] or current["table"] or current["code"]:
                 slides_data.append(current)
             current = {"heading": strip_markdown_inline(block["text"]),
                        "items": [], "table": None, "code": None}
         elif t == "h3":
-            # Sub-heading within current slide — NOT a new slide
             current["items"].append({"kind": "subhead", "text": strip_markdown_inline(block["text"])})
         elif t in ("bullet", "numbered", "paragraph"):
             current["items"].append({"kind": t, "text": block["text"]})
@@ -336,30 +414,25 @@ def generate_pptx(content: str, title: str = "Presentation", author: str = "Docu
     # Render each slide
     for s_idx, slide_data in enumerate(slides_data):
         slide = prs.slides.add_slide(blank_layout)
-        add_bg(slide, BRAND_SURFACE)
+        add_bg(slide, T_BG_SLIDE)
 
-        # Slide number strip
         strip = slide.shapes.add_shape(1, 0, 0, W, Inches(0.08))
-        strip.fill.solid(); strip.fill.fore_color.rgb = hex_rgb(BRAND_PURPLE)
+        strip.fill.solid(); strip.fill.fore_color.rgb = hex_rgb(T_ACCENT)
         strip.line.fill.background()
 
-        # Heading
         add_textbox(slide, slide_data["heading"],
                     Inches(0.6), Inches(0.15), Inches(11.5), Inches(0.9),
-                    size=26, bold=True, color=BRAND_TEXT)
+                    size=26, bold=True, color=T_TEXT)
 
-        # Divider line
         line = slide.shapes.add_shape(1, Inches(0.6), Inches(1.1), Inches(11.5), Inches(0.02))
-        line.fill.solid(); line.fill.fore_color.rgb = hex_rgb(BRAND_PURPLE)
+        line.fill.solid(); line.fill.fore_color.rgb = hex_rgb(T_ACCENT)
         line.line.fill.background()
 
         content_top = Inches(1.2)
 
-        # Table slide
         if slide_data["table"]:
             rows = slide_data["table"]
             if rows:
-                from pptx.util import Inches as I
                 cols = max(len(r) for r in rows)
                 tbl_shape = slide.shapes.add_table(
                     len(rows), cols, Inches(0.5), content_top,
@@ -378,13 +451,12 @@ def generate_pptx(content: str, title: str = "Presentation", author: str = "Docu
                         if r_idx == 0:
                             run.font.color.rgb = hex_rgb("FFFFFF")
                             cell.fill.solid()
-                            cell.fill.fore_color.rgb = hex_rgb(BRAND_PURPLE)
+                            cell.fill.fore_color.rgb = hex_rgb(T_ACCENT)
                         else:
-                            run.font.color.rgb = hex_rgb(BRAND_TEXT)
+                            run.font.color.rgb = hex_rgb(T_TEXT)
                             cell.fill.solid()
-                            cell.fill.fore_color.rgb = hex_rgb("1A1D2E" if r_idx % 2 else "212438")
+                            cell.fill.fore_color.rgb = hex_rgb(T_ROW_ODD if r_idx % 2 else T_ROW_EVEN)
 
-        # Bullet points / sub-headings
         elif slide_data["items"]:
             items = slide_data["items"][:12]
             txBox = slide.shapes.add_textbox(Inches(0.7), content_top, Inches(11.6), Inches(5.8))
@@ -399,13 +471,12 @@ def generate_pptx(content: str, title: str = "Presentation", author: str = "Docu
                     run.text = f"  ▪  {item['text']}"
                     run.font.size = Pt(15)
                     run.font.bold = True
-                    run.font.color.rgb = hex_rgb(BRAND_PURPLE)
+                    run.font.color.rgb = hex_rgb(T_SUBHEAD)
                 else:
                     run.text = f"▸  {strip_markdown_inline(item['text'])}"
                     run.font.size = Pt(17)
-                    run.font.color.rgb = hex_rgb(BRAND_TEXT)
+                    run.font.color.rgb = hex_rgb(T_TEXT)
 
-        # Code block
         elif slide_data["code"]:
             code_box = slide.shapes.add_textbox(Inches(0.5), content_top, Inches(12.3), Inches(5))
             tf = code_box.text_frame
@@ -415,15 +486,13 @@ def generate_pptx(content: str, title: str = "Presentation", author: str = "Docu
             run = p.runs[0]
             run.font.name = "Courier New"
             run.font.size = Pt(12)
-            run.font.color.rgb = hex_rgb(BRAND_SUCCESS)
-            # Dark background
+            run.font.color.rgb = hex_rgb(T_CODE)
             code_box.fill.solid()
             code_box.fill.fore_color.rgb = hex_rgb("0D0F1A")
 
-        # Slide number
         add_textbox(slide, str(s_idx + 2),
                     Inches(12.5), Inches(7.1), Inches(0.5), Inches(0.3),
-                    size=11, color=BRAND_MUTED, align=PP_ALIGN.RIGHT)
+                    size=11, color=T_MUTED, align=PP_ALIGN.RIGHT)
 
     buf = io.BytesIO()
     prs.save(buf)
@@ -739,7 +808,8 @@ EXPORT_FORMATS = {
 }
 
 
-def generate_document(content: str, fmt: str, title: str = "Document") -> Tuple[bytes, str, str]:
+def generate_document(content: str, fmt: str, title: str = "Document",
+                       pptx_template: str = "dark_purple") -> Tuple[bytes, str, str]:
     """
     Generate a document from markdown content.
 
@@ -754,5 +824,8 @@ def generate_document(content: str, fmt: str, title: str = "Document") -> Tuple[
     safe_title = re.sub(r'[^\w\s-]', '', title)[:50].strip().replace(" ", "_")
     filename = f"{safe_title}_{datetime.now().strftime('%Y%m%d_%H%M%S')}{meta['ext']}"
 
-    file_bytes = meta["fn"](content, title=title)
+    if fmt == "pptx":
+        file_bytes = generate_pptx(content, title=title, template=pptx_template)
+    else:
+        file_bytes = meta["fn"](content, title=title)
     return file_bytes, meta["mime"], filename
