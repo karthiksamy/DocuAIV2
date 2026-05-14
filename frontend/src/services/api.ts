@@ -143,17 +143,27 @@ export const streamLetter = (
         signal: abortController.signal,
       })
     } catch (err: any) {
-      if (err.name === 'AbortError') return
-      onError(String(err))
+      if (err.name === 'AbortError' || abortController.signal.aborted) return
+      onError('Connection failed — is the server running?')
       return
     }
 
     if (!response.ok) {
-      onError(`Request failed: ${response.statusText}`)
+      try {
+        const body = await response.json()
+        onError(body?.detail || `Request failed (${response.status})`)
+      } catch {
+        onError(`Request failed (${response.status} ${response.statusText})`)
+      }
       return
     }
 
-    const reader = response.body!.getReader()
+    if (!response.body) {
+      onError('Server returned an empty response')
+      return
+    }
+
+    const reader = response.body.getReader()
     const decoder = new TextDecoder()
     let sessionId: number | undefined
     let responseTimeMs = 0
@@ -175,7 +185,7 @@ export const streamLetter = (
         } else if (data.type === 'error') {
           onError(data.content)
         }
-      } catch { /* ignore parse errors */ }
+      } catch { /* ignore parse errors on incomplete chunks */ }
     }
 
     try {
@@ -191,10 +201,14 @@ export const streamLetter = (
       if (!doneFired) onDone({ session_id: sessionId, response_time_ms: responseTimeMs })
     } catch (err: any) {
       if (err.name !== 'AbortError' && !abortController.signal.aborted) {
-        onError(String(err))
+        onError('Stream interrupted — the server may have closed the connection')
       }
     }
-  })()
+  })().catch(err => {
+    if (err.name !== 'AbortError' && !abortController.signal.aborted) {
+      onError('Unexpected error: ' + String(err))
+    }
+  })
 
   return abortController
 }
@@ -341,17 +355,27 @@ export const streamDocGen = (
         signal: abortController.signal,
       })
     } catch (err: any) {
-      if (err.name === 'AbortError') return
-      onError(String(err))
+      if (err.name === 'AbortError' || abortController.signal.aborted) return
+      onError('Connection failed — is the server running?')
       return
     }
 
     if (!response.ok) {
-      onError(`Request failed: ${response.statusText}`)
+      try {
+        const body = await response.json()
+        onError(body?.detail || `Request failed (${response.status})`)
+      } catch {
+        onError(`Request failed (${response.status} ${response.statusText})`)
+      }
       return
     }
 
-    const reader = response.body!.getReader()
+    if (!response.body) {
+      onError('Server returned an empty response')
+      return
+    }
+
+    const reader = response.body.getReader()
     const decoder = new TextDecoder()
     let buffer = ''
     let doneFired = false
@@ -374,7 +398,7 @@ export const streamDocGen = (
         } else if (data.type === 'error') {
           onError(data.content)
         }
-      } catch { /* ignore parse errors */ }
+      } catch { /* ignore parse errors on incomplete chunks */ }
     }
 
     try {
@@ -390,10 +414,14 @@ export const streamDocGen = (
       if (!doneFired) onDone({ response_time_ms: 0 })
     } catch (err: any) {
       if (err.name !== 'AbortError' && !abortController.signal.aborted) {
-        onError(String(err))
+        onError('Stream interrupted — the server may have closed the connection')
       }
     }
-  })()
+  })().catch(err => {
+    if (err.name !== 'AbortError' && !abortController.signal.aborted) {
+      onError('Unexpected error: ' + String(err))
+    }
+  })
 
   return abortController
 }
@@ -437,17 +465,27 @@ export const streamChat = (
         signal: abortController.signal,
       })
     } catch (err: any) {
-      if (err.name === 'AbortError') return
-      onError(String(err))
+      if (err.name === 'AbortError' || abortController.signal.aborted) return
+      onError('Connection failed — is the server running?')
       return
     }
 
     if (!response.ok) {
-      onError(`Request failed: ${response.statusText}`)
+      try {
+        const body = await response.json()
+        onError(body?.detail || `Request failed (${response.status})`)
+      } catch {
+        onError(`Request failed (${response.status} ${response.statusText})`)
+      }
       return
     }
 
-    const reader = response.body!.getReader()
+    if (!response.body) {
+      onError('Server returned an empty response')
+      return
+    }
+
+    const reader = response.body.getReader()
     const decoder = new TextDecoder()
     let sessionId: number | undefined
     let sources: any[] = []
@@ -498,10 +536,14 @@ export const streamChat = (
       if (!doneFired) onDone({ sources, session_id: sessionId, response_time_ms: responseTimeMs })
     } catch (err: any) {
       if (err.name !== 'AbortError' && !abortController.signal.aborted) {
-        onError(String(err))
+        onError('Stream interrupted — the server may have closed the connection')
       }
     }
-  })()
+  })().catch(err => {
+    if (err.name !== 'AbortError' && !abortController.signal.aborted) {
+      onError('Unexpected error: ' + String(err))
+    }
+  })
 
   return abortController
 }

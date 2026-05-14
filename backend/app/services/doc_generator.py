@@ -458,23 +458,29 @@ def generate_pptx(content: str, title: str = "Presentation", author: str = "Docu
                             cell.fill.fore_color.rgb = hex_rgb(T_ROW_ODD if r_idx % 2 else T_ROW_EVEN)
 
         elif slide_data["items"]:
-            items = slide_data["items"][:12]
-            txBox = slide.shapes.add_textbox(Inches(0.7), content_top, Inches(11.6), Inches(5.8))
+            items = slide_data["items"][:20]
+            txBox = slide.shapes.add_textbox(Inches(0.7), content_top, Inches(11.6), Inches(6.0))
             tf = txBox.text_frame
             tf.word_wrap = True
             for b_idx, item in enumerate(items):
                 p = tf.paragraphs[0] if b_idx == 0 else tf.add_paragraph()
                 p.level = 0
-                p.space_before = Pt(4 if item["kind"] == "subhead" else 6)
                 run = p.add_run()
                 if item["kind"] == "subhead":
+                    p.space_before = Pt(6)
                     run.text = f"  ▪  {item['text']}"
-                    run.font.size = Pt(15)
+                    run.font.size = Pt(13)
                     run.font.bold = True
                     run.font.color.rgb = hex_rgb(T_SUBHEAD)
+                elif item["kind"] == "paragraph":
+                    p.space_before = Pt(3)
+                    run.text = f"    {strip_markdown_inline(item['text'])}"
+                    run.font.size = Pt(12)
+                    run.font.color.rgb = hex_rgb(T_MUTED)
                 else:
+                    p.space_before = Pt(3)
                     run.text = f"▸  {strip_markdown_inline(item['text'])}"
-                    run.font.size = Pt(17)
+                    run.font.size = Pt(13)
                     run.font.color.rgb = hex_rgb(T_TEXT)
 
         elif slide_data["code"]:

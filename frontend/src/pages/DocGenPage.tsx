@@ -395,7 +395,7 @@ export default function DocGenPage() {
         setGenState('error')
       },
     )
-  }, [prompt, selectedFormat, genState])
+  }, [prompt, selectedFormat, genState, attachment, selectedTemplate])
 
   const handleStop = () => {
     abortRef.current?.abort()

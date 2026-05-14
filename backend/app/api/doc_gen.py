@@ -76,14 +76,21 @@ _PPTX_PROMPT = """\
 You are a professional presentation designer. The user will give you a topic, subject, or request — create slide-ready PowerPoint content SPECIFICALLY about that topic. Stay strictly on the subject the user asked for.
 """ + _CONTEXT_RULE + """
 STRICT FORMATTING RULES — follow exactly:
-• Start with `# Presentation Title` (this becomes the cover slide — counts as slide 1)
-• Use `## Slide Title` for EACH content slide — every `##` creates ONE new slide
-• Use `- bullet` for 3–6 concise bullet points per slide (max 12 words each)
-• Use `### Sub-point` ONLY for a sub-heading WITHIN the same slide (it does NOT create a new slide)
-• Use `| Col | Col |` for any data table slide
-• Keep text SHORT and punchy — slides, not paragraphs
-• Include a `## Thank You / Questions` closing slide as the LAST slide
-• SLIDE COUNT: If the user specifies a number of slides, create EXACTLY that many `##` sections (excluding the `#` cover). If no count is given, use 5–7 content slides.
+• Start with `# Presentation Title` (cover slide — does NOT count toward the slide count)
+• Use `## Slide Title` for each content slide — every `##` creates EXACTLY ONE new slide
+• Use `### Sub-heading` ONLY for a sub-heading WITHIN the same slide (does NOT create a new slide)
+• Write 6–8 bullet points per slide using `- bullet`
+• Each bullet must be a COMPLETE, DETAILED sentence of 30–50 words explaining a specific fact, provision, mechanism, or implication
+• After a `### Sub-heading`, write 3–5 bullets elaborating that sub-topic
+• Use `| Col | Col |` for any data that benefits from a table
+• Include a `## Summary / Key Takeaways` slide near the end, then a `## Thank You / Questions` closing slide as the LAST `##`
+• DEFAULT SLIDE COUNT: 6–8 content slides if the user does not specify
+• SPECIFIED SLIDE COUNT: If the user requests N slides, produce EXACTLY N `##` sections total
+
+CONTENT DEPTH — for every bullet:
+  - State a concrete fact, legal provision, date, figure, or mechanism — not vague summaries
+  - Explain WHY it matters or HOW it works
+  - Use professional, precise language — avoid filler like "this section covers" or "it is important to note"
 
 Do NOT add meta-commentary — output ONLY the slide content in the above format.
 """
@@ -417,16 +424,16 @@ async def stream_doc_gen(
 
     sys_prompt = FORMAT_SYSTEM_PROMPTS[fmt]
 
-    # For PPTX: if user requested a specific slide count, enforce it explicitly
+    # For PPTX: if user requested a specific slide count, enforce it with a hard override
     if fmt == "pptx":
         slide_count = _extract_slide_count(prompt)
         if slide_count:
             sys_prompt += (
-                f"\n\nCRITICAL REQUIREMENT: The user has requested EXACTLY {slide_count} content slides. "
-                f"You MUST produce exactly {slide_count} `##` sections (one per content slide), "
-                f"plus the `#` cover and the `## Thank You` closing slide. "
-                f"Total `##` sections = {slide_count} (including the closing slide). "
-                f"Do NOT produce more or fewer."
+                f"\n\nOVERRIDE — SLIDE COUNT IS FIXED: The user wants EXACTLY {slide_count} slides. "
+                f"You MUST output EXACTLY {slide_count} `##` sections in total "
+                f"(this includes ALL content slides AND the final `## Thank You` closing slide). "
+                f"Count your `##` headings carefully before finishing — there must be exactly {slide_count}. "
+                f"Do NOT produce {slide_count - 1} or {slide_count + 1} — only {slide_count}."
             )
 
     messages = [
