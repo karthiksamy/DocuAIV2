@@ -76,14 +76,14 @@ _PPTX_PROMPT = """\
 You are a professional presentation designer. The user will give you a topic, subject, or request — create slide-ready PowerPoint content SPECIFICALLY about that topic. Stay strictly on the subject the user asked for.
 """ + _CONTEXT_RULE + """
 STRICT FORMATTING RULES — follow exactly:
-• Start with `# Presentation Title` (slide 1 / cover)
-• Use `## Slide Title` for each new slide (these become individual slides)
-• Use `- bullet` for 3–6 concise bullet points per slide (max 10 words each)
-• Use `### Sub-point` sparingly for nested detail under a bullet
+• Start with `# Presentation Title` (this becomes the cover slide — counts as slide 1)
+• Use `## Slide Title` for EACH content slide — every `##` creates ONE new slide
+• Use `- bullet` for 3–6 concise bullet points per slide (max 12 words each)
+• Use `### Sub-point` ONLY for a sub-heading WITHIN the same slide (it does NOT create a new slide)
 • Use `| Col | Col |` for any data table slide
-• Keep text SHORT and punchy — this is for slides, not paragraphs
-• Include a `## Thank You / Questions` closing slide
-• Aim for 8–15 slides total
+• Keep text SHORT and punchy — slides, not paragraphs
+• Include a `## Thank You / Questions` closing slide as the LAST slide
+• SLIDE COUNT: If the user specifies a number of slides, create EXACTLY that many `##` sections (excluding the `#` cover). If no count is given, use 5–7 content slides.
 
 Do NOT add meta-commentary — output ONLY the slide content in the above format.
 """
@@ -140,6 +140,23 @@ _FORMAT_KEYWORDS = {
     "docx": ["word", "docx", ".doc", "word document", "word doc", "ms word",
              "report", "document", "brief", "letter", "memo"],
 }
+
+def _extract_slide_count(prompt: str) -> Optional[int]:
+    """Return the explicit slide count if the user specified one (e.g. '5 slides')."""
+    match = re.search(r'\b(\d+)\s*(?:slides?|slids?)\b', prompt, re.IGNORECASE)
+    if match:
+        n = int(match.group(1))
+        return n if 2 <= n <= 50 else None
+    _words = {
+        "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
+        "eight": 8, "nine": 9, "ten": 10, "twelve": 12, "fifteen": 15, "twenty": 20,
+    }
+    lower = prompt.lower()
+    for word, num in _words.items():
+        if f"{word} slide" in lower:
+            return num
+    return None
+
 
 def _detect_format(prompt: str) -> str:
     lower = prompt.lower()
@@ -283,8 +300,10 @@ async def _stream_gen(
 
 class DocGenRequest(BaseModel):
     prompt: str
-    format: Optional[str] = None   # docx | pptx | xlsx | pdf  (auto-detected if None)
+    format: Optional[str] = None          # docx | pptx | xlsx | pdf  (auto-detected if None)
     model: Optional[str] = None
+    attachment_text: Optional[str] = None  # text extracted from a user-uploaded file
+    attachment_name: Optional[str] = None  # original filename for display in the context block
 
 
 class HistoryResponse(BaseModel):
@@ -374,18 +393,41 @@ async def stream_doc_gen(
     model  = request.model or runtime_cfg.default_model
     prompt = request.prompt
 
-    # Retrieve relevant chunks from local storage (docs + crawled pages)
-    local_context = await _fetch_local_context(prompt, current_user.id)
+    # Prefer a directly-uploaded file over RAG search
+    if request.attachment_text and request.attachment_text.strip():
+        fname = request.attachment_name or "uploaded document"
+        local_context = (
+            f"\n---CONTEXT START---\n"
+            f"=== UPLOADED DOCUMENT: {fname} ===\n"
+            f"{request.attachment_text.strip()[:14000]}\n"
+            f"---CONTEXT END---"
+        )
+    else:
+        # Fall back to RAG search from indexed documents
+        local_context = await _fetch_local_context(prompt, current_user.id)
 
     user_content = prompt
     if local_context:
         user_content = (
             f"{prompt}\n\n"
-            f"Use ONLY the following local source material to write the document:\n"
+            f"Use ONLY the following source material to write the document:\n"
             f"{local_context}"
         )
 
     sys_prompt = FORMAT_SYSTEM_PROMPTS[fmt]
+
+    # For PPTX: if user requested a specific slide count, enforce it explicitly
+    if fmt == "pptx":
+        slide_count = _extract_slide_count(prompt)
+        if slide_count:
+            sys_prompt += (
+                f"\n\nCRITICAL REQUIREMENT: The user has requested EXACTLY {slide_count} content slides. "
+                f"You MUST produce exactly {slide_count} `##` sections (one per content slide), "
+                f"plus the `#` cover and the `## Thank You` closing slide. "
+                f"Total `##` sections = {slide_count} (including the closing slide). "
+                f"Do NOT produce more or fewer."
+            )
+
     messages = [
         {"role": "system", "content": sys_prompt},
         {"role": "user",   "content": user_content},

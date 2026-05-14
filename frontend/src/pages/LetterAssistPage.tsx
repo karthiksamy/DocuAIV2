@@ -6,7 +6,7 @@ import remarkGfm from 'remark-gfm'
 import {
   Send, Plus, Trash2, Bot, User, Loader2, Copy, Mail,
   FileUp, X as XIcon, Square, CheckCircle2, Paperclip,
-  FileText, Download, PenLine, ChevronLeft, AlertCircle,
+  FileText, Download, PenLine, Clipboard, Wand2, ChevronDown,
 } from 'lucide-react'
 import { letterAssistApi, streamLetter, exportApi } from '../services/api'
 import { useAuthStore } from '../store/authStore'
@@ -141,7 +141,12 @@ export default function LetterAssistPage() {
   const [draft, setDraft]             = useState<DraftFile | null>(null)
   const [uploadingDraft, setUploadingDraft] = useState(false)
 
-  const fileInputRef   = useRef<HTMLInputElement>(null)
+  // Paste & rephrase mode
+  const [pasteMode, setPasteMode]     = useState(false)
+  const [pasteContent, setPasteContent] = useState('')
+
+  const fileInputRef     = useRef<HTMLInputElement>(null)
+  const pasteTextareaRef = useRef<HTMLTextAreaElement>(null)
   const bottomRef      = useRef<HTMLDivElement>(null)
   const textareaRef    = useRef<HTMLTextAreaElement>(null)
 
@@ -205,6 +210,56 @@ export default function LetterAssistPage() {
       setUploadingDraft(false)
     }
   }, [])
+
+  // ── Send with quick rephrase action ──────────────────────────────────────
+  const handleQuickAction = useCallback((action: string) => {
+    if (!pasteContent.trim() || isStreaming) return
+    // Put the pasted content as draft_text and the action as the message
+    const savedDraft = draft
+    const syntheticDraft: DraftFile = { name: 'pasted content', text: pasteContent.trim(), truncated: false }
+
+    const userMsg: LocalMessage = { role: 'user', content: action, attachment_name: 'pasted content' }
+    setMessages(prev => [...prev, userMsg, { role: 'assistant', content: '', isStreaming: true }])
+    setIsStreaming(true)
+    setPasteMode(false)
+    setPasteContent('')
+
+    const ctrl = streamLetter(
+      { session_id: sessionId ?? undefined, message: action, draft_text: syntheticDraft.text, attachment_name: syntheticDraft.name },
+      (token) => setMessages(prev => {
+        const updated = [...prev]
+        const last = updated[updated.length - 1]
+        if (last?.role === 'assistant') updated[updated.length - 1] = { ...last, content: last.content + token, isStreaming: true }
+        return updated
+      }),
+      ({ session_id }) => {
+        setIsStreaming(false)
+        setMessages(prev => {
+          const updated = [...prev]
+          const last = updated[updated.length - 1]
+          if (last?.role === 'assistant') updated[updated.length - 1] = { ...last, isStreaming: false }
+          return updated
+        })
+        if (session_id && !sessionId) {
+          setSessionId(session_id)
+          navigate(`/letter-assist/${session_id}`, { replace: true })
+        }
+        refetchSessions()
+        setAbortCtrl(null)
+      },
+      (err) => {
+        setIsStreaming(false)
+        setMessages(prev => {
+          const updated = [...prev]
+          const last = updated[updated.length - 1]
+          if (last?.role === 'assistant') updated[updated.length - 1] = { ...last, content: `Error: ${err}`, isStreaming: false }
+          return updated
+        })
+        setAbortCtrl(null)
+      }
+    )
+    setAbortCtrl(ctrl)
+  }, [pasteContent, isStreaming, draft, sessionId, navigate, refetchSessions])
 
   // ── Send ──────────────────────────────────────────────────────────────────
   const handleSend = useCallback(() => {
@@ -454,17 +509,44 @@ export default function LetterAssistPage() {
                 </p>
               </div>
 
-              {/* Quick-start cards */}
+              {/* Mode cards */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full max-w-xl">
                 {[
-                  { icon: Mail,     label: 'Draft a migration email',    prompt: 'Draft a formal email requesting a status update on my pending migration application. The reference number is [REF_NO]. Keep a professional tone.' },
-                  { icon: FileText, label: 'Write a cover letter',       prompt: 'Write a formal cover letter for a skilled worker visa application. The applicant has 5 years of experience in software engineering.' },
-                  { icon: PenLine,  label: 'Improve an existing draft',  prompt: 'Please review and improve the tone and clarity of the following draft letter:' },
-                  { icon: CheckCircle2, label: 'Request document extension', prompt: 'Draft a formal letter to request an extension of the document submission deadline for my immigration case.' },
-                ].map(({ icon: Icon, label, prompt }) => (
+                  {
+                    icon: FileUp,
+                    label: 'Use uploaded letter format',
+                    sub: 'Upload a template, then ask to fill / complete it',
+                    prompt: '',
+                    upload: true,
+                  },
+                  {
+                    icon: FileText,
+                    label: 'Draft from a reference document',
+                    sub: 'Upload any document, then ask to prepare a reply or letter',
+                    prompt: 'Prepare a formal reply letter based on the uploaded document.',
+                    upload: true,
+                  },
+                  {
+                    icon: PenLine,
+                    label: 'Correct / improve pasted content',
+                    sub: 'Paste text and ask to correct grammar, tone, or clarity',
+                    prompt: 'Please correct and improve the tone and clarity of the following content:\n\n',
+                    upload: false,
+                  },
+                  {
+                    icon: Mail,
+                    label: 'Prepare a letter from scratch',
+                    sub: 'Searches your uploaded documents for relevant context automatically',
+                    prompt: 'Prepare a formal letter regarding ',
+                    upload: false,
+                  },
+                ].map(({ icon: Icon, label, sub, prompt, upload }) => (
                   <button
                     key={label}
-                    onClick={() => setInput(prompt)}
+                    onClick={() => {
+                      if (upload) fileInputRef.current?.click()
+                      if (prompt) setInput(prompt)
+                    }}
                     className="flex items-start gap-3 p-3 rounded-xl text-left text-xs transition-all hover:scale-[1.01]"
                     style={{
                       background: 'var(--bg-surface)',
@@ -473,7 +555,10 @@ export default function LetterAssistPage() {
                     }}
                   >
                     <Icon size={14} className="flex-shrink-0 mt-0.5" style={{ color: '#10b981' }} />
-                    <span>{label}</span>
+                    <div>
+                      <p className="font-medium" style={{ color: 'var(--text-primary)' }}>{label}</p>
+                      <p className="mt-0.5 opacity-70">{sub}</p>
+                    </div>
                   </button>
                 ))}
               </div>
@@ -496,6 +581,78 @@ export default function LetterAssistPage() {
         {/* ── Input area ───────────────────────────────────────────────── */}
         <div className="flex-shrink-0 border-t px-4 py-3"
           style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}>
+
+          {/* Paste & Rephrase panel */}
+          {pasteMode && (
+            <div className="mb-3 rounded-xl overflow-hidden"
+              style={{ border: '1px solid rgba(124,106,245,0.4)', background: 'var(--bg-overlay)' }}>
+              {/* Panel header */}
+              <div className="flex items-center justify-between px-3 py-2 border-b"
+                style={{ borderColor: 'rgba(124,106,245,0.2)', background: 'rgba(124,106,245,0.06)' }}>
+                <div className="flex items-center gap-2">
+                  <Wand2 size={13} style={{ color: '#7C6AF5' }} />
+                  <span className="text-xs font-semibold" style={{ color: '#7C6AF5' }}>Paste &amp; Rephrase</span>
+                </div>
+                <button onClick={() => { setPasteMode(false); setPasteContent('') }}
+                  style={{ color: 'var(--text-muted)' }}>
+                  <XIcon size={14} />
+                </button>
+              </div>
+
+              {/* Paste textarea */}
+              <textarea
+                ref={pasteTextareaRef}
+                value={pasteContent}
+                onChange={e => setPasteContent(e.target.value)}
+                placeholder="Paste your text here — then choose a quick action below or type your own instruction…"
+                rows={5}
+                className="w-full p-3 text-sm resize-y bg-transparent focus:outline-none"
+                style={{ color: 'var(--text-primary)', minHeight: '100px', maxHeight: '240px' }}
+              />
+
+              {/* Quick action chips */}
+              <div className="flex flex-wrap gap-1.5 px-3 pb-3 pt-1 border-t"
+                style={{ borderColor: 'rgba(124,106,245,0.15)' }}>
+                <span className="text-xs self-center mr-1" style={{ color: 'var(--text-muted)' }}>Quick actions:</span>
+                {[
+                  { label: 'Rephrase',       instruction: 'Rephrase this text to sound more natural, fluent, and clear while keeping the same meaning.' },
+                  { label: 'Fix Grammar',    instruction: 'Correct all grammar, spelling, and punctuation errors in this text. Return the corrected version.' },
+                  { label: 'Make Formal',    instruction: 'Rewrite this text in a formal, professional tone suitable for official correspondence.' },
+                  { label: 'Make Concise',   instruction: 'Make this text more concise and to the point without losing any key information.' },
+                  { label: 'Expand',         instruction: 'Expand this text with more detail, depth, and supporting points while maintaining the same tone.' },
+                  { label: 'Summarise',      instruction: 'Summarise this text in 2–3 clear sentences capturing the main points.' },
+                  { label: 'Improve Tone',   instruction: 'Improve the overall tone, flow, and clarity of this text to make it more persuasive and professional.' },
+                  { label: 'Translate to English', instruction: 'Translate this text into clear, professional English.' },
+                ].map(({ label, instruction }) => (
+                  <button
+                    key={label}
+                    onClick={() => handleQuickAction(instruction)}
+                    disabled={!pasteContent.trim() || isStreaming}
+                    className="px-2.5 py-1 rounded-full text-xs font-medium transition-all disabled:opacity-40"
+                    style={{
+                      background: 'rgba(124,106,245,0.12)',
+                      border: '1px solid rgba(124,106,245,0.3)',
+                      color: '#7C6AF5',
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Custom instruction input */}
+              {pasteContent.trim() && (
+                <div className="flex items-center gap-2 px-3 pb-3">
+                  <input
+                    className="flex-1 text-xs px-3 py-1.5 rounded-lg focus:outline-none"
+                    style={{ background: 'var(--bg-surface)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+                    placeholder="Or type a custom instruction and press Enter…"
+                    onKeyDown={e => { if (e.key === 'Enter' && (e.target as HTMLInputElement).value.trim()) { handleQuickAction((e.target as HTMLInputElement).value.trim()); (e.target as HTMLInputElement).value = '' } }}
+                  />
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Draft badge */}
           {draft && (
@@ -526,7 +683,7 @@ export default function LetterAssistPage() {
             <input
               ref={fileInputRef}
               type="file"
-              accept=".pdf,.doc,.docx,.txt,.text"
+              accept=".pdf,.doc,.docx,.txt,.text,.rtf,.odt,.md,.csv,.xlsx,.xls"
               className="hidden"
               onChange={handleFileChange}
             />
@@ -540,9 +697,26 @@ export default function LetterAssistPage() {
                 border: `1px solid ${draft ? 'color-mix(in srgb, #10b981 40%, transparent)' : 'var(--border)'}`,
                 opacity: (isStreaming || uploadingDraft) ? 0.5 : 1,
               }}
-              title="Upload draft (PDF, DOCX, TXT)"
+              title="Upload document (PDF, DOCX, TXT, XLSX, RTF…)"
             >
               <FileUp size={16} />
+            </button>
+
+            {/* Paste & Rephrase toggle */}
+            <button
+              onClick={() => { setPasteMode(m => !m); setTimeout(() => pasteTextareaRef.current?.focus(), 50) }}
+              disabled={isStreaming}
+              className="flex-shrink-0 flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-medium transition-all"
+              style={{
+                background: pasteMode ? 'rgba(124,106,245,0.15)' : 'var(--bg-overlay)',
+                color: pasteMode ? '#7C6AF5' : 'var(--text-muted)',
+                border: `1px solid ${pasteMode ? 'rgba(124,106,245,0.4)' : 'var(--border)'}`,
+                opacity: isStreaming ? 0.5 : 1,
+              }}
+              title="Paste text and rephrase / correct / rewrite"
+            >
+              <Wand2 size={13} />
+              <span className="hidden sm:inline">Rephrase</span>
             </button>
 
             {/* Textarea */}
@@ -553,8 +727,8 @@ export default function LetterAssistPage() {
                 onChange={e => setInput(e.target.value)}
                 onKeyDown={handleKeyDown}
                 placeholder={draft
-                  ? `Describe what changes or improvements you want to make to "${draft.name}"…`
-                  : 'Ask me to draft, improve, or modify a letter or email…'}
+                  ? `Describe what to do with "${draft.name}" — e.g. "Prepare a formal reply" or "Fill this template with my details"`
+                  : 'Ask to draft a letter, correct pasted content, or describe the topic — I'll search your documents automatically…'}
                 rows={1}
                 disabled={isStreaming}
                 className="w-full resize-none px-4 py-2.5 rounded-xl text-sm leading-relaxed outline-none"
@@ -596,7 +770,7 @@ export default function LetterAssistPage() {
           </div>
 
           <p className="text-[10px] mt-1.5 text-center" style={{ color: 'var(--text-muted)' }}>
-            Enter to send · Shift+Enter for new line · Upload a PDF/DOCX draft for editing
+            Enter to send · Shift+Enter for new line · Upload PDF/DOCX/TXT/XLSX to use as format or reference
           </p>
         </div>
       </div>

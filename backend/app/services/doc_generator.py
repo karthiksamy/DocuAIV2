@@ -305,27 +305,32 @@ def generate_pptx(content: str, title: str = "Presentation", author: str = "Docu
                 size=16, color=BRAND_MUTED, align=PP_ALIGN.CENTER)
 
     # ── Build slides from content ─────────────────────────────────────────────
-    # Group blocks into slides: each H2 starts a new slide
+    # Group blocks into slides: only H2 starts a new slide.
+    # H3 becomes a styled sub-heading bullet within the current slide (not a new slide).
+    # Items are stored as {"kind": "bullet"|"subhead"|"numbered"|"paragraph", "text": str}
     slides_data: List[Dict] = []
-    current: Dict = {"heading": doc_title, "bullets": [], "table": None, "code": None}
+    current: Dict = {"heading": doc_title, "items": [], "table": None, "code": None}
 
     for block in blocks:
         t = block.get("type")
         if t == "h1":
             continue   # already used as title
-        elif t in ("h2", "h3"):
-            if current["bullets"] or current["table"] or current["code"]:
+        elif t == "h2":
+            if current["items"] or current["table"] or current["code"]:
                 slides_data.append(current)
             current = {"heading": strip_markdown_inline(block["text"]),
-                       "bullets": [], "table": None, "code": None}
+                       "items": [], "table": None, "code": None}
+        elif t == "h3":
+            # Sub-heading within current slide — NOT a new slide
+            current["items"].append({"kind": "subhead", "text": strip_markdown_inline(block["text"])})
         elif t in ("bullet", "numbered", "paragraph"):
-            current["bullets"].append(block["text"])
+            current["items"].append({"kind": t, "text": block["text"]})
         elif t == "table":
             current["table"] = block.get("rows", [])
         elif t == "code":
             current["code"] = block["text"]
 
-    if current["bullets"] or current["table"] or current["code"]:
+    if current["items"] or current["table"] or current["code"]:
         slides_data.append(current)
 
     # Render each slide
@@ -379,24 +384,26 @@ def generate_pptx(content: str, title: str = "Presentation", author: str = "Docu
                             cell.fill.solid()
                             cell.fill.fore_color.rgb = hex_rgb("1A1D2E" if r_idx % 2 else "212438")
 
-        # Bullet points
-        elif slide_data["bullets"]:
-            # Limit bullets per slide visually
-            bullets = slide_data["bullets"][:10]
+        # Bullet points / sub-headings
+        elif slide_data["items"]:
+            items = slide_data["items"][:12]
             txBox = slide.shapes.add_textbox(Inches(0.7), content_top, Inches(11.6), Inches(5.8))
             tf = txBox.text_frame
             tf.word_wrap = True
-            for b_idx, bullet in enumerate(bullets):
-                if b_idx == 0:
-                    p = tf.paragraphs[0]
-                else:
-                    p = tf.add_paragraph()
-                p.text = f"▸  {strip_markdown_inline(bullet)}"
+            for b_idx, item in enumerate(items):
+                p = tf.paragraphs[0] if b_idx == 0 else tf.add_paragraph()
                 p.level = 0
-                run = p.runs[0]
-                run.font.size = Pt(17)
-                run.font.color.rgb = hex_rgb(BRAND_TEXT)
-                p.space_before = Pt(6)
+                p.space_before = Pt(4 if item["kind"] == "subhead" else 6)
+                run = p.add_run()
+                if item["kind"] == "subhead":
+                    run.text = f"  ▪  {item['text']}"
+                    run.font.size = Pt(15)
+                    run.font.bold = True
+                    run.font.color.rgb = hex_rgb(BRAND_PURPLE)
+                else:
+                    run.text = f"▸  {strip_markdown_inline(item['text'])}"
+                    run.font.size = Pt(17)
+                    run.font.color.rgb = hex_rgb(BRAND_TEXT)
 
         # Code block
         elif slide_data["code"]:

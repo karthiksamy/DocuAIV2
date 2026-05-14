@@ -178,16 +178,22 @@ export const streamLetter = (
       } catch { /* ignore parse errors */ }
     }
 
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      const lines = buffer.split('\n')
-      buffer = lines.pop() ?? ''
-      for (const line of lines) processLine(line.trim())
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        const lines = buffer.split('\n')
+        buffer = lines.pop() ?? ''
+        for (const line of lines) processLine(line.trim())
+      }
+      if (buffer.trim()) processLine(buffer.trim())
+      if (!doneFired) onDone({ session_id: sessionId, response_time_ms: responseTimeMs })
+    } catch (err: any) {
+      if (err.name !== 'AbortError' && !abortController.signal.aborted) {
+        onError(String(err))
+      }
     }
-    if (buffer.trim()) processLine(buffer.trim())
-    if (!doneFired) onDone({ session_id: sessionId, response_time_ms: responseTimeMs })
   })()
 
   return abortController
@@ -310,7 +316,7 @@ export const docGenApi = {
 }
 
 export const streamDocGen = (
-  payload: { prompt: string; format?: string; model?: string },
+  payload: { prompt: string; format?: string; model?: string; attachment_text?: string; attachment_name?: string },
   onStart: (data: { format: string; title: string }) => void,
   onToken: (token: string) => void,
   onBuildingFile: (format: string) => void,
@@ -371,16 +377,22 @@ export const streamDocGen = (
       } catch { /* ignore parse errors */ }
     }
 
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      const lines = buffer.split('\n')
-      buffer = lines.pop() ?? ''
-      for (const line of lines) processLine(line.trim())
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        const lines = buffer.split('\n')
+        buffer = lines.pop() ?? ''
+        for (const line of lines) processLine(line.trim())
+      }
+      if (buffer.trim()) processLine(buffer.trim())
+      if (!doneFired) onDone({ response_time_ms: 0 })
+    } catch (err: any) {
+      if (err.name !== 'AbortError' && !abortController.signal.aborted) {
+        onError(String(err))
+      }
     }
-    if (buffer.trim()) processLine(buffer.trim())
-    if (!doneFired) onDone({ response_time_ms: 0 })
   })()
 
   return abortController
@@ -485,7 +497,7 @@ export const streamChat = (
 
       if (!doneFired) onDone({ sources, session_id: sessionId, response_time_ms: responseTimeMs })
     } catch (err: any) {
-      if (err.name !== 'AbortError') {
+      if (err.name !== 'AbortError' && !abortController.signal.aborted) {
         onError(String(err))
       }
     }

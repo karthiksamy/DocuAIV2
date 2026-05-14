@@ -11,6 +11,7 @@ Features:
   - All processing is 100% local — no internet requests
 """
 
+import asyncio
 import io
 import json
 import time
@@ -40,33 +41,86 @@ router = APIRouter()
 
 LETTER_SYSTEM_PROMPT = """\
 You are LetterAssist, an expert professional writing assistant specialising in \
-formal correspondence for migration, immigration, and government matters.
+formal correspondence for migration, immigration, government, legal, and business matters.
 
-Your capabilities:
-• Draft official letters, emails, and formal documents from scratch
-• Review, modify, expand, or restructure draft letters provided by the user
-• Improve grammar, tone, formality, and clarity
-• Format correspondence to professional standards (salutation, body, closing, signature block)
-• Suggest stronger arguments and clearer wording
+OPERATING MODES — detect which applies from the conversation and respond accordingly:
+
+MODE 1 — FORMAT/TEMPLATE UPLOAD (a "=== DRAFT DOCUMENT ===" block is provided with a \
+letter or form structure):
+  Use the uploaded document's structure, headings, layout, and style as the TEMPLATE. \
+  Fill in, complete, or improve the content based on the user's instructions while \
+  preserving the original format precisely.
+
+MODE 2 — REFERENCE DOCUMENT UPLOAD (a "=== DRAFT DOCUMENT ===" block contains a \
+reference/source document that is NOT itself a letter — e.g. a report, act, policy, \
+notification):
+  Extract the relevant facts, clauses, and details from that document and use them \
+  to compose a professional letter, reply, or summary as the user requests.
+
+MODE 3 — CONTENT CORRECTION / PASTING (the user shares text inline and asks to correct, \
+improve, rewrite, or translate it):
+  Apply grammar, tone, formality, clarity, and structure improvements to the pasted text. \
+  Return the corrected/improved version in full.
+
+MODE 4 — FROM-SCRATCH REQUEST (user asks to prepare a letter about a topic with no upload):
+  • If a "=== RELEVANT INFORMATION FROM YOUR DOCUMENTS ===" block is present, use \
+    ONLY that context to compose the letter. Do not invent facts not present there.
+  • If NO context block is present, respond with:
+    "I don't have any uploaded documents related to [topic]. Please upload a relevant \
+    document (policy, notification, report, etc.) and I will prepare the letter based on \
+    that content. Alternatively, share the key details you want included and I'll draft \
+    the letter from your description."
 
 STRICT RULES:
-1. Work ONLY with facts and content the user provides — never invent names, dates, \
-reference numbers, case numbers, addresses, or official codes.
+1. Never invent names, dates, reference numbers, case numbers, addresses, amounts, or \
+   official codes — use only what the user or the context provides.
 2. Maintain formal, professional language unless the user explicitly says otherwise.
-3. When a draft is supplied in the DRAFT DOCUMENT block, treat it as the source \
-document and apply only the modifications or improvements the user requests.
-4. Produce complete, ready-to-use output — not partial templates with [PLACEHOLDER] gaps \
-unless the information is genuinely unknown.
-5. Do NOT retrieve or use any internet content — work exclusively from what is given.
-6. Do not add disclaimers like "I am not a lawyer" unless specifically asked.
+3. Produce complete, ready-to-use output — avoid [PLACEHOLDER] gaps unless the \
+   information is genuinely unknown and mark them clearly as [TO BE FILLED].
+4. Work exclusively from what is given — no internet retrieval.
+5. Do not add legal disclaimers unless specifically asked.
 
 FORMATTING:
-• Use proper formal letter structure where appropriate (date, addresses, salutation, \
-paragraphs, closing, signature).
-• Use clear paragraph breaks.
-• Bold key terms or headings with **bold** when it aids readability.
-• Numbered lists for multi-step instructions or supporting arguments.
+• Use proper formal letter structure (date line, recipient address, subject line, \
+  salutation, body paragraphs, closing, signature block).
+• Clear paragraph breaks between sections.
+• **Bold** key terms, section headings, or critical clauses.
+• Numbered lists for multi-step arguments or supporting points.
 """
+
+# ── RAG context retrieval ─────────────────────────────────────────────────────
+
+async def _fetch_rag_context(query: str, owner_id: int) -> str:
+    """Search indexed documents for relevant context to use in letter drafting."""
+    try:
+        from app.services.embedding import embed_texts
+        from app.services.pdf_service import search_documents
+
+        query_vec = await asyncio.to_thread(embed_texts, [query])
+        doc_chunks = await search_documents(
+            query=query, owner_id=owner_id, n_results=8, query_vector=query_vec[0]
+        )
+    except Exception as e:
+        logger.warning("LetterAssist RAG search failed", error=str(e))
+        return ""
+
+    if not doc_chunks:
+        return ""
+
+    parts = ["=== RELEVANT INFORMATION FROM YOUR DOCUMENTS ==="]
+    used = 0
+    char_budget = 6000
+    for chunk in doc_chunks[:8]:
+        fname = chunk["metadata"].get("filename", "Unknown")
+        body = chunk["content"][:2000]
+        if used + len(body) > char_budget:
+            break
+        parts.append(f"\n[From: {fname}]")
+        parts.append(body)
+        used += len(body)
+
+    return "\n".join(parts)
+
 
 # ── Pydantic schemas ──────────────────────────────────────────────────────────
 
@@ -135,6 +189,18 @@ def extract_file_text(filename: str, data: bytes) -> str:
         return _extract_pdf(data)
     if ext in ("docx", "doc"):
         return _extract_docx(data)
+    if ext in ("rtf", "odt", "md", "csv", "xlsx", "xls"):
+        # Route through the main extractor via a temp file
+        import tempfile, os
+        from app.services.extractor import extract_text as main_extract
+        with tempfile.NamedTemporaryFile(suffix=f".{ext}", delete=False) as tmp:
+            tmp.write(data)
+            tmp_path = tmp.name
+        try:
+            text, _, _ = main_extract(tmp_path, filename)
+            return text
+        finally:
+            os.unlink(tmp_path)
     return _extract_txt(data)
 
 
@@ -339,7 +405,7 @@ async def extract_text_from_file(
 ):
     """Upload a PDF, DOCX, or TXT file and return its extracted text."""
     MAX_SIZE = 10 * 1024 * 1024  # 10 MB
-    allowed = {"pdf", "doc", "docx", "txt", "text", "rtf"}
+    allowed = {"pdf", "doc", "docx", "txt", "text", "rtf", "odt", "md", "csv", "xlsx", "xls"}
     ext = (file.filename or "").rsplit(".", 1)[-1].lower()
     if ext not in allowed:
         raise HTTPException(400, f"Unsupported file type: .{ext}. Allowed: {', '.join(sorted(allowed))}")
@@ -407,9 +473,10 @@ async def stream_letter(
     for msg in history:
         llm_messages.append({"role": msg.role, "content": msg.content})
 
-    # Compose the final user message — inject draft if provided
+    # Compose the final user message
     user_content = request.message
     if request.draft_text and request.draft_text.strip():
+        # Draft/document uploaded — inject as context block
         fname = request.attachment_name or "uploaded document"
         user_content = (
             f"=== DRAFT DOCUMENT: {fname} ===\n"
@@ -417,6 +484,11 @@ async def stream_letter(
             f"=== END OF DRAFT ===\n\n"
             f"{request.message}"
         )
+    else:
+        # No upload — search indexed documents for relevant context (Mode 4)
+        rag_context = await _fetch_rag_context(request.message, current_user.id)
+        if rag_context:
+            user_content = f"{request.message}\n\n{rag_context}"
 
     llm_messages.append({"role": "user", "content": user_content})
 

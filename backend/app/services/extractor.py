@@ -100,10 +100,13 @@ def _extract_pdf(path: str) -> str:
     Smart PDF extraction:
     1. Try LlamaIndex (best for structured/searchable PDFs)
     2. If poor text → fallback to pytesseract (scanned PDFs)
+    3. If pytesseract unavailable, return whatever LlamaIndex found
     """
 
     from pathlib import Path
     import re
+
+    llama_text = ""
 
     # ── 1. Try LlamaIndex first ─────────────────────────────
     try:
@@ -112,11 +115,11 @@ def _extract_pdf(path: str) -> str:
         reader = PDFReader(return_full_document=True)
         docs = reader.load_data(file=Path(path))
 
-        text = "\n\n".join([doc.text for doc in docs if doc.text])
+        llama_text = "\n\n".join([doc.text for doc in docs if doc.text])
 
-        # Heuristic: if too little text → likely scanned PDF
-        if len(text.strip()) > 200:
-            return text
+        # Heuristic: if enough text → likely a searchable PDF
+        if len(llama_text.strip()) > 200:
+            return llama_text
 
     except Exception as e:
         logger.warning("LlamaIndex extraction failed", error=str(e))
@@ -127,17 +130,15 @@ def _extract_pdf(path: str) -> str:
         from pdf2image import convert_from_path
 
         images = convert_from_path(path, dpi=200)
-        text_parts = []
-
-        for img in images:
-            text_parts.append(pytesseract.image_to_string(img, config="--psm 3"))
+        text_parts = [pytesseract.image_to_string(img, config="--psm 3") for img in images]
 
         text = re.sub(r"\s+", " ", " ".join(text_parts))
         return text
 
     except Exception as e:
-        logger.error("pytesseract fallback failed", error=str(e))
-        return ""
+        logger.warning("pytesseract fallback failed", error=str(e))
+        # Return whatever LlamaIndex extracted rather than empty string
+        return llama_text
 
 
 def _extract_docx(path: str) -> str:

@@ -1,12 +1,12 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
-import { useNavigate } from 'react-router-dom'
 import {
   FileText, Presentation, Table2,
   Wand2, Trash2, Loader2,
   Sparkles, ChevronRight, CheckCircle2, AlertCircle,
-  FileDown, Download, History, X
+  FileDown, Download, History, X, FileUp, Paperclip,
 } from 'lucide-react'
-import { docGenApi, streamDocGen } from '../services/api'
+import { docGenApi, letterAssistApi, streamDocGen } from '../services/api'
+import toast from 'react-hot-toast'
 import clsx from 'clsx'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -270,6 +270,12 @@ function HistorySidebar({
 
 // ── Main page ─────────────────────────────────────────────────────────────────
 
+interface AttachmentFile {
+  name: string
+  text: string
+  truncated: boolean
+}
+
 export default function DocGenPage() {
   const [selectedFormat, setSelectedFormat] = useState('docx')
   const [prompt, setPrompt]                 = useState('')
@@ -283,10 +289,13 @@ export default function DocGenPage() {
   const [historyLoading, setHistoryLoading] = useState(true)
   const [showHistory, setShowHistory]       = useState(false)
   const [responseMs, setResponseMs]         = useState(0)
+  const [attachment, setAttachment]         = useState<AttachmentFile | null>(null)
+  const [uploadingFile, setUploadingFile]   = useState(false)
 
   const abortRef    = useRef<AbortController | null>(null)
   const previewRef  = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
 
   // Load history on mount
   useEffect(() => {
@@ -303,6 +312,24 @@ export default function DocGenPage() {
     }
   }, [streamedText, genState])
 
+  const handleFileUpload = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    e.target.value = ''
+    setUploadingFile(true)
+    try {
+      const res = await letterAssistApi.extractText(file)
+      const { text, filename, truncated } = res.data
+      setAttachment({ name: filename, text, truncated })
+      if (truncated) toast('File was truncated to fit the context window.', { icon: '⚠️' })
+      else toast.success(`File loaded: ${filename}`)
+    } catch (err: any) {
+      toast.error(err.response?.data?.detail || 'Failed to read file')
+    } finally {
+      setUploadingFile(false)
+    }
+  }, [])
+
   const handleGenerate = useCallback(() => {
     if (!prompt.trim() || genState === 'streaming' || genState === 'building') return
 
@@ -314,7 +341,12 @@ export default function DocGenPage() {
     setErrorMsg('')
 
     abortRef.current = streamDocGen(
-      { prompt: prompt.trim(), format: selectedFormat },
+      {
+        prompt: prompt.trim(),
+        format: selectedFormat,
+        attachment_text: attachment?.text,
+        attachment_name: attachment?.name,
+      },
       (data) => {
         setDetectedFormat(data.format)
         setDetectedTitle(data.title)
@@ -445,12 +477,64 @@ export default function DocGenPage() {
               <FormatSelector selected={selectedFormat} onSelect={setSelectedFormat} />
             </section>
 
+            {/* File upload */}
+            <section>
+              <p className="text-xs font-semibold uppercase tracking-wider mb-3"
+                style={{ color: 'var(--text-muted)' }}>
+                2. Upload a reference document <span className="font-normal normal-case">(optional)</span>
+              </p>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".pdf,.doc,.docx,.txt,.text,.rtf,.odt,.md,.csv,.xlsx,.xls,.pptx,.ppt"
+                className="hidden"
+                onChange={handleFileUpload}
+              />
+              {attachment ? (
+                <div className="flex items-center gap-3 px-4 py-3 rounded-xl"
+                  style={{ background: 'rgba(124,106,245,0.08)', border: '1px solid rgba(124,106,245,0.3)' }}>
+                  <Paperclip size={15} style={{ color: '#7C6AF5', flexShrink: 0 }} />
+                  <div className="flex-1 min-w-0">
+                    <p className="text-sm font-medium truncate" style={{ color: '#7C6AF5' }}>{attachment.name}</p>
+                    <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                      {Math.round(attachment.text.length / 1000)}k chars extracted
+                      {attachment.truncated && ' · truncated'}
+                      {' — '}document will be generated from this content
+                    </p>
+                  </div>
+                  <button onClick={() => setAttachment(null)} style={{ color: 'var(--text-muted)', flexShrink: 0 }}>
+                    <X size={14} />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={uploadingFile || isRunning}
+                  className="flex items-center gap-3 w-full px-4 py-3 rounded-xl border-2 border-dashed text-sm transition-all hover:border-purple-500/50"
+                  style={{
+                    borderColor: 'var(--border-subtle)',
+                    background: 'var(--bg-surface)',
+                    color: 'var(--text-muted)',
+                  }}
+                >
+                  {uploadingFile
+                    ? <Loader2 size={16} className="animate-spin" style={{ color: '#7C6AF5' }} />
+                    : <FileUp size={16} style={{ color: '#7C6AF5' }} />}
+                  <span>
+                    {uploadingFile
+                      ? 'Reading document…'
+                      : 'Upload PDF, DOCX, XLSX, PPTX, TXT… and generate from its content'}
+                  </span>
+                </button>
+              )}
+            </section>
+
             {/* Quick-start examples */}
             {genState === 'idle' && !streamedText && (
               <section>
                 <p className="text-xs font-semibold uppercase tracking-wider mb-3"
                   style={{ color: 'var(--text-muted)' }}>
-                  Quick start
+                  {attachment ? '3. Describe what to generate from this document' : 'Quick start'}
                 </p>
                 <div className="grid gap-2 sm:grid-cols-1">
                   {(FORMAT_MAP[selectedFormat]?.examples || []).map((ex, i) => (
@@ -479,7 +563,7 @@ export default function DocGenPage() {
             <section>
               <p className="text-xs font-semibold uppercase tracking-wider mb-3"
                 style={{ color: 'var(--text-muted)' }}>
-                2. Describe what you want
+                {attachment ? '3. Your instruction' : '3. Describe what you want'}
               </p>
               <div className="rounded-xl overflow-hidden" style={{ border: '1px solid var(--border-subtle)', background: 'var(--bg-surface)' }}>
                 <textarea
@@ -489,7 +573,9 @@ export default function DocGenPage() {
                   onKeyDown={e => {
                     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !isRunning) handleGenerate()
                   }}
-                  placeholder={`Describe the ${FORMAT_MAP[selectedFormat]?.label.toLowerCase()} you want to generate…`}
+                  placeholder={attachment
+                    ? `e.g. "Prepare a ${FORMAT_MAP[selectedFormat]?.label.toLowerCase()} based on this document" or "Summarise the key points as a ${FORMAT_MAP[selectedFormat]?.label.toLowerCase()}"`
+                    : `Describe the ${FORMAT_MAP[selectedFormat]?.label.toLowerCase()} you want to generate…`}
                   disabled={isRunning}
                   rows={4}
                   className="w-full p-4 text-sm bg-transparent resize-none focus:outline-none"
@@ -497,9 +583,17 @@ export default function DocGenPage() {
                 />
                 <div className="flex items-center justify-between px-4 py-2 border-t"
                   style={{ borderColor: 'var(--border-subtle)' }}>
-                  <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                    {prompt.length} chars · Ctrl+Enter to generate
-                  </span>
+                  <div className="flex items-center gap-2">
+                    {attachment && (
+                      <span className="flex items-center gap-1 text-xs px-2 py-0.5 rounded-full"
+                        style={{ background: 'rgba(124,106,245,0.12)', color: '#7C6AF5', border: '1px solid rgba(124,106,245,0.3)' }}>
+                        <Paperclip size={10} /> {attachment.name}
+                      </span>
+                    )}
+                    <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                      {prompt.length} chars · Ctrl+Enter to generate
+                    </span>
+                  </div>
                   <div className="flex items-center gap-2">
                     {isRunning && (
                       <button
