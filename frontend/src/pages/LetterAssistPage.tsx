@@ -728,7 +728,7 @@ export default function LetterAssistPage() {
                 onKeyDown={handleKeyDown}
                 placeholder={draft
                   ? `Describe what to do with "${draft.name}" — e.g. "Prepare a formal reply" or "Fill this template with my details"`
-                  : 'Ask to draft a letter, correct pasted content, or describe the topic — I'll search your documents automatically…'}
+                  : `Ask to draft a letter, correct pasted content, or describe the topic — I'll search your documents automatically…`}
                 rows={1}
                 disabled={isStreaming}
                 className="w-full resize-none px-4 py-2.5 rounded-xl text-sm leading-relaxed outline-none"
