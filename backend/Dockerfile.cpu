@@ -58,9 +58,11 @@ RUN --mount=type=cache,target=/root/.cache/pip,id=docuai-cpu-pip,sharing=locked 
         pip install \
             torch==2.6.0+cu124 \
             --extra-index-url https://download.pytorch.org/whl/cu124 \
-            --force-reinstall \
-            && pip install flash-attn --no-build-isolation; \
+            --force-reinstall; \
     fi
+# flash-attn is intentionally omitted: it requires nvcc to compile from source,
+# which is not available in python:3.10-slim. The backend falls back to PyTorch
+# native attention automatically (no functional difference for the reranker).
 
 # ── Application code — last so code changes only invalidate this layer ────────
 COPY . /app
