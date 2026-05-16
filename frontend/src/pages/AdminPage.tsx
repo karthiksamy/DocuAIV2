@@ -1,12 +1,12 @@
 import { useState, useRef, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from 'react-query'
-import { adminApi, adminDivisionsApi, settingsApi, vllmApi, modelsApi, api, chatApi } from '../services/api'
+import { adminApi, adminDivisionsApi, settingsApi, vllmApi, modelsApi, api, chatApi, letterAssistApi } from '../services/api'
 import {
   Users, FileText, MessageSquare, Database, Shield,
   CheckCircle2, ToggleLeft, ToggleRight,
   UserPlus, Pencil, Trash2, KeyRound, X, Eye, EyeOff, Loader2,
   Layers, Plus, ChevronDown, ChevronRight, Settings, Upload, Clock, Tag, LogOut,
-  ScanText, Cpu, Zap, RefreshCw, AlertCircle, CheckCircle, Download, Server,
+  ScanText, Cpu, Zap, RefreshCw, AlertCircle, CheckCircle, Download, Server, Mail,
 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { format } from 'date-fns'
@@ -68,9 +68,9 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 type ModalMode = 'create' | 'edit' | 'delete' | 'reset' | null
-type AdminTab = 'users' | 'divisions' | 'branding' | 'ocr' | 'ai_backends' | 'knowledge_gaps'
+type AdminTab = 'users' | 'divisions' | 'branding' | 'ocr' | 'ai_backends' | 'knowledge_gaps' | 'letter_templates'
 
-const CENTRAL_ADMIN_TABS: AdminTab[] = ['users', 'divisions', 'ocr', 'ai_backends', 'branding', 'knowledge_gaps']
+const CENTRAL_ADMIN_TABS: AdminTab[] = ['users', 'divisions', 'ocr', 'ai_backends', 'branding', 'knowledge_gaps', 'letter_templates']
 const DIVISION_ADMIN_TABS: AdminTab[] = ['users', 'knowledge_gaps']
 
 // ─── OCR Engine definitions ───────────────────────────────────────────────────
@@ -1928,6 +1928,261 @@ function KnowledgeGapsPanel() {
   )
 }
 
+// ─── Letter Templates Panel ───────────────────────────────────────────────────
+interface LetterTemplateItem {
+  id: number
+  name: string
+  category: string
+  description?: string
+  body: string
+  is_active: boolean
+}
+
+function LetterTemplatesPanel() {
+  const qc = useQueryClient()
+  const [showForm, setShowForm] = useState(false)
+  const [editing, setEditing] = useState<LetterTemplateItem | null>(null)
+  const [form, setForm] = useState({ name: '', category: '', description: '', body: '' })
+  const [previewId, setPreviewId] = useState<number | null>(null)
+
+  const { data: templates = [], isLoading } = useQuery<LetterTemplateItem[]>(
+    'admin-letter-templates',
+    () => letterAssistApi.listTemplates().then(r => r.data),
+    { refetchOnWindowFocus: false }
+  )
+
+  const grouped = templates.reduce<Record<string, LetterTemplateItem[]>>((acc, t) => {
+    ;(acc[t.category] ??= []).push(t)
+    return acc
+  }, {})
+
+  const saveMutation = useMutation(
+    async () => {
+      if (!form.name.trim() || !form.category.trim() || !form.body.trim())
+        throw new Error('Name, Category, and Template Body are required.')
+      if (editing) {
+        await letterAssistApi.updateTemplate(editing.id, form)
+      } else {
+        await letterAssistApi.createTemplate(form)
+      }
+    },
+    {
+      onSuccess: () => {
+        toast.success(editing ? 'Template updated' : 'Template created')
+        qc.invalidateQueries('admin-letter-templates')
+        qc.invalidateQueries('letter-templates')
+        setShowForm(false)
+        setEditing(null)
+        setForm({ name: '', category: '', description: '', body: '' })
+      },
+      onError: (err: any) => toast.error(err.message || err.response?.data?.detail || 'Save failed'),
+    }
+  )
+
+  const deleteMutation = useMutation(
+    (id: number) => letterAssistApi.deleteTemplate(id),
+    {
+      onSuccess: () => {
+        toast.success('Template deleted')
+        qc.invalidateQueries('admin-letter-templates')
+        qc.invalidateQueries('letter-templates')
+      },
+      onError: () => toast.error('Failed to delete template'),
+    }
+  )
+
+  const openEdit = (tpl: LetterTemplateItem) => {
+    setEditing(tpl)
+    setForm({ name: tpl.name, category: tpl.category, description: tpl.description || '', body: tpl.body })
+    setShowForm(true)
+  }
+
+  const openNew = () => {
+    setEditing(null)
+    setForm({ name: '', category: '', description: '', body: '' })
+    setShowForm(true)
+  }
+
+  const categories = [...new Set(templates.map(t => t.category))]
+
+  return (
+    <div className="space-y-4">
+      {/* Header */}
+      <div className="flex items-center justify-between">
+        <div>
+          <h2 className="font-semibold" style={{ fontFamily: 'Syne, sans-serif', color: 'var(--text-primary)' }}>
+            Letter Templates
+          </h2>
+          <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+            Templates are shown to users when they ask to draft a letter. Selecting one injects its format into the generation.
+          </p>
+        </div>
+        <button onClick={openNew}
+          className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium text-white"
+          style={{ background: 'var(--accent)' }}>
+          <Plus size={14} /> New Template
+        </button>
+      </div>
+
+      {isLoading && (
+        <div className="flex items-center gap-2 text-sm" style={{ color: 'var(--text-muted)' }}>
+          <Loader2 size={14} className="animate-spin" /> Loading…
+        </div>
+      )}
+
+      {!isLoading && templates.length === 0 && (
+        <div className="rounded-xl p-8 text-center"
+          style={{ background: 'var(--bg-surface)', border: '1px dashed var(--border)' }}>
+          <Mail size={28} className="mx-auto mb-3" style={{ color: 'var(--text-muted)' }} />
+          <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>No templates yet</p>
+          <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
+            Create letter templates and users will be able to pick them when drafting letters.
+          </p>
+        </div>
+      )}
+
+      {/* Templates grouped by category */}
+      {Object.keys(grouped).map(cat => (
+        <div key={cat} className="rounded-xl elevated overflow-hidden">
+          <div className="px-4 py-3 border-b flex items-center gap-2"
+            style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-overlay)' }}>
+            <FileText size={13} style={{ color: '#ea580c' }} />
+            <span className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>{cat}</span>
+            <span className="ml-1 text-xs px-1.5 rounded-full"
+              style={{ background: 'rgba(234,88,12,0.12)', color: '#ea580c' }}>
+              {grouped[cat].length}
+            </span>
+          </div>
+          <div className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+            {grouped[cat].map(tpl => (
+              <div key={tpl.id} className="flex items-start gap-3 px-4 py-3 group">
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm font-medium" style={{ color: 'var(--text-primary)' }}>{tpl.name}</p>
+                  {tpl.description && (
+                    <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>{tpl.description}</p>
+                  )}
+                  <p className="text-xs mt-1 truncate" style={{ color: 'var(--text-muted)' }}>
+                    {tpl.body.slice(0, 120)}…
+                  </p>
+                </div>
+                <div className="flex items-center gap-1 flex-shrink-0">
+                  <button onClick={() => setPreviewId(previewId === tpl.id ? null : tpl.id)}
+                    className="px-2 py-1 rounded text-xs transition-colors"
+                    style={{ color: previewId === tpl.id ? 'var(--accent)' : 'var(--text-muted)', background: previewId === tpl.id ? 'color-mix(in srgb, var(--accent) 10%, transparent)' : undefined }}>
+                    Preview
+                  </button>
+                  <button onClick={() => openEdit(tpl)}
+                    className="p-1.5 rounded transition-colors hover:bg-white/5"
+                    style={{ color: 'var(--text-muted)' }} title="Edit">
+                    <Pencil size={13} />
+                  </button>
+                  <button onClick={() => { if (confirm(`Delete "${tpl.name}"?`)) deleteMutation.mutate(tpl.id) }}
+                    className="p-1.5 rounded transition-colors hover:bg-red-500/10"
+                    style={{ color: 'var(--text-muted)' }} title="Delete">
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+              </div>
+            ))}
+            {/* Preview pane */}
+            {grouped[cat].filter(t => t.id === previewId).map(tpl => (
+              <div key={`preview-${tpl.id}`} className="px-4 py-3 rounded-b-xl text-xs whitespace-pre-wrap font-mono"
+                style={{ background: 'var(--bg-overlay)', color: 'var(--text-secondary)', borderTop: '1px solid var(--border-subtle)' }}>
+                {tpl.body}
+              </div>
+            ))}
+          </div>
+        </div>
+      ))}
+
+      {/* Create / Edit modal */}
+      {showForm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ background: 'rgba(0,0,0,0.6)' }}>
+          <div className="w-full max-w-2xl rounded-2xl overflow-hidden"
+            style={{ background: 'var(--bg-surface)', border: '1px solid var(--border)' }}>
+            <div className="flex items-center justify-between px-5 py-4 border-b"
+              style={{ borderColor: 'var(--border-subtle)' }}>
+              <h3 className="font-bold text-base" style={{ fontFamily: 'Syne, sans-serif', color: 'var(--text-primary)' }}>
+                {editing ? 'Edit Template' : 'New Letter Template'}
+              </h3>
+              <button onClick={() => { setShowForm(false); setEditing(null) }}
+                className="p-1.5 rounded-md hover:bg-white/10 transition-colors"
+                style={{ color: 'var(--text-muted)' }}>
+                <X size={16} />
+              </button>
+            </div>
+            <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-medium block mb-1" style={{ color: 'var(--text-muted)' }}>Template Name *</label>
+                  <input
+                    className="w-full px-3 py-2 rounded-lg text-sm focus:outline-none"
+                    style={{ background: 'var(--bg-overlay)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+                    placeholder="e.g. Visitor Visa Application"
+                    value={form.name}
+                    onChange={e => setForm(f => ({ ...f, name: e.target.value }))}
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium block mb-1" style={{ color: 'var(--text-muted)' }}>Category *</label>
+                  <input
+                    className="w-full px-3 py-2 rounded-lg text-sm focus:outline-none"
+                    style={{ background: 'var(--bg-overlay)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+                    placeholder="e.g. Immigration & Visa"
+                    value={form.category}
+                    onChange={e => setForm(f => ({ ...f, category: e.target.value }))}
+                    list="category-suggestions"
+                  />
+                  <datalist id="category-suggestions">
+                    {categories.map(c => <option key={c} value={c} />)}
+                  </datalist>
+                </div>
+              </div>
+              <div>
+                <label className="text-xs font-medium block mb-1" style={{ color: 'var(--text-muted)' }}>Description (shown to users)</label>
+                <input
+                  className="w-full px-3 py-2 rounded-lg text-sm focus:outline-none"
+                  style={{ background: 'var(--bg-overlay)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+                  placeholder="Brief description of what this template is for"
+                  value={form.description}
+                  onChange={e => setForm(f => ({ ...f, description: e.target.value }))}
+                />
+              </div>
+              <div>
+                <label className="text-xs font-medium block mb-1" style={{ color: 'var(--text-muted)' }}>
+                  Template Body * <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>(use [PLACEHOLDER] for fields to fill)</span>
+                </label>
+                <textarea
+                  className="w-full px-3 py-2 rounded-lg text-sm focus:outline-none font-mono resize-y"
+                  style={{ background: 'var(--bg-overlay)', border: '1px solid var(--border)', color: 'var(--text-primary)', minHeight: '240px' }}
+                  placeholder={`[Date]\n\nTo,\n[Recipient Name]\n[Designation]\n[Organisation]\n[Address]\n\nDear [Sir/Madam],\n\nSubject: [Subject Line]\n\n[Opening paragraph...]\n\n[Body paragraphs...]\n\n[Closing paragraph...]\n\nYours sincerely,\n[Your Name]\n[Designation]\n[Contact Details]`}
+                  value={form.body}
+                  onChange={e => setForm(f => ({ ...f, body: e.target.value }))}
+                />
+              </div>
+            </div>
+            <div className="flex gap-3 px-5 py-4 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+              <button onClick={() => { setShowForm(false); setEditing(null) }}
+                className="flex-1 px-4 py-2 rounded-lg text-sm border"
+                style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}>
+                Cancel
+              </button>
+              <button onClick={() => saveMutation.mutate()}
+                disabled={saveMutation.isLoading}
+                className="flex-1 flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-sm font-medium text-white"
+                style={{ background: 'var(--accent)' }}>
+                {saveMutation.isLoading ? <Loader2 size={14} className="animate-spin" /> : null}
+                {editing ? 'Save Changes' : 'Create Template'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
 // ─── Main component ───────────────────────────────────────────────────────────
 export default function AdminPage() {
   const qc = useQueryClient()
@@ -2108,6 +2363,7 @@ export default function AdminPage() {
             ['ai_backends', Cpu, 'AI Backends'],
             ['branding', Settings, 'Branding & Security'],
             ['knowledge_gaps', AlertCircle, 'Knowledge Gaps'],
+            ['letter_templates', Mail, 'Letter Templates'],
           ] as const).filter(([tab]) => allowedTabs.includes(tab as AdminTab)).map(([tab, Icon, label]) => (
             <button
               key={tab}
@@ -2138,6 +2394,9 @@ export default function AdminPage() {
 
       {/* Knowledge Gaps tab */}
       {activeTab === 'knowledge_gaps' && <KnowledgeGapsPanel />}
+
+      {/* Letter Templates tab */}
+      {activeTab === 'letter_templates' && <LetterTemplatesPanel />}
 
       {/* User table */}
       {activeTab === 'users' && (

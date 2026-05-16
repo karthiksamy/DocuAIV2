@@ -5,6 +5,22 @@ from sqlalchemy.sql import func
 from app.core.database import Base
 
 
+class LetterTemplate(Base):
+    __tablename__ = "letter_templates"
+
+    id          = Column(Integer, primary_key=True, index=True)
+    name        = Column(String(200), nullable=False)
+    category    = Column(String(100), nullable=False)
+    description = Column(String(500), nullable=True)
+    body        = Column(Text, nullable=False)
+    is_active   = Column(Boolean, default=True)
+    created_by  = Column(Integer, ForeignKey("users.id"), nullable=False)
+    created_at  = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at  = Column(DateTime(timezone=True), onupdate=func.now())
+
+    creator = relationship("User", backref="letter_templates")
+
+
 class LetterSession(Base):
     __tablename__ = "letter_sessions"
 

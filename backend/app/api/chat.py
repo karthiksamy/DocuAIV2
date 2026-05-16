@@ -18,6 +18,7 @@ from app.core.runtime_config import runtime_cfg
 from app.models.user import User
 from sqlalchemy import or_, func as sqlfunc
 from app.models.document import Document, ChatSession, ChatMessage, KnowledgeGap
+from app.api._sse import err_event as _err_event
 from app.services.ai_service import chat_stream, get_model_names
 from app.services.doc_generator import generate_document, EXPORT_FORMATS
 
@@ -498,9 +499,6 @@ async def stream_chat(
         full_response = ""
         sources       = []
         response_time = 0
-
-        def _err_event(msg: str) -> str:
-            return f"data: {json.dumps({'type': 'error', 'content': msg}, ensure_ascii=True)}\n\n"
 
         error_occurred = False
         try:

@@ -141,10 +141,17 @@ export const letterAssistApi = {
     api.post('/letter-assist/extract-info', { document_text }),
   analyzeTone: (document_text: string) =>
     api.post('/letter-assist/analyze-tone', { document_text }),
+  // Letter templates (admin write, all read)
+  listTemplates: () => api.get('/letter-assist/templates'),
+  createTemplate: (data: { name: string; category: string; description?: string; body: string }) =>
+    api.post('/letter-assist/templates', data),
+  updateTemplate: (id: number, data: { name?: string; category?: string; description?: string; body?: string; is_active?: boolean }) =>
+    api.put(`/letter-assist/templates/${id}`, data),
+  deleteTemplate: (id: number) => api.delete(`/letter-assist/templates/${id}`),
 }
 
 export const streamLetter = (
-  payload: { session_id?: number; message: string; draft_text?: string; attachment_name?: string; model?: string },
+  payload: { session_id?: number; message: string; draft_text?: string; attachment_name?: string; template_id?: number; model?: string },
   onToken: (token: string) => void,
   onDone: (data: { session_id?: number; response_time_ms: number }) => void,
   onError: (err: string) => void

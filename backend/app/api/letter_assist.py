@@ -30,8 +30,10 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.runtime_config import runtime_cfg
 from app.core.security import get_current_user
-from app.models.letter import LetterMessage, LetterSession
+from app.models.letter import LetterMessage, LetterSession, LetterTemplate
 from app.models.user import User
+from app.api._sse import err_event as _err_event
+from app.core.security import get_current_admin
 
 logger = structlog.get_logger()
 
@@ -149,11 +151,41 @@ STRICT RULES:
 
 # ── Pydantic schemas ──────────────────────────────────────────────────────────
 
+class LetterTemplateCreate(BaseModel):
+    name: str
+    category: str
+    description: Optional[str] = None
+    body: str
+
+
+class LetterTemplateUpdate(BaseModel):
+    name: Optional[str] = None
+    category: Optional[str] = None
+    description: Optional[str] = None
+    body: Optional[str] = None
+    is_active: Optional[bool] = None
+
+
+class LetterTemplateResponse(BaseModel):
+    id: int
+    name: str
+    category: str
+    description: Optional[str]
+    body: str
+    is_active: bool
+    created_by: int
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
 class LetterRequest(BaseModel):
     session_id: Optional[int] = None
     message: str
     draft_text: Optional[str] = None   # extracted text from uploaded file
     attachment_name: Optional[str] = None
+    template_id: Optional[int] = None  # inject saved template as draft
     model: Optional[str] = None
 
 
@@ -470,6 +502,80 @@ async def extract_text_from_file(
     }
 
 
+@router.get("/templates", response_model=List[LetterTemplateResponse])
+async def list_templates(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    result = await db.execute(
+        select(LetterTemplate)
+        .where(LetterTemplate.is_active == True)
+        .order_by(LetterTemplate.category, LetterTemplate.name)
+    )
+    return result.scalars().all()
+
+
+@router.post("/templates", response_model=LetterTemplateResponse, status_code=201)
+async def create_template(
+    data: LetterTemplateCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_admin),
+):
+    if not data.name.strip() or not data.body.strip() or not data.category.strip():
+        raise HTTPException(400, "name, category, and body are required")
+    tpl = LetterTemplate(
+        name=data.name.strip(),
+        category=data.category.strip(),
+        description=data.description,
+        body=data.body.strip(),
+        created_by=current_user.id,
+    )
+    db.add(tpl)
+    await db.commit()
+    await db.refresh(tpl)
+    return tpl
+
+
+@router.put("/templates/{template_id}", response_model=LetterTemplateResponse)
+async def update_template(
+    template_id: int,
+    data: LetterTemplateUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_admin),
+):
+    result = await db.execute(select(LetterTemplate).where(LetterTemplate.id == template_id))
+    tpl = result.scalar_one_or_none()
+    if not tpl:
+        raise HTTPException(404, "Template not found")
+    if data.name is not None:
+        tpl.name = data.name.strip()
+    if data.category is not None:
+        tpl.category = data.category.strip()
+    if data.description is not None:
+        tpl.description = data.description
+    if data.body is not None:
+        tpl.body = data.body.strip()
+    if data.is_active is not None:
+        tpl.is_active = data.is_active
+    await db.commit()
+    await db.refresh(tpl)
+    return tpl
+
+
+@router.delete("/templates/{template_id}", status_code=204)
+async def delete_template(
+    template_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_admin),
+):
+    result = await db.execute(select(LetterTemplate).where(LetterTemplate.id == template_id))
+    tpl = result.scalar_one_or_none()
+    if not tpl:
+        raise HTTPException(404, "Template not found")
+    tpl.is_active = False
+    await db.commit()
+
+
 @router.post("/stream")
 async def stream_letter(
     request: LetterRequest,
@@ -513,14 +619,29 @@ async def stream_letter(
     for msg in history:
         llm_messages.append({"role": msg.role, "content": msg.content})
 
+    # Resolve template_id → inject body as draft_text (MODE 1)
+    draft_text = request.draft_text
+    attachment_name = request.attachment_name
+    if request.template_id and not draft_text:
+        tpl_result = await db.execute(
+            select(LetterTemplate).where(
+                LetterTemplate.id == request.template_id,
+                LetterTemplate.is_active == True,
+            )
+        )
+        tpl = tpl_result.scalar_one_or_none()
+        if tpl:
+            draft_text = tpl.body
+            attachment_name = tpl.name
+
     # Compose the final user message
     user_content = request.message
-    if request.draft_text and request.draft_text.strip():
+    if draft_text and draft_text.strip():
         # Draft/document uploaded — inject as context block
-        fname = request.attachment_name or "uploaded document"
+        fname = attachment_name or "uploaded document"
         user_content = (
             f"=== DRAFT DOCUMENT: {fname} ===\n"
-            f"{request.draft_text.strip()}\n"
+            f"{draft_text.strip()}\n"
             f"=== END OF DRAFT ===\n\n"
             f"{request.message}"
         )
@@ -537,7 +658,7 @@ async def stream_letter(
         session_id=session.id,
         role="user",
         content=request.message,
-        attachment_name=request.attachment_name,
+        attachment_name=attachment_name,
     )
     db.add(user_db_msg)
     await db.commit()
@@ -546,9 +667,6 @@ async def stream_letter(
     async def event_generator() -> AsyncGenerator[str, None]:
         full_response = ""
         response_time = 0
-
-        def _err_event(msg: str) -> str:
-            return f"data: {json.dumps({'type': 'error', 'content': msg}, ensure_ascii=True)}\n\n"
 
         try:
             yield f"data: {json.dumps({'type': 'session_id', 'session_id': session.id})}\n\n"

@@ -54,40 +54,18 @@ interface ToneResult {
   suggestions: string[]
 }
 
-// ── Template library data ─────────────────────────────────────────────────────
-
-const TEMPLATE_LIBRARY: Record<string, { label: string; prompt: string }[]> = {
-  'Immigration & Visa': [
-    { label: 'Visitor Visa Application', prompt: 'Draft a formal visitor visa application letter. I am applying to visit [country] for [purpose] from [start date] to [end date]. My name is [name], passport number [number].' },
-    { label: 'Student Visa Support Letter', prompt: 'Draft a support letter for a student visa application. The applicant is [name], enrolled at [institution] for [course], starting [date].' },
-    { label: 'Sponsor Letter (Family Visit)', prompt: 'Draft a sponsorship letter for a family member visiting. I am [your name], residing at [address], and I am sponsoring [relative name and relationship] to visit from [date] to [date].' },
-    { label: 'Character Reference (Visa)', prompt: 'Draft a character reference letter for a visa application for [name]. I have known them for [duration] in the capacity of [relationship].' },
-  ],
-  'Legal & Government': [
-    { label: 'Statutory Declaration', prompt: 'Draft a formal statutory declaration. I, [full name], residing at [address], solemnly declare the following facts: [key facts].' },
-    { label: 'Freedom of Information Request', prompt: 'Draft a Freedom of Information request letter to [department/authority] requesting access to documents relating to [topic/reference].' },
-    { label: 'Formal Complaint Letter', prompt: 'Draft a formal complaint letter to [organisation] regarding [issue]. The incident occurred on [date]. I have already attempted to resolve this by [previous steps].' },
-    { label: 'Legal Demand / Notice', prompt: 'Draft a formal legal demand letter to [recipient] regarding [matter]. I require [action/payment/remedy] by [deadline].' },
-  ],
-  'Employment': [
-    { label: 'Employment Verification Letter', prompt: 'Draft an employment verification letter confirming that [employee name] is employed at [company] as [position] since [start date] with a salary of [amount].' },
-    { label: 'Resignation Letter', prompt: 'Draft a professional resignation letter from [name] to [manager/company]. Last working day to be [date]. Include thanks for the opportunity.' },
-    { label: 'Job Application Cover Letter', prompt: 'Draft a cover letter applying for the position of [job title] at [company]. My background is in [field] with [years] of experience in [skills].' },
-    { label: 'Reference Letter (Employee)', prompt: 'Draft a reference letter for [employee name] who worked at [company] as [role] from [dates]. Highlight their skills in [skills].' },
-  ],
-  'Tenancy & Property': [
-    { label: 'Rental Application Letter', prompt: 'Draft a rental application letter for [property address]. I am [name], employed as [job] earning [income], and I am looking for a [term] tenancy.' },
-    { label: 'Notice to Vacate (Tenant)', prompt: 'Draft a notice to vacate from tenant [name] to landlord [name] for property [address]. Vacating on [date] as per [notice period] requirement.' },
-    { label: 'Maintenance Request Letter', prompt: 'Draft a formal maintenance request letter to [landlord/agent] for property [address] regarding [issue]. The problem started on [date].' },
-    { label: 'Tenancy Dispute Letter', prompt: 'Draft a formal letter disputing [bond deduction/rent increase/maintenance refusal] from [landlord name] regarding property [address].' },
-  ],
-  'Business': [
-    { label: 'Business Proposal Letter', prompt: 'Draft a business proposal letter to [company name] proposing [service/product/partnership]. Our company [your company] can offer [value proposition].' },
-    { label: 'Invoice Dispute Letter', prompt: 'Draft a formal letter disputing invoice [number] from [supplier] dated [date] for [amount]. The dispute is regarding [reason].' },
-    { label: 'Contract Termination Letter', prompt: 'Draft a contract termination letter to [company] for contract [reference/description]. Termination effective [date] as per clause [clause] of the agreement.' },
-    { label: 'Letter of Intent', prompt: 'Draft a letter of intent for [purpose: purchase/partnership/employment]. The key terms are [terms]. Subject to formal agreement by [date].' },
-  ],
+interface LetterTemplate {
+  id: number
+  name: string
+  category: string
+  description?: string
+  body: string
+  is_active: boolean
 }
+
+// ── Draft intent detection ────────────────────────────────────────────────────
+
+const DRAFT_INTENT_RE = /\b(draft|prepare|write|compose|create|generate)\b.{0,40}\b(letter|email|correspondence|application|request|notice|declaration|proposal)\b/i
 
 // ── Simple word-diff utility ──────────────────────────────────────────────────
 
@@ -278,9 +256,14 @@ export default function LetterAssistPage() {
   const [diffImproved, setDiffImproved]   = useState<string>('')
   const [showDiff, setShowDiff]           = useState(false)
 
-  // Template Library
+  // Template Library (DB-backed)
   const [showTemplates, setShowTemplates] = useState(false)
   const [templateCategory, setTemplateCategory] = useState<string | null>(null)
+
+  // Template selection modal (shown when draft intent detected on send)
+  const [pendingMessage, setPendingMessage] = useState<string | null>(null)
+  const [showTemplateModal, setShowTemplateModal] = useState(false)
+  const [templateModalCategory, setTemplateModalCategory] = useState<string | null>(null)
 
   const fileInputRef     = useRef<HTMLInputElement>(null)
   const pasteTextareaRef = useRef<HTMLTextAreaElement>(null)
@@ -293,6 +276,19 @@ export default function LetterAssistPage() {
     () => letterAssistApi.sessions().then(r => r.data),
     { refetchOnWindowFocus: false }
   )
+
+  // ── DB Letter templates ────────────────────────────────────────────────────
+  const { data: dbTemplates = [] } = useQuery<LetterTemplate[]>(
+    'letter-templates',
+    () => letterAssistApi.listTemplates().then(r => r.data),
+    { refetchOnWindowFocus: false, staleTime: 60_000 }
+  )
+
+  // Group templates by category for display
+  const templatesByCategory = dbTemplates.reduce<Record<string, LetterTemplate[]>>((acc, t) => {
+    ;(acc[t.category] ??= []).push(t)
+    return acc
+  }, {})
 
   // ── Load messages when sessionId changes ──────────────────────────────────
   useEffect(() => {
@@ -412,9 +408,17 @@ export default function LetterAssistPage() {
     setAbortCtrl(ctrl)
   }, [pasteContent, isStreaming])
 
-  // ── Send ──────────────────────────────────────────────────────────────────
-  const handleSend = useCallback(() => {
-    const text = input.trim()
+  // ── Apply a DB template as draft ─────────────────────────────────────────
+  const applyTemplate = useCallback((tpl: LetterTemplate) => {
+    setDraft({ name: tpl.name, text: tpl.body, truncated: false })
+    setShowTemplates(false)
+    setTemplateCategory(null)
+    toast.success(`Template loaded: ${tpl.name}`)
+    setTimeout(() => textareaRef.current?.focus(), 50)
+  }, [])
+
+  // ── Send (with optional template inject for pending-message flow) ─────────
+  const doSend = useCallback((text: string, templateId?: number) => {
     if (!text || isStreaming) return
 
     const userMsg: LocalMessage = {
@@ -423,10 +427,7 @@ export default function LetterAssistPage() {
       attachment_name: draft?.name,
     }
     setMessages(prev => [...prev, userMsg])
-
-    const assistantMsg: LocalMessage = { role: 'assistant', content: '', isStreaming: true }
-    setMessages(prev => [...prev, assistantMsg])
-
+    setMessages(prev => [...prev, { role: 'assistant', content: '', isStreaming: true }])
     setInput('')
     setDraft(null)
     setIsStreaming(true)
@@ -437,14 +438,13 @@ export default function LetterAssistPage() {
         message: text,
         draft_text: draft?.text,
         attachment_name: draft?.name,
+        template_id: templateId,
       },
       (token) => {
         setMessages(prev => {
           const updated = [...prev]
           const last = updated[updated.length - 1]
-          if (last?.role === 'assistant') {
-            updated[updated.length - 1] = { ...last, content: last.content + token, isStreaming: true }
-          }
+          if (last?.role === 'assistant') updated[updated.length - 1] = { ...last, content: last.content + token, isStreaming: true }
           return updated
         })
       },
@@ -455,13 +455,12 @@ export default function LetterAssistPage() {
           const last = updated[updated.length - 1]
           if (last?.role === 'assistant') {
             updated[updated.length - 1] = { ...last, isStreaming: false }
-            // Auto-save version for rephrase-style prompts
-            const userMsg = updated[updated.length - 2]
-            const lowerMsg = (userMsg?.content || '').toLowerCase()
-            if (lowerMsg.includes('rephrase') || lowerMsg.includes('improve') ||
-                lowerMsg.includes('rewrite') || lowerMsg.includes('correct') ||
-                lowerMsg.includes('fix grammar')) {
-              setVersions(v => [...v, last.content + (last.content ? '' : '')])
+            const userM = updated[updated.length - 2]
+            const lowerM = (userM?.content || '').toLowerCase()
+            if (lowerM.includes('rephrase') || lowerM.includes('improve') ||
+                lowerM.includes('rewrite') || lowerM.includes('correct') ||
+                lowerM.includes('fix grammar')) {
+              setVersions(v => [...v, last.content])
             }
           }
           return updated
@@ -480,17 +479,29 @@ export default function LetterAssistPage() {
         setMessages(prev => {
           const updated = [...prev]
           const last = updated[updated.length - 1]
-          if (last?.role === 'assistant') {
-            updated[updated.length - 1] = { ...last, content: `Error: ${err}`, isStreaming: false }
-          }
+          if (last?.role === 'assistant') updated[updated.length - 1] = { ...last, content: `Error: ${err}`, isStreaming: false }
           return updated
         })
         setAbortCtrl(null)
       }
     )
-
     setAbortCtrl(ctrl)
-  }, [input, isStreaming, sessionId, draft, navigate, refetchSessions])
+  }, [isStreaming, sessionId, draft, navigate, refetchSessions])
+
+  // ── Send ──────────────────────────────────────────────────────────────────
+  const handleSend = useCallback(() => {
+    const text = input.trim()
+    if (!text || isStreaming) return
+
+    // Intent detection: if message looks like a draft request AND DB templates exist AND no draft loaded, show picker
+    if (DRAFT_INTENT_RE.test(text) && dbTemplates.length > 0 && !draft) {
+      setPendingMessage(text)
+      setShowTemplateModal(true)
+      setTemplateModalCategory(null)
+      return
+    }
+    doSend(text)
+  }, [input, isStreaming, doSend, dbTemplates, draft])
 
   // ── Stop ──────────────────────────────────────────────────────────────────
   const handleStop = () => {
@@ -948,7 +959,7 @@ export default function LetterAssistPage() {
             </div>
           )}
 
-          {/* ── Template Library panel ─────────────────────────────────────── */}
+          {/* ── Template Library panel (DB-backed) ───────────────────────── */}
           {showTemplates && (
             <div className="mb-3 rounded-xl overflow-hidden"
               style={{ border: '1px solid rgba(234,88,12,0.4)', background: 'var(--bg-overlay)' }}>
@@ -957,7 +968,7 @@ export default function LetterAssistPage() {
                 <div className="flex items-center gap-2">
                   <Library size={13} style={{ color: '#ea580c' }} />
                   <span className="text-xs font-semibold" style={{ color: '#ea580c' }}>
-                    {templateCategory ? templateCategory : 'Template Library — pick a category'}
+                    {templateCategory ? templateCategory : 'Letter Templates — pick a category'}
                   </span>
                   {templateCategory && (
                     <button onClick={() => setTemplateCategory(null)} className="text-[10px] px-1.5 py-0.5 rounded"
@@ -968,39 +979,135 @@ export default function LetterAssistPage() {
                   <XIcon size={14} />
                 </button>
               </div>
-              {!templateCategory ? (
+              {dbTemplates.length === 0 ? (
+                <div className="p-6 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+                  No templates yet. Ask your administrator to create letter templates.
+                </div>
+              ) : !templateCategory ? (
                 /* Category grid */
                 <div className="p-3 grid grid-cols-2 sm:grid-cols-3 gap-2">
-                  {Object.keys(TEMPLATE_LIBRARY).map(cat => (
+                  {Object.keys(templatesByCategory).map(cat => (
                     <button key={cat} onClick={() => setTemplateCategory(cat)}
                       className="flex items-center gap-2 p-3 rounded-xl text-left text-xs transition-all hover:scale-[1.01]"
                       style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', color: 'var(--text-primary)' }}>
                       <FileText size={13} style={{ color: '#ea580c', flexShrink: 0 }} />
                       <span className="font-medium">{cat}</span>
+                      <span className="ml-auto text-[10px] px-1.5 rounded-full"
+                        style={{ background: 'rgba(234,88,12,0.12)', color: '#ea580c' }}>
+                        {templatesByCategory[cat].length}
+                      </span>
                     </button>
                   ))}
                 </div>
               ) : (
-                /* Templates in category */
+                /* Templates in category — selecting loads body as draft */
                 <div className="p-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {(TEMPLATE_LIBRARY[templateCategory] || []).map(tpl => (
-                    <button key={tpl.label}
-                      onClick={() => {
-                        setInput(tpl.prompt)
-                        setShowTemplates(false)
-                        setTemplateCategory(null)
-                        setTimeout(() => textareaRef.current?.focus(), 50)
-                      }}
+                  {(templatesByCategory[templateCategory] || []).map(tpl => (
+                    <button key={tpl.id}
+                      onClick={() => applyTemplate(tpl)}
                       className="text-left p-3 rounded-xl text-xs transition-all hover:scale-[1.01]"
                       style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', color: 'var(--text-primary)' }}>
-                      <p className="font-semibold mb-1" style={{ color: '#ea580c' }}>{tpl.label}</p>
+                      <p className="font-semibold mb-1" style={{ color: '#ea580c' }}>{tpl.name}</p>
                       <p className="leading-relaxed text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                        {tpl.prompt.slice(0, 90)}…
+                        {tpl.description || tpl.body.slice(0, 90)}…
                       </p>
                     </button>
                   ))}
                 </div>
               )}
+            </div>
+          )}
+
+          {/* ── Template Selection Modal (intent-triggered) ───────────────── */}
+          {showTemplateModal && (
+            <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-4"
+              style={{ background: 'rgba(0,0,0,0.6)' }}>
+              <div className="w-full max-w-2xl rounded-2xl overflow-hidden"
+                style={{ background: 'var(--bg-surface)', border: '1px solid var(--border)' }}>
+                {/* Header */}
+                <div className="flex items-center justify-between px-4 py-3 border-b"
+                  style={{ borderColor: 'var(--border-subtle)', background: 'rgba(234,88,12,0.06)' }}>
+                  <div className="flex items-center gap-2">
+                    <Library size={15} style={{ color: '#ea580c' }} />
+                    <span className="font-semibold text-sm" style={{ color: '#ea580c' }}>
+                      {templateModalCategory ? templateModalCategory : 'Choose a Template'}
+                    </span>
+                    {templateModalCategory && (
+                      <button onClick={() => setTemplateModalCategory(null)}
+                        className="text-[10px] px-1.5 py-0.5 rounded"
+                        style={{ background: 'rgba(234,88,12,0.15)', color: '#ea580c' }}>← Back</button>
+                    )}
+                  </div>
+                  <button onClick={() => { setShowTemplateModal(false); setPendingMessage(null) }}
+                    style={{ color: 'var(--text-muted)' }}>
+                    <XIcon size={15} />
+                  </button>
+                </div>
+
+                {/* Body */}
+                <div className="p-4 max-h-[60vh] overflow-y-auto">
+                  {!templateModalCategory ? (
+                    <div className="space-y-3">
+                      <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                        A template was found for your request. Choose one below, or skip to draft without a template.
+                      </p>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                        {Object.keys(templatesByCategory).map(cat => (
+                          <button key={cat} onClick={() => setTemplateModalCategory(cat)}
+                            className="flex items-center gap-2 p-3 rounded-xl text-left text-xs transition-all hover:scale-[1.01]"
+                            style={{ background: 'var(--bg-overlay)', border: '1px solid var(--border-subtle)', color: 'var(--text-primary)' }}>
+                            <FileText size={12} style={{ color: '#ea580c', flexShrink: 0 }} />
+                            <span className="font-medium">{cat}</span>
+                            <span className="ml-auto text-[10px] px-1 rounded-full"
+                              style={{ background: 'rgba(234,88,12,0.12)', color: '#ea580c' }}>
+                              {templatesByCategory[cat].length}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {(templatesByCategory[templateModalCategory] || []).map(tpl => (
+                        <button key={tpl.id}
+                          onClick={() => {
+                            setShowTemplateModal(false)
+                            const msg = pendingMessage!
+                            setPendingMessage(null)
+                            setInput('')
+                            doSend(msg, tpl.id)
+                          }}
+                          className="text-left p-3 rounded-xl text-xs transition-all hover:scale-[1.01]"
+                          style={{ background: 'var(--bg-overlay)', border: '1px solid rgba(234,88,12,0.3)', color: 'var(--text-primary)' }}>
+                          <p className="font-semibold mb-1" style={{ color: '#ea580c' }}>{tpl.name}</p>
+                          <p className="leading-relaxed text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                            {tpl.description || tpl.body.slice(0, 100)}…
+                          </p>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Footer */}
+                <div className="flex items-center justify-between px-4 py-3 border-t"
+                  style={{ borderColor: 'var(--border-subtle)' }}>
+                  <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                    Select a template to use its format, or skip to draft freely.
+                  </span>
+                  <button
+                    onClick={() => {
+                      setShowTemplateModal(false)
+                      const msg = pendingMessage!
+                      setPendingMessage(null)
+                      doSend(msg)
+                    }}
+                    className="px-3 py-1.5 rounded-lg text-xs font-medium"
+                    style={{ background: 'var(--bg-overlay)', border: '1px solid var(--border)', color: 'var(--text-secondary)' }}>
+                    Skip — Draft from Scratch
+                  </button>
+                </div>
+              </div>
             </div>
           )}
 

@@ -43,6 +43,7 @@ from app.services.doc_generator import EXPORT_FORMATS, generate_document
 from app.services.embedding import embed_texts
 from app.services.pdf_service import search_documents
 from app.services.web_search import search_web_content
+from app.api._sse import err_event as _err_event
 
 logger = structlog.get_logger()
 
@@ -535,10 +536,6 @@ async def stream_doc_gen(
         full_response = ""
         response_time = 0
         filename: Optional[str] = None
-
-        def _err_event(msg: str) -> str:
-            # Safe serialisation — ascii-escape any non-JSON-safe characters in msg
-            return f"data: {json.dumps({'type': 'error', 'content': msg}, ensure_ascii=True)}\n\n"
 
         # Top-level guard: any unhandled exception yields an error event instead
         # of causing uvicorn to reset the TCP connection (which the browser

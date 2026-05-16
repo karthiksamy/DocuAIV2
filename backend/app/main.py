@@ -23,7 +23,7 @@ from app.api.doc_gen import router as doc_gen_router
 from app.api.text_corrector import router as text_corrector_router
 from app.models.settings import AppSettings  # ensure table is created
 from app.models.graph import Entity, Relationship  # ensure graph tables are created
-from app.models.letter import LetterSession, LetterMessage  # ensure letter tables are created
+from app.models.letter import LetterSession, LetterMessage, LetterTemplate  # ensure letter tables are created
 from app.models.doc_gen import DocGenHistory  # ensure doc_gen_history table is created
 from app.models.text_correction import TextCorrectionJob  # ensure table is created
 from app.models.document import DocumentVersion, DocumentAccess, KnowledgeGap  # new models
@@ -68,6 +68,7 @@ async def lifespan(app: FastAPI):
             # LetterAssist tables
             "CREATE TABLE IF NOT EXISTS letter_sessions (id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), title VARCHAR(500), is_active BOOLEAN DEFAULT TRUE, created_at TIMESTAMPTZ DEFAULT NOW(), updated_at TIMESTAMPTZ)",
             "CREATE TABLE IF NOT EXISTS letter_messages (id SERIAL PRIMARY KEY, session_id INTEGER NOT NULL REFERENCES letter_sessions(id) ON DELETE CASCADE, role VARCHAR(20) NOT NULL, content TEXT NOT NULL, attachment_name VARCHAR(500), created_at TIMESTAMPTZ DEFAULT NOW())",
+            "CREATE TABLE IF NOT EXISTS letter_templates (id SERIAL PRIMARY KEY, name VARCHAR(200) NOT NULL, category VARCHAR(100) NOT NULL, description VARCHAR(500), body TEXT NOT NULL, is_active BOOLEAN DEFAULT TRUE, created_by INTEGER NOT NULL REFERENCES users(id), created_at TIMESTAMPTZ DEFAULT NOW(), updated_at TIMESTAMPTZ)",
             # DocGen history table
             "CREATE TABLE IF NOT EXISTS doc_gen_history (id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), title VARCHAR(500), prompt TEXT NOT NULL, format VARCHAR(20) NOT NULL, content TEXT, filename VARCHAR(500), created_at TIMESTAMPTZ DEFAULT NOW())",
             "ALTER TABLE doc_gen_history ADD COLUMN IF NOT EXISTS is_pinned BOOLEAN DEFAULT FALSE",

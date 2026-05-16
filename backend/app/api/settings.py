@@ -265,16 +265,15 @@ async def update_settings(
             s.default_model = None
 
     if data.embedding_model is not None:
+        from app.services.ai_service import get_embed_context_length
         new_embedding = data.embedding_model.strip() or None
         if new_embedding != (s.embedding_model or app_config.EMBEDDING_MODEL):
             s.embedding_model = new_embedding
             s.embed_dim = runtime_cfg.dim_for_model(new_embedding or app_config.EMBEDDING_MODEL)
-            from app.services.ai_service import get_embed_context_length
             s.embed_context_length = get_embed_context_length(new_embedding or app_config.EMBEDDING_MODEL)
         elif new_embedding is None:
             s.embedding_model = None
             s.embed_dim = runtime_cfg.dim_for_model(app_config.EMBEDDING_MODEL)
-            from app.services.ai_service import get_embed_context_length
             s.embed_context_length = get_embed_context_length(app_config.EMBEDDING_MODEL)
 
     # Allow admin to override context lengths manually (takes precedence over auto-populate)
@@ -295,7 +294,7 @@ async def update_settings(
     # Always enforce embedding model context limit if either embedding_model or chunk_size changed
     if data.chunk_size is not None or data.embedding_model is not None or data.embed_context_length is not None:
         embed_ctx = s.embed_context_length or runtime_cfg.embed_context_length
-        current_chunk_size = s.chunk_size or 1000
+        current_chunk_size = s.chunk_size or runtime_cfg.chunk_size
         if current_chunk_size > embed_ctx:
             embed_model = s.embedding_model or app_config.EMBEDDING_MODEL
             raise HTTPException(
