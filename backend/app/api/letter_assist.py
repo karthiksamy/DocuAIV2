@@ -398,7 +398,10 @@ async def _stream_letter(
                         "options":  {
                             "temperature": temperature,
                             "num_predict": ollama_num_predict,
-                            "num_ctx":     runtime_cfg.llm_context_size,
+                            # Do not override num_ctx — let Ollama use the model's
+                            # native context window (llama3.2 = 131072 tokens).
+                            # The DB llm_context_size is for embedding/RAG chunking,
+                            # not for capping the letter generation context.
                         },
                     },
                 ) as response:
@@ -537,8 +540,10 @@ async def extract_text_from_file(
     if not text:
         raise HTTPException(422, "Could not extract any text from the uploaded file.")
 
-    # Cap at ~12 000 chars to avoid blowing out the context window
-    cap = 12000
+    # Allow up to ~300 000 chars (≈100k tokens) — well within llama3.2's 128k window.
+    # The system prompt + instructions consume ~2k tokens; this leaves ample headroom
+    # for the full document and the generated letter response.
+    cap = 300_000
     truncated = len(text) > cap
     return {
         "filename": file.filename,
