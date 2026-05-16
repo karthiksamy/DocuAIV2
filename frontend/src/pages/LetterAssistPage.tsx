@@ -60,7 +60,51 @@ interface LetterTemplate {
   category: string
   description?: string
   body: string
+  org_header?: string
   is_active: boolean
+  has_logo_left: boolean
+  has_logo_center: boolean
+  has_logo_right: boolean
+}
+
+// Mini letterhead strip shown on template cards
+function LetterheadStrip({ tpl, compact = false }: { tpl: LetterTemplate; compact?: boolean }) {
+  const baseUrl = import.meta.env.VITE_API_URL || ''
+  const positions = ['left', 'center', 'right'] as const
+  const hasAnyLogo = tpl.has_logo_left || tpl.has_logo_center || tpl.has_logo_right
+  const hasHeader  = !!(tpl.org_header)
+  if (!hasAnyLogo && !hasHeader) return null
+  const h = compact ? 'h-6' : 'h-8'
+  return (
+    <div className="w-full rounded border bg-white overflow-hidden mb-2"
+      style={{ borderColor: '#e5e7eb' }}>
+      {hasAnyLogo && (
+        <div className="flex items-center justify-between px-2 py-1">
+          {positions.map(pos => {
+            const has = tpl[`has_logo_${pos}` as 'has_logo_left' | 'has_logo_center' | 'has_logo_right']
+            return (
+              <div key={pos} className={`flex-1 flex ${pos === 'left' ? 'justify-start' : pos === 'right' ? 'justify-end' : 'justify-center'}`}>
+                {has && (
+                  <img
+                    src={`${baseUrl}/letter-assist/templates/${tpl.id}/logo/${pos}`}
+                    alt={pos}
+                    className={`${h} object-contain`}
+                  />
+                )}
+              </div>
+            )
+          })}
+        </div>
+      )}
+      {hasHeader && (
+        <div className={`text-center border-t px-1 py-0.5 ${compact ? 'text-[6px]' : 'text-[7px]'} leading-tight text-gray-600`}
+          style={{ borderColor: '#d1d5db' }}>
+          {tpl.org_header!.split('\n').slice(0, compact ? 1 : 2).join(' · ')}
+        </div>
+      )}
+      <div className="border-t mx-2" style={{ borderColor: '#374151' }} />
+    </div>
+  )
 }
 
 // ── Draft intent detection ────────────────────────────────────────────────────
@@ -421,6 +465,7 @@ export default function LetterAssistPage() {
   // ── Apply a DB template as draft ─────────────────────────────────────────
   const applyTemplate = useCallback((tpl: LetterTemplate) => {
     setDraft({ name: tpl.name, text: tpl.body, truncated: false })
+    setActiveTemplateId(tpl.id)
     setShowTemplates(false)
     setTemplateCategory(null)
     toast.success(`Template loaded: ${tpl.name}`)
@@ -1027,7 +1072,8 @@ export default function LetterAssistPage() {
                       onClick={() => applyTemplate(tpl)}
                       className="text-left p-3 rounded-xl text-xs transition-all hover:scale-[1.01]"
                       style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', color: 'var(--text-primary)' }}>
-                      <p className="font-semibold mb-1" style={{ color: '#ea580c' }}>{tpl.name}</p>
+                      <LetterheadStrip tpl={tpl} compact />
+                      <p className="font-semibold mb-0.5" style={{ color: '#ea580c' }}>{tpl.name}</p>
                       <p className="leading-relaxed text-[11px]" style={{ color: 'var(--text-muted)' }}>
                         {tpl.description || tpl.body.slice(0, 90)}…
                       </p>
@@ -1087,7 +1133,7 @@ export default function LetterAssistPage() {
                       </div>
                     </div>
                   ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       {(templatesByCategory[templateModalCategory] || []).map(tpl => (
                         <button key={tpl.id}
                           onClick={() => {
@@ -1099,7 +1145,8 @@ export default function LetterAssistPage() {
                           }}
                           className="text-left p-3 rounded-xl text-xs transition-all hover:scale-[1.01]"
                           style={{ background: 'var(--bg-overlay)', border: '1px solid rgba(234,88,12,0.3)', color: 'var(--text-primary)' }}>
-                          <p className="font-semibold mb-1" style={{ color: '#ea580c' }}>{tpl.name}</p>
+                          <LetterheadStrip tpl={tpl} />
+                          <p className="font-semibold mb-0.5" style={{ color: '#ea580c' }}>{tpl.name}</p>
                           <p className="leading-relaxed text-[11px]" style={{ color: 'var(--text-muted)' }}>
                             {tpl.description || tpl.body.slice(0, 100)}…
                           </p>
