@@ -8,7 +8,7 @@ x-app-env: &app-env
   POSTGRES_USER: ${POSTGRES_USER:-docuai}
   POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-docuai_secret}
   POSTGRES_DB: ${POSTGRES_DB:-docuai}
-  OLLAMA_HOST: ${OLLAMA_HOST:-http://host.docker.internal:11434}
+  OLLAMA_HOST: ${OLLAMA_HOST:-http://svc-ollama:11434}
   OLLAMA_EMBED_HOST: ${OLLAMA_EMBED_HOST:-}
   # vLLM — OpenAI-compatible GPU inference server (optional, start with --profile vllm)
   VLLM_HOST: ${VLLM_HOST:-http://svc-vllm:8000}
@@ -96,6 +96,37 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+
+  # ── Ollama — LLM inference server (GPU) ─────────────────────────────────────
+  # Started automatically by docuai.sh when no host Ollama is detected.
+  # If Ollama is already installed on the host, docuai.sh uses it instead and
+  # this container is NOT started (profile: ollama must be passed explicitly).
+  # OLLAMA_KEEP_ALIVE=-1 keeps models resident in GPU VRAM permanently.
+  svc-ollama:
+    image: ollama/ollama:latest
+    pull_policy: if_not_present
+    container_name: docuai_ollama
+    restart: unless-stopped
+    environment:
+      OLLAMA_KEEP_ALIVE: "-1"
+    volumes:
+      - ollama_data:/root/.ollama
+    ports:
+      - "11434:11434"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:11434/ || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    profiles: [ollama]
 
   # ── API server (FastAPI) — built from Dockerfile.cpu with USE_GPU=1 on GPU systems
   # On CPU-only systems docker-compose.cpu.yml overrides USE_GPU to 0 and removes
@@ -353,7 +384,7 @@ services:
             - driver: nvidia
               count: 1
               capabilities: [gpu]
-    profiles: [vllm, full]
+    profiles: [vllm]
 
   # ── LocalAI — OpenAI-compatible API for local inference ──────────────────────
   # No GPU required, but supports GPU acceleration if configured.

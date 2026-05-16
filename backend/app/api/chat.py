@@ -611,25 +611,30 @@ async def stream_chat(
         # 5. Done signal
         yield f"data: {json.dumps({'type': 'done', 'sources': sources, 'response_time_ms': response_time, 'export_format': export_fmt})}\n\n"
 
-        # 6. Save assistant message to DB
-        from app.core.database import AsyncSessionLocal
-        async with AsyncSessionLocal() as save_db:
-            assistant_msg = ChatMessage(
-                session_id=session.id,
-                role="assistant",
-                content=full_response,
-                sources=sources,
-                response_time_ms=response_time,
-            )
-            save_db.add(assistant_msg)
-            if len(history) == 0:
-                result2 = await save_db.execute(
-                    select(ChatSession).where(ChatSession.id == session.id)
+        # 6. Save assistant message to DB — wrapped so a DB error never crashes
+        # the generator after the done signal has already been sent to the client.
+        try:
+            from app.core.database import AsyncSessionLocal
+            async with AsyncSessionLocal() as save_db:
+                assistant_msg = ChatMessage(
+                    session_id=session.id,
+                    role="assistant",
+                    content=full_response,
+                    sources=sources,
+                    response_time_ms=response_time,
                 )
-                s = result2.scalar_one_or_none()
-                if s:
-                    s.title = request.message[:60]
-            await save_db.commit()
+                save_db.add(assistant_msg)
+                if len(history) == 0:
+                    result2 = await save_db.execute(
+                        select(ChatSession).where(ChatSession.id == session.id)
+                    )
+                    s = result2.scalar_one_or_none()
+                    if s:
+                        s.title = request.message[:60]
+                await save_db.commit()
+        except Exception as _dbe:
+            import structlog as _sl
+            _sl.get_logger().error("chat DB save failed (message not persisted)", error=str(_dbe))
 
     return StreamingResponse(
         event_generator(),

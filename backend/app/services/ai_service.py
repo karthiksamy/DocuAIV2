@@ -128,12 +128,13 @@ SYSTEM_PROMPT = (
     "detail the excerpts contain — be thorough and complete.\n"
     "  2. If the excerpts contain the answer (fully or partially), answer from them precisely. "
     "Paraphrase or quote the relevant sections. Cite the source document.\n"
-    "  3. If the excerpts contain only partial information, give what is available from the "
-    "documents and clearly note which parts come from your general knowledge.\n"
-    "  4. Only if the excerpts contain NO relevant information at all, answer from your general "
-    "knowledge and begin the answer with: "
-    "'*Note: This answer is based on general knowledge — the uploaded documents do not "
-    "contain specific information about this topic.*'\n"
+    "  3. If the excerpts contain only partial information, answer ONLY from what the excerpts "
+    "contain and clearly state which specific information is missing or not covered in the "
+    "documents. Do NOT supplement with general knowledge.\n"
+    "  4. If the excerpts contain NO relevant information, respond: "
+    "'I could not find relevant information about this topic in the uploaded documents or "
+    "indexed web pages. Please upload related documents or ensure the relevant content has "
+    "been indexed.' Do NOT answer from general knowledge.\n"
     "  5. Never fabricate document-specific facts (names, dates, reference numbers, amounts) "
     "that are not in the excerpts.\n\n"
 
@@ -1107,18 +1108,19 @@ async def chat_stream(
                 content = (
                     f"{context_str}\n\n"
                     f"Question: {content}\n\n"
-                    f"Answer thoroughly using the document excerpts above. "
+                    f"Answer ONLY using the document excerpts above. "
                     f"Extract EVERY relevant point the excerpts contain. "
-                    f"If the excerpts fully answer the question, answer from them only. "
-                    f"If the excerpts are partially relevant, use them and supplement with your knowledge, clearly noting what comes from each source. "
+                    f"Do NOT use general knowledge — if the excerpts do not fully cover the question, "
+                    f"state clearly what is covered and what specific information is not available in the documents. "
                     f"Focus on the latest question only."
                 )
             elif msg["role"] == "user" and i == len(recent_messages) - 1 and not context_str:
                 content = (
                     f"Question: {content}\n\n"
-                    f"No document excerpts were retrieved for this query. "
-                    f"Answer from your general knowledge and begin your response with: "
-                    f"'*Note: No matching document excerpts were found — answering from general knowledge.*'"
+                    f"No document excerpts were found for this query in the uploaded documents or indexed web pages. "
+                    f"Do NOT answer from general knowledge. Respond only with: "
+                    f"'I could not find relevant information about this topic in the uploaded documents or indexed web pages. "
+                    f"Please upload related documents or ensure the relevant content has been indexed.'"
                 )
             new_msg = {"role": msg["role"], "content": content}
             if "images" in msg:

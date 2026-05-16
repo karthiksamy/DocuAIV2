@@ -223,7 +223,7 @@ export const streamLetter = (
       if (buffer.trim()) processLine(buffer.trim())
       if (!doneFired) onDone({ session_id: sessionId, response_time_ms: responseTimeMs })
     } catch (err: any) {
-      if (err.name !== 'AbortError' && !abortController.signal.aborted) {
+      if (err.name !== 'AbortError' && !abortController.signal.aborted && !doneFired) {
         onError('Stream interrupted — the server may have closed the connection')
       }
     }
@@ -541,7 +541,7 @@ export const streamDocGen = (
       if (buffer.trim()) processLine(buffer.trim())
       if (!doneFired) onDone({ response_time_ms: 0 })
     } catch (err: any) {
-      if (err.name !== 'AbortError' && !abortController.signal.aborted) {
+      if (err.name !== 'AbortError' && !abortController.signal.aborted && !doneFired) {
         onError('Stream interrupted — the server may have closed the connection')
       }
     }
@@ -592,6 +592,7 @@ export const streamRegenerateSection = (
     const reader = response.body.getReader()
     const decoder = new TextDecoder()
     let buffer = ''
+    let doneFired = false
     try {
       while (true) {
         const { done, value } = await reader.read()
@@ -604,14 +605,14 @@ export const streamRegenerateSection = (
           try {
             const data = JSON.parse(line.slice(6))
             if (data.type === 'token') onToken(data.content)
-            else if (data.type === 'done') onDone()
+            else if (data.type === 'done') { doneFired = true; onDone() }
             else if (data.type === 'error') onError(data.content)
           } catch { /* ignore */ }
         }
       }
-      onDone()
+      if (!doneFired) onDone()
     } catch (err: any) {
-      if (err.name !== 'AbortError' && !abortController.signal.aborted) onError('Stream interrupted')
+      if (err.name !== 'AbortError' && !abortController.signal.aborted && !doneFired) onError('Stream interrupted')
     }
   })()
 
@@ -727,7 +728,7 @@ export const streamChat = (
 
       if (!doneFired) onDone({ sources, session_id: sessionId, response_time_ms: responseTimeMs })
     } catch (err: any) {
-      if (err.name !== 'AbortError' && !abortController.signal.aborted) {
+      if (err.name !== 'AbortError' && !abortController.signal.aborted && !doneFired) {
         onError('Stream interrupted — the server may have closed the connection')
       }
     }

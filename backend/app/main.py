@@ -170,6 +170,30 @@ async def lifespan(app: FastAPI):
         import structlog as _sl
         _sl.get_logger().warning("Reranker pre-warm skipped", error=str(e))
 
+    # Pre-warm the default Ollama chat model so the first user request never waits for a
+    # cold GPU model load. Posting messages:[] with keep_alive:-1 loads the model into VRAM
+    # and instructs Ollama to keep it resident indefinitely.
+    try:
+        import httpx as _httpx
+        import structlog as _sl2
+        from app.core.config import settings as _cfg
+        from app.core.runtime_config import runtime_cfg as _rtcfg
+        _model = _rtcfg.default_model
+        async with _httpx.AsyncClient(timeout=120) as _hc:
+            await _hc.post(
+                f"{_cfg.OLLAMA_HOST}/api/chat",
+                json={
+                    "model": _model,
+                    "messages": [],
+                    "keep_alive": -1,
+                    "options": {"num_ctx": _rtcfg.llm_context_size},
+                },
+            )
+        _sl2.get_logger().info("Ollama model pre-warmed", model=_model)
+    except Exception as _e:
+        import structlog as _sl2
+        _sl2.get_logger().warning("Ollama pre-warm skipped (will load on first request)", error=str(_e))
+
     yield
     await engine.dispose()
 

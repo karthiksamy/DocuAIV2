@@ -34,6 +34,12 @@ services:
         reservations:
           devices: []
 
+  svc-ollama:
+    deploy:
+      resources:
+        reservations:
+          devices: []
+
   svc-easyocr:
     environment:
       EASYOCR_GPU: "false"

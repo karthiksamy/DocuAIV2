@@ -313,78 +313,70 @@ build_desktop() {
     echo "[desktop] ✓ Desktop build complete."
 }
 
-# ── Ollama install + model pulls ──────────────────────────────────────────────
+# ── Ollama setup ──────────────────────────────────────────────────────────────
+# Priority:
+#   1. Host Ollama installed + daemon running → use it, pull required models.
+#   2. Host Ollama installed but daemon stopped → start it, pull models.
+#   3. No host Ollama → use Docker svc-ollama; models are pulled automatically
+#      by docuai.sh on first start. No host installation is performed.
 setup_ollama() {
     echo "──────────────────────────────────────────────────────────────────────"
     echo "Setting up Ollama"
     echo "──────────────────────────────────────────────────────────────────────"
 
-    # ── 1. Locate or install the Ollama binary ────────────────────────────────
-    # `which ollama` searches PATH and the known system paths — more reliable
-    # than `command -v` when /usr/local/bin is absent from PATH (e.g. sudo).
     local OLLAMA_BIN
     OLLAMA_BIN="$(which ollama 2>/dev/null || true)"
 
-    if [[ -z "$OLLAMA_BIN" ]]; then
-        echo "[ollama] Installing Ollama..."
-        curl -fsSL https://ollama.com/install.sh | sh || { echo "[ollama] ERROR: install failed"; exit 1; }
-        OLLAMA_BIN="$(which ollama 2>/dev/null || echo /usr/local/bin/ollama)"
-        echo "[ollama] Ollama $("$OLLAMA_BIN" --version) installed at $OLLAMA_BIN."
-    else
-        echo "[ollama] Ollama $("$OLLAMA_BIN" --version) found at $OLLAMA_BIN."
-    fi
-
-    # ── 2. Ensure Ollama daemon is running and responsive ─────────────────────
-    # `ollama list` makes an HTTP call to the daemon and returns locally
-    # downloaded models — it is the correct probe for service readiness.
-    if ! "$OLLAMA_BIN" list &>/dev/null 2>&1; then
-        echo "[ollama] Daemon not responding — starting ollama serve..."
-        "$OLLAMA_BIN" serve &>/dev/null 2>&1 &
-
-        # Poll until the daemon responds or timeout
-        local waited=0 timeout=30
-        until "$OLLAMA_BIN" list &>/dev/null 2>&1; do
-            if [[ $waited -ge $timeout ]]; then
-                echo "[ollama] WARNING: daemon did not respond within ${timeout}s — model pulls may fail."
-                break
-            fi
-            sleep 2
-            waited=$(( waited + 2 ))
-        done
-        [[ $waited -lt $timeout ]] && echo "[ollama] Daemon ready."
-    else
-        echo "[ollama] Daemon already running."
-    fi
-
-    # ── Helper: pull only if not already downloaded ───────────────────────────
-    # `ollama list` queries the daemon for locally stored models — the correct
-    # check for whether a model needs to be pulled.
+    # ── Helper: pull a model if not already present ───────────────────────────
     pull_model() {
-        local model="$1"
-        local label="${2:-$model}"
+        local model="$1" label="${2:-$1}"
         if "$OLLAMA_BIN" list 2>/dev/null | grep -q "^${model}"; then
-            echo "[ollama] $label already present, skipping."
+            echo "[ollama] $label already present — skipping."
         else
-            echo "[ollama] Pulling $label..."
+            echo "[ollama] Pulling $label…"
             "$OLLAMA_BIN" pull "$model" || echo "[ollama] WARNING: failed to pull $label (non-fatal)"
         fi
     }
 
-    # ── 3. Required models ─────────────────────────────────────────────────────
-    echo "[ollama] Pulling required models..."
-    pull_model "llama3.2"         "llama3.2 (default chat model ~2 GB)"
-    pull_model "nomic-embed-text" "nomic-embed-text (RAG embeddings ~300 MB)"
+    if [[ -n "$OLLAMA_BIN" ]]; then
+        # ── Host Ollama binary found ──────────────────────────────────────────
+        echo "[ollama] Host Ollama found at $OLLAMA_BIN ($("$OLLAMA_BIN" --version 2>/dev/null))"
+        echo "[ollama] Host Ollama detected — Docker svc-ollama will NOT be started by docuai.sh."
 
-    # ── 4. Optional models ─────────────────────────────────────────────────────
-    echo "[ollama] Pulling optional models (failures are non-fatal)..."
-    pull_model "mistral"          "mistral"
-    pull_model "deepseek-r1:7b"   "deepseek-r1:7b"
-    pull_model "qwen2.5:7b"       "qwen2.5:7b"
-    pull_model "qwen2.5vl:7b"     "qwen2.5vl:7b (vision)"
+        # Ensure daemon is running
+        if ! "$OLLAMA_BIN" list &>/dev/null 2>&1; then
+            echo "[ollama] Daemon not responding — starting ollama serve…"
+            "$OLLAMA_BIN" serve &>/dev/null 2>&1 &
+            local waited=0
+            until "$OLLAMA_BIN" list &>/dev/null 2>&1; do
+                [[ $waited -ge 30 ]] && { echo "[ollama] WARNING: daemon did not respond in 30 s — model pulls may fail."; break; }
+                sleep 2; waited=$(( waited + 2 ))
+            done
+            [[ $waited -lt 30 ]] && echo "[ollama] Daemon ready."
+        else
+            echo "[ollama] Daemon already running."
+        fi
 
-    echo "[ollama] ✓ Ollama setup complete."
-    echo "  Installed models:"
-    ollama list 2>/dev/null || true
+        # Pull required models
+        echo "[ollama] Pulling required models…"
+        pull_model "llama3.2"         "llama3.2 (default chat model ~2 GB)"
+        pull_model "nomic-embed-text" "nomic-embed-text (RAG embeddings ~300 MB)"
+
+        echo "[ollama] ✓ Host Ollama setup complete."
+        echo "  Installed models:"
+        "$OLLAMA_BIN" list 2>/dev/null || true
+
+    else
+        # ── No host Ollama — Docker svc-ollama will be used ───────────────────
+        echo "[ollama] Host Ollama not found."
+        echo "[ollama] DocuAI will use the Docker svc-ollama container (profile: ollama)."
+        echo "[ollama] Models are pulled automatically by './docuai.sh start' on first run."
+        echo "[ollama] ✓ No action needed — run './docuai.sh start' to launch the stack."
+        echo ""
+        echo "  To install host Ollama instead (optional):"
+        echo "    curl -fsSL https://ollama.com/install.sh | sh"
+        echo "    bash build.sh --ollama   # re-run to pull required models"
+    fi
 }
 
 # ── LM Studio installation ───────────────────────────────────────────────────

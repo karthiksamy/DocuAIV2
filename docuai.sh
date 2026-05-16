@@ -7,7 +7,7 @@
 #          ./docuai.sh start ocr           (core + OCR services)
 #          ./docuai.sh start pdf           (core + PDF services)
 #          ./docuai.sh start anythingllm   (AnythingLLM — no GPU needed)
-#          ./docuai.sh start vllm          (vLLM GPU inference server)
+#          ./docuai.sh start vllm          (stop vLLM — frees GPU for Ollama)
 #          ./docuai.sh start lmstudio      (LM Studio local server)
 #          ./docuai.sh start localai       (LocalAI OpenAI-compatible server)
 #          ./docuai.sh start llamacpp      (llama.cpp inference server)
@@ -97,6 +97,27 @@ spin_start() {
 spin_ok()   { kill "$_spin_pid" 2>/dev/null; wait "$_spin_pid" 2>/dev/null; printf "\r  ${TICK} %s\n" "$1"; }
 spin_fail() { kill "$_spin_pid" 2>/dev/null; wait "$_spin_pid" 2>/dev/null; printf "\r  ${CROSS} %s\n" "$1"; }
 
+# ── Ollama mode detection ──────────────────────────────────────────────────────
+# Returns "host"   — host Ollama binary found AND daemon is responsive.
+# Returns "docker" — no host Ollama; use Docker svc-ollama (profile: ollama).
+detect_ollama_mode() {
+  if command -v ollama &>/dev/null 2>&1 && ollama list &>/dev/null 2>&1; then
+    echo "host"
+  else
+    echo "docker"
+  fi
+}
+
+# Write or update a KEY=VALUE line in .env (creates .env if absent).
+set_env_var() {
+  local key="$1" val="$2" file="$SCRIPT_DIR/.env"
+  if [[ -f "$file" ]] && grep -q "^${key}=" "$file"; then
+    sed -i "s|^${key}=.*|${key}=${val}|" "$file"
+  else
+    echo "${key}=${val}" >> "$file"
+  fi
+}
+
 # ── Container status helpers ───────────────────────────────────────────────────
 container_state() {
   sudo docker inspect --format='{{.State.Status}}' "$1" 2>/dev/null || echo "absent"
@@ -128,6 +149,7 @@ show_status() {
   declare -A NAMES=(
     [docuai_postgres]="PostgreSQL       "
     [docuai_redis]="Redis            "
+    [docuai_ollama]="Ollama LLM       "
     [docuai_backend]="Backend API      "
     [docuai_worker]="Celery Worker    "
     [docuai_frontend]="Frontend         "
@@ -145,7 +167,7 @@ show_status() {
     [docuai_svc_llamacpp]="llama.cpp        "
   )
 
-  local core=(docuai_postgres docuai_redis docuai_backend docuai_worker docuai_frontend docuai_nginx)
+  local core=(docuai_postgres docuai_redis docuai_ollama docuai_backend docuai_worker docuai_frontend docuai_nginx)
   local ocr=(docuai_svc_surya docuai_svc_tesseract docuai_svc_easyocr docuai_svc_doctr)
   local pdf=(docuai_svc_docling docuai_svc_mineru docuai_svc_pandoc)
   local ai=(docuai_anythingllm docuai_svc_vllm docuai_svc_localai docuai_svc_llamacpp)
@@ -241,18 +263,46 @@ cmd_start() {
   local mode="${1:-full}"
   cd "$SCRIPT_DIR"
 
+  # vLLM monopolises GPU VRAM and prevents Ollama from loading models.
+  # Always stop it before starting any profile so Ollama can use the full GPU.
+  if [[ "$(container_state docuai_svc_vllm)" == "running" ]]; then
+    echo -e "  ${Y}⚠${N}  vLLM is running — stopping it to free GPU memory for Ollama…"
+    $COMPOSE --profile vllm stop svc-vllm >/dev/null 2>&1 || true
+    echo -e "  ${TICK}  vLLM stopped."
+  fi
+
+  # ── Ollama: host vs Docker ──────────────────────────────────────────────────
+  # If a host Ollama installation is detected (binary present + daemon running),
+  # use it directly and skip the Docker svc-ollama container entirely.
+  # Otherwise start svc-ollama via the [ollama] profile.
+  local _ollama_mode _ollama_p
+  _ollama_mode=$(detect_ollama_mode)
+  if [[ "$_ollama_mode" == "host" ]]; then
+    echo -e "  ${TICK} Host Ollama detected — using local installation (Docker svc-ollama skipped)"
+    set_env_var "OLLAMA_HOST" "http://host.docker.internal:11434"
+    _ollama_p=""
+  else
+    echo -e "  ${ARROW} No host Ollama found — Docker svc-ollama will be used"
+    set_env_var "OLLAMA_HOST" "http://svc-ollama:11434"
+    _ollama_p="--profile ollama"
+  fi
+
   case "$mode" in
     core)
       echo -e "\n  ${ARROW} Starting ${W}core services${N} (db, redis, backend, worker, frontend, nginx)…\n"
-      $COMPOSE up -d db redis backend worker frontend nginx
+      if [[ "$_ollama_mode" == "docker" ]]; then
+        $COMPOSE $_ollama_p up -d db redis svc-ollama backend worker frontend nginx
+      else
+        $COMPOSE up -d db redis backend worker frontend nginx
+      fi
       ;;
     ocr)
       echo -e "\n  ${ARROW} Starting ${W}core + OCR services${N}…\n"
-      $COMPOSE --profile ocr up -d
+      $COMPOSE $_ollama_p --profile ocr up -d
       ;;
     pdf)
       echo -e "\n  ${ARROW} Starting ${W}core + PDF services${N}…\n"
-      $COMPOSE --profile pdf up -d
+      $COMPOSE $_ollama_p --profile pdf up -d
       ;;
     anythingllm)
       echo -e "\n  ${ARROW} Starting ${W}AnythingLLM service${N}…\n"
@@ -260,8 +310,10 @@ cmd_start() {
       echo -e "\n  ${TICK} AnythingLLM started — open ${C}http://localhost:3001${N} for first-time setup."
       ;;
     vllm)
-      echo -e "\n  ${ARROW} Starting ${W}vLLM service${N}…\n"
-      $COMPOSE --profile vllm up -d svc-vllm
+      # vLLM is already stopped above; nothing more to do.
+      echo -e "\n  ${TICK} vLLM is stopped — GPU memory is free for Ollama.\n"
+      echo -e "  ${D}To start vLLM explicitly: docker compose --profile vllm up -d svc-vllm${N}\n"
+      return 0
       ;;
     lms|lmstudio)
       echo -e "\n  ${ARROW} Starting ${W}LM Studio server${N}…\n"
@@ -285,7 +337,7 @@ cmd_start() {
       ;;
     full|*)
       echo -e "\n  ${ARROW} Starting ${W}all services${N} (core + OCR + PDF)…\n"
-      $COMPOSE --profile full up -d
+      $COMPOSE $_ollama_p --profile full up -d
       ;;
   esac
 
@@ -293,15 +345,35 @@ cmd_start() {
   spin_start "Waiting for database to be ready"
   if wait_healthy "docuai_postgres" 60; then
     spin_ok "Database ready"
-    # Sync password in case .env changed since the data dir was first initialised,
-    # then force-restart backend+worker to break Docker's exponential restart backoff.
+    # Sync password in case .env changed since the data dir was first initialised.
     sync_pg_password
-    # Force-restart to break Docker's exponential restart backoff
-    $COMPOSE restart backend worker >/dev/null 2>&1 || true
-    sleep 2
   else
     spin_fail "Database did not become healthy in time"
   fi
+
+  # Wait for Ollama and pull models (Docker mode only; host Ollama manages its own models).
+  if [[ "$_ollama_mode" == "docker" ]] && [[ "$(container_state docuai_ollama)" != "absent" ]]; then
+    spin_start "Waiting for Docker Ollama server"
+    if wait_healthy "docuai_ollama" 60; then
+      spin_ok "Ollama ready"
+      local _chat_model _embed_model
+      _chat_model=$(grep -E '^DEFAULT_MODEL=' "$SCRIPT_DIR/.env" 2>/dev/null | cut -d= -f2-)
+      _chat_model="${_chat_model:-llama3.2}"
+      _embed_model=$(grep -E '^EMBEDDING_MODEL=' "$SCRIPT_DIR/.env" 2>/dev/null | cut -d= -f2-)
+      _embed_model="${_embed_model:-nomic-embed-text}"
+      echo -e "  ${ARROW} Ensuring Ollama models are present (first run may download)…"
+      sudo docker exec docuai_ollama ollama pull "$_chat_model"  || true
+      sudo docker exec docuai_ollama ollama pull "$_embed_model" || true
+      echo -e "  ${TICK} Models ready."
+    else
+      spin_fail "Ollama did not become healthy — check: sudo docker logs docuai_ollama"
+    fi
+  fi
+
+  # Force-restart backend + worker after DB and Ollama are confirmed healthy,
+  # to break Docker's exponential restart backoff if either was unavailable at container start.
+  $COMPOSE restart backend worker >/dev/null 2>&1 || true
+  sleep 2
 
   spin_start "Waiting for backend API to be ready"
   local waited=0
@@ -339,6 +411,11 @@ show_urls() {
 
   echo ""
   echo -e "  ${D}── AI Backends ────────────────────────────────────────${N}"
+
+  # Ollama — port 11434
+  if [[ "$(container_state docuai_ollama)" == "running" ]]; then
+    echo -e "  ${G}●${N} ${W}Ollama           ${N}  ${C}http://localhost:11434${N}  ${D}(Docker LLM server)${N}"
+  fi
 
   # AnythingLLM — port 3001
   if [[ "$(container_state docuai_anythingllm)" == "running" ]]; then
@@ -418,7 +495,7 @@ cmd_stop() {
       ;;
     *)
       echo -e "\n  ${ARROW} Stopping all services…\n"
-      $COMPOSE --profile full --profile anythingllm --profile vllm \
+      $COMPOSE --profile full --profile ollama --profile anythingllm --profile vllm \
                --profile localai --profile llamacpp down
       echo -e "\n  ${TICK} All services stopped.\n"
       ;;
@@ -438,14 +515,14 @@ cmd_logs() {
   local svc="${1:-}"
   if [[ -z "$svc" ]]; then
     echo -e "\n  Choose a service to view logs:\n"
-    local services=("backend" "worker" "frontend" "nginx" "db" "redis"
+    local services=("backend" "worker" "frontend" "nginx" "db" "redis" "svc-ollama"
                     "svc-surya" "svc-tesseract" "svc-easyocr" "svc-doctr"
                     "svc-docling" "svc-mineru" "svc-pandoc"
                     "svc-anythingllm" "svc-vllm" "svc-localai" "svc-llamacpp"
                     "ALL (all services)")
     select opt in "${services[@]}"; do
       if [[ "$opt" == "ALL (all services)" ]]; then
-        $COMPOSE --profile full --profile anythingllm --profile vllm \
+        $COMPOSE --profile full --profile ollama --profile anythingllm --profile vllm \
                  --profile localai --profile llamacpp logs -f --tail=80
       elif [[ -n "$opt" ]]; then
         $COMPOSE logs -f --tail=80 "$opt"
@@ -494,7 +571,7 @@ menu() {
     echo -e "  ${C} 4${N}  📄  Core + PDF      (docling, mineru, pandoc)"
     echo -e "  ${D}── AI Backends ───────────────────────────────${N}"
     echo -e "  ${C} 5${N}  🤖  AnythingLLM     ${D}(OpenAI-compatible, no GPU needed)${N}"
-    echo -e "  ${C} 6${N}  ⚙️   vLLM            ${D}(GPU inference server)${N}"
+    echo -e "  ${C} 6${N}  ⚙️   Stop vLLM       ${D}(free GPU memory for Ollama)${N}"
     echo -e "  ${C} 7${N}  🧠  LM Studio       ${D}(local desktop server)${N}"
     echo -e "  ${C} 8${N}  🔌  LocalAI         ${D}(OpenAI-compatible API server)${N}"
     echo -e "  ${C} 9${N}  💻  llama.cpp       ${D}(lightweight CPU/GPU inference)${N}"
