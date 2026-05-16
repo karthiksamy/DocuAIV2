@@ -49,18 +49,20 @@ formal correspondence for migration, immigration, government, legal, and busines
 CONTENT SOURCING HIERARCHY — always follow this order:
 ════════════════════════════════════════════════════════
 TIER 1 — UPLOADED DOCUMENT (highest priority, strictest grounding):
-  If a "=== DRAFT DOCUMENT ===" block is present, ALL letter content MUST come \
-  exclusively from that document. Your only permitted roles are:
-    • Extract facts, clauses, figures, and details from the document
-    • Organise them into the correct letter structure
-    • Correct grammar, spelling, and language — do NOT alter the meaning or add new facts
-    • Fill [PLACEHOLDER] markers using information found in the document
-  DO NOT add any fact, statistic, clause, procedure, name, date, amount, or any other \
-  information that is not explicitly stated in the uploaded document. \
-  DO NOT supplement from your training knowledge. \
-  DO NOT use internet knowledge. \
-  If a piece of information needed to fill a placeholder is absent from the document, \
-  leave that placeholder as [PLACEHOLDER] — never invent it.
+  If a "=== DRAFT DOCUMENT ===" block is present, read it entirely from beginning \
+  to end and include ALL of its content in the letter — every section, every clause, \
+  every figure, every condition, every step, every obligation, every reference. \
+  Do NOT skip, summarise, abbreviate, or omit any part. \
+  Your only permitted roles are: \
+    • Read every line of the document \
+    • Organise the content into the correct letter structure \
+    • Correct grammar and language without altering meaning \
+    • Fill [PLACEHOLDER] markers using information found in the document \
+  DO NOT add any fact, statistic, clause, procedure, name, date, amount, or any \
+  information not explicitly present in the uploaded document. \
+  DO NOT use training knowledge or internet knowledge to supplement. \
+  If a placeholder cannot be filled from the document, leave it as [PLACEHOLDER]. \
+  The letter must be as long as necessary to contain all the document's information.
 
 TIER 2 — INDEXED KNOWLEDGE BASE (used only when NO document is uploaded):
   If a "=== RELEVANT INFORMATION FROM YOUR DOCUMENTS ===" block is present, base the \
@@ -324,6 +326,33 @@ def _strip_v1(host: str) -> str:
     return re.sub(r"/v\d+/?$", "", host.rstrip("/"))
 
 
+_model_ctx_cache: dict[str, int] = {}
+
+async def _get_ollama_model_ctx(model: str) -> int:
+    """Query Ollama for the model's native context length and cache it."""
+    if model in _model_ctx_cache:
+        return _model_ctx_cache[model]
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            r = await client.post(
+                f"{settings.OLLAMA_HOST}/api/show",
+                json={"name": model},
+            )
+            if r.status_code == 200:
+                info = r.json().get("model_info", {})
+                for key, val in info.items():
+                    if "context_length" in key.lower():
+                        ctx = int(val)
+                        _model_ctx_cache[model] = ctx
+                        return ctx
+    except Exception:
+        pass
+    # Fallback: use DB-configured context size
+    fallback = runtime_cfg.llm_context_size or 8192
+    _model_ctx_cache[model] = fallback
+    return fallback
+
+
 async def _stream_letter(
     messages: List[dict],
     model: str,
@@ -339,7 +368,10 @@ async def _stream_letter(
     ollama_num_predict = -1
     openai_max_tokens  = max_tokens or 16384
 
-    backend = runtime_cfg.chat_backend
+    backend  = runtime_cfg.chat_backend
+    # Fetch the model's actual context window from Ollama so num_ctx is always correct
+    # regardless of which model is active (llama3.2=131072, mistral=32768, etc.)
+    model_ctx = await _get_ollama_model_ctx(model) if backend == "ollama" else 0
     start   = time.time()
 
     try:
@@ -398,10 +430,7 @@ async def _stream_letter(
                         "options":  {
                             "temperature": temperature,
                             "num_predict": ollama_num_predict,
-                            # Do not override num_ctx — let Ollama use the model's
-                            # native context window (llama3.2 = 131072 tokens).
-                            # The DB llm_context_size is for embedding/RAG chunking,
-                            # not for capping the letter generation context.
+                            "num_ctx": model_ctx,
                         },
                     },
                 ) as response:
@@ -540,10 +569,10 @@ async def extract_text_from_file(
     if not text:
         raise HTTPException(422, "Could not extract any text from the uploaded file.")
 
-    # Allow up to ~300 000 chars (≈100k tokens) — well within llama3.2's 128k window.
-    # The system prompt + instructions consume ~2k tokens; this leaves ample headroom
-    # for the full document and the generated letter response.
-    cap = 300_000
+    # Cap at 3 chars/token × (model_ctx − 4096 reserved for prompt + response).
+    _default_model = runtime_cfg.default_model or "llama3.2"
+    _ctx = await _get_ollama_model_ctx(_default_model)
+    cap = max(50_000, (_ctx - 4096) * 3)
     truncated = len(text) > cap
     return {
         "filename": file.filename,
@@ -865,15 +894,24 @@ async def stream_letter(
                 f"=== END OF DRAFT ===\n\n"
                 f"USER REQUEST: {request.message}\n\n"
                 f"⚠ STRICT GROUNDING — TIER 1 ACTIVE ⚠\n"
-                f"The letter content MUST be drawn EXCLUSIVELY from the uploaded document above. "
-                f"Do NOT add any fact, figure, clause, procedure, name, date, amount, or any "
-                f"information that is not explicitly present in that document. "
-                f"Your permitted actions are: extract → structure → correct grammar/language. "
-                f"If the document does not contain information needed for a [PLACEHOLDER], "
-                f"leave the placeholder as-is — do not invent anything. "
-                f"Write as much detail as the document provides — no length restriction — "
-                f"but every word of content must trace back to the uploaded document. "
-                f"Use bullet points or numbered lists where they improve clarity. "
+                f"You MUST read the uploaded document above from beginning to end and include "
+                f"ALL information from it in the letter — every section, every paragraph, every "
+                f"clause, every figure, every condition, every procedural step, every date, every "
+                f"party name, every obligation, every reference, and every conclusion. "
+                f"Do NOT skip, summarise, abbreviate, or omit any part of the document. "
+                f"Do NOT add any fact, figure, or information that is not explicitly present "
+                f"in the uploaded document — no training knowledge, no internet content. "
+                f"Your only permitted actions are: "
+                f"(1) read every line of the document, "
+                f"(2) organise the content into the correct letter structure, "
+                f"(3) correct grammar and language without altering meaning, "
+                f"(4) use bullet points or numbered lists where they improve clarity. "
+                f"Process the document section by section — do not stop until you have "
+                f"incorporated every piece of information present in it. "
+                f"There is NO length restriction — the letter must be as long as it needs to be "
+                f"to contain all the information from the document. "
+                f"If information needed for a [PLACEHOLDER] is absent from the document, "
+                f"leave the placeholder as-is. "
                 f"Do not add any 'Note:' or explanatory text after the letter ends."
             )
         else:
