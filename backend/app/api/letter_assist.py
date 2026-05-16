@@ -328,8 +328,11 @@ async def _stream_letter(
 
     from app.services.ai_service import _stream_openai_compat_chat  # reuse helper
 
-    if max_tokens is None:
-        max_tokens = runtime_cfg.llm_context_size
+    # -1 = let the model generate until its natural EOS — no artificial length cap
+    # for OpenAI-compatible backends we use a very high ceiling instead of -1
+    ollama_num_predict = -1
+    openai_max_tokens  = max_tokens or 16384
+
     backend = runtime_cfg.chat_backend
     start   = time.time()
 
@@ -353,7 +356,7 @@ async def _stream_letter(
                 key   = ""
             url = f"{host}/v1/chat/completions"
             full = ""
-            async for chunk in _stream_openai_compat_chat(url, mdl, messages, temperature, max_tokens, key):
+            async for chunk in _stream_openai_compat_chat(url, mdl, messages, temperature, openai_max_tokens, key):
                 data = json.loads(chunk)
                 if data["type"] == "error":
                     yield chunk
@@ -367,7 +370,7 @@ async def _stream_letter(
             key  = runtime_cfg.anythingllm_api_key
             url  = f"{host}/chat/completions"
             full = ""
-            async for chunk in _stream_openai_compat_chat(url, mdl, messages, temperature, max_tokens, key):
+            async for chunk in _stream_openai_compat_chat(url, mdl, messages, temperature, openai_max_tokens, key):
                 data = json.loads(chunk)
                 if data["type"] == "error":
                     yield chunk
@@ -376,7 +379,7 @@ async def _stream_letter(
                 yield chunk
 
         else:
-            # Ollama
+            # Ollama — num_predict: -1 means generate until natural end-of-sequence
             url  = f"{settings.OLLAMA_HOST}/api/chat"
             full = ""
             async with httpx.AsyncClient(timeout=600) as client:
@@ -388,7 +391,7 @@ async def _stream_letter(
                         "stream":   True,
                         "options":  {
                             "temperature": temperature,
-                            "num_predict": max_tokens,
+                            "num_predict": ollama_num_predict,
                             "num_ctx":     runtime_cfg.llm_context_size,
                         },
                     },
@@ -845,23 +848,19 @@ async def stream_letter(
             f"{draft_text.strip()}\n"
             f"=== END OF DRAFT ===\n\n"
             f"USER REQUEST: {request.message}\n\n"
-            f"BODY CONTENT INSTRUCTION: When filling [LETTER_BODY_CONTENT] or any body "
-            f"placeholder, write the COMPLETE, fully detailed body — as long as the topic "
-            f"demands. Do NOT stop at any paragraph count. Write until every aspect of the "
-            f"subject is thoroughly addressed:\n"
-            f"  - Purpose and objective of the letter\n"
-            f"  - Full background, history, and context\n"
-            f"  - All relevant details, facts, conditions, rules, or procedures\n"
-            f"  - Justification, implications, or supporting rationale\n"
-            f"  - Specific actions, instructions, or decisions communicated\n"
-            f"  - Compliance requirements, timelines, or reporting expectations\n"
-            f"  - Any additional aspects specific to this topic that a thorough letter must cover\n"
-            f"  - A clear, formal closing statement\n"
-            f"Use the appropriate tone and structure for the letter type (formal government, "
-            f"business, legal, personal, complaint, notice, circular, etc.). Use bullet points "
-            f"or numbered lists where they naturally improve clarity (e.g. listing conditions, "
-            f"enclosures, action items, or enumerated instructions). Write in complete formal "
-            f"sentences for prose sections. Never use placeholders or summaries. "
+            f"BODY CONTENT INSTRUCTION: There is NO length limit and NO restriction on how "
+            f"much you write for [LETTER_BODY_CONTENT] or any body placeholder. "
+            f"Write the MAXIMUM possible detail — imagine you are a highly experienced senior "
+            f"officer, lawyer, or professional drafter writing a definitive official communication "
+            f"that will be used verbatim with zero further editing. "
+            f"Cover every single aspect without exception: full background and history, all "
+            f"governing rules, orders, policies or legal provisions relevant to the topic, "
+            f"precise procedural steps, every condition and exception, all implications and "
+            f"consequences, specific instructions with timelines, reporting and compliance "
+            f"obligations, any enclosures or annexures to be attached, and a conclusive formal "
+            f"closing. If the topic involves multiple sub-matters, address each one fully in "
+            f"its own paragraph or section. Do NOT summarise — write it all out in full. "
+            f"Use bullet points or numbered lists where they improve clarity. "
             f"Do not add any 'Note:' or explanatory text after the letter ends."
         )
     else:

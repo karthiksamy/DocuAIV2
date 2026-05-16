@@ -181,8 +181,8 @@ Upload (any file type)
 | Search | pgvector ANN + BM25 + cross-encoder rerank (ms-marco / Jina / mxbai) |
 | Auth | JWT (access 60 min + refresh 7 days, session extension × 4); email-or-username login |
 | RBAC | Four-tier: Admin / Division Admin / User / Viewer — division-scoped document and user management |
-| Letter drafting | LetterAssist — persistent AI writing sessions, admin-managed templates, intent-driven template picker |
-| Document generation | DocGen — prompt → PDF / DOCX / XLSX / PPTX with tone, language, length, outline-first, section regen, multi-doc RAG, and pin history |
+| Letter drafting | LetterAssist — persistent AI writing sessions, official letterhead templates (3-logo upload, bilingual org header), intent-driven template picker, model selector, feature access control per role |
+| Document generation | DocGen — prompt → PDF / DOCX / XLSX / PPTX with tone, language, length, outline-first, section regen, multi-doc RAG, model selector, pin history, and feature access control per role |
 | Text correction | Text Corrector — OCR + optional LLM correction → searchable PDF / DOCX / TXT |
 | Document versioning | Version snapshots per document; view full version history |
 | Document expiry | Set expiry dates per document; admin list of expired documents |
@@ -741,8 +741,9 @@ A dedicated AI writing assistant for drafting formal letters, memos, and profess
 - Streaming responses with keepalive — no "Stream interrupted" errors even for long non-English output
 - Session list in the sidebar with auto-generated titles; delete sessions to keep the workspace tidy
 - RAG context injection — when no document is attached, LetterAssist automatically searches your indexed document knowledge base for relevant information to ground the letter
+- Per-session **model selector** — choose any installed model from the toolbar dropdown; defaults to the server-configured default model
 - Uses the same configurable chat backend as RAG chat (Ollama / vLLM / AnythingLLM / LocalAI / LM Studio / llama.cpp)
-- Available to all roles (admin, division_admin, user, viewer)
+- **Feature access control** — Admin can independently enable or disable LetterAssist access for User and Viewer roles from **Admin → Feature Access**; Admin and Division Admin always retain access
 
 #### Admin-Managed Letter Templates
 
@@ -752,6 +753,29 @@ Admins can create and manage a library of reusable letter format templates store
 - Each template has a **name**, **category** (e.g. "Immigration & Visa", "Employment", "Legal & Government"), an optional **description** shown to users, and a **body** — the actual letter format with `[PLACEHOLDER]` fields
 - Templates are organised by category for easy browsing
 - Changes take effect immediately — no restart needed
+
+#### Official Government Letterhead Templates
+
+Each admin template supports a full three-logo letterhead header for official correspondence:
+
+- **Three logo upload slots** — Left logo (e.g. G20 India), Centre logo (Government emblem), Right logo (department branding) — uploaded via drag-and-drop in the **Letterhead** tab of the template editor
+- **Bilingual organisation header** — multi-line text block (Hindi/English) with organisation name, address, phone, and email — centred below the logos
+- **Horizontal separator rule** — automatically drawn between the letterhead and the letter body
+- **Live preview** in the admin template editor shows the letterhead exactly as it will appear in the exported DOCX
+- **Mini letterhead strip** displayed on each template card in the user-facing template picker (both sidebar panel and intent-triggered modal) — users see logos and the first line of the org header before selecting
+- Logo uploads are stored in `uploads/letter_logos/`; API returns `has_logo_left/center/right` boolean flags rather than file paths
+
+#### Letterhead DOCX Export
+
+When a template with letterhead is active for the session, clicking **Export as DOCX** generates a fully formatted official letterhead document:
+
+- **A4 page layout** with standard government margins
+- **Three-column logo row** — logos aligned left / centre / right using a borderless table
+- **Centred org header block** in Times New Roman 9pt
+- **Full-width horizontal rule** separating letterhead from body
+- **Letter body rendered with semantic formatting** — Subject lines bold, signature blocks right-aligned, bullet and numbered lists indented with Word list styles, File No / Date header row with tab-preserved alignment
+- **Content cleaning** — strips LLM artefacts (`=== DRAFT DOCUMENT ===` wrappers, `=== END OF DRAFT ===`), removes trailing "Note:" disclaimers, converts markdown (`**bold**`, `*italic*`, `# heading`, `---`) to plain readable text
+- **Download filename** always follows the pattern `draft_YYYYMMDD_HHMMSS.docx` — unique and sortable on every export
 
 #### Template-Driven Draft Generation
 
@@ -765,11 +789,22 @@ When a user asks to draft a letter, the system detects the intent and presents m
 
 Templates can also be accessed explicitly from the **Templates** toolbar button — selecting a template loads its body as a draft document (shown as "Draft loaded: Template Name"), then the user describes what to fill in.
 
+#### Comprehensive Body Generation
+
+The LLM is instructed to produce thorough, complete letter bodies regardless of letter type:
+
+- Covers all relevant aspects — purpose, background, core matter, supporting details, action required, and closing — using as many paragraphs as the topic demands; no fixed paragraph cap
+- Works for **all letter types** — government orders, circulars, notices, business letters, requests, complaints, legal correspondence, resignation, appreciation, and any other kind
+- Tone automatically matched to letter type (formal/official, empathetic, assertive, cordial, etc.)
+- Bullet points and numbered lists generated where they naturally improve clarity (e.g. enclosures, conditions, action items)
+- No trailing "Note:" disclaimers or placeholder advisory text in the output
+
 #### Writing Toolkit
 
 | Tool | Description |
 |------|-------------|
-| **Template Library** | Browse and load admin-created letter templates by category |
+| **Model Selector** | Choose any installed model from the toolbar dropdown for the current session |
+| **Template Library** | Browse and load admin-created letter templates by category; mini letterhead preview shown on each card |
 | **Smart Reply** | Upload a received letter → get 3 AI-generated reply starter options (Agree, Dispute, Request Info) |
 | **Key Info Extractor** | Automatically extracts names, dates, reference numbers, deadlines, amounts, and addresses from an uploaded document; click any item to insert it into your message |
 | **Tone Analyzer** | Analyzes formality (1–10 scale), sentiment, and reading grade of any assistant-generated letter; includes one-click nudge buttons to make it more or less formal |
@@ -777,14 +812,14 @@ Templates can also be accessed explicitly from the **Templates** toolbar button 
 | **Side-by-side Diff** | After a Paste & Rephrase action, shows original vs improved text with word-level highlighting of additions and removals |
 | **Version History** | Save snapshots of assistant responses; restore any previous version back into the chat as a new message |
 | **Pin / Star** | Pin any assistant message as the "final version" — highlighted with a gold border for easy reference |
-| **Export as DOCX** | Download any assistant letter directly as a Word document with one click |
+| **Export as DOCX** | Download any assistant letter as a Word document; automatically uses the official letterhead format when a template with logos is active; filename is always `draft_YYYYMMDD_HHMMSS.docx` |
 | **Copy** | Copy any assistant response to the clipboard |
 
 #### Four Operating Modes (auto-detected)
 
 | Mode | Trigger | Behaviour |
 |------|---------|-----------|
-| **1 — Template/Format Fill** | An admin template is selected, or a letter/form structure is uploaded | Uses the document structure as the template; fills in content based on user instructions while preserving the exact format |
+| **1 — Template/Format Fill** | An admin template is selected, or a letter/form structure is uploaded | Reproduces the template line-by-line; fills placeholders from user instructions; generates comprehensive body content; preserves tabs, indentation, and File No/Date header rows |
 | **2 — Reference Document** | A non-letter document is uploaded (report, policy, notification) | Extracts relevant facts and uses them to compose a professional letter or reply |
 | **3 — Content Correction** | User pastes text and asks to correct/improve/translate it | Applies grammar, tone, formality, and clarity improvements; returns the corrected version |
 | **4 — From-Scratch** | No document attached; user describes the letter topic | Searches indexed documents for relevant context automatically; composes using professional knowledge with `[TO BE FILLED]` placeholders for unknown specifics |
@@ -795,6 +830,7 @@ Generate structured multi-page documents from a natural-language prompt:
 
 - **Four output formats:** PDF (searchable, styled), DOCX (editable Word), XLSX (Excel), and PPTX (PowerPoint with themed slide templates)
 - **Prompt-driven generation** — describe the document type, content, and style; the LLM produces the full draft
+- **Model selector** — choose any installed model from the Advanced options panel; defaults to the server-configured default model
 - **Tone selector** — five writing registers: Formal, Professional, Simple, Persuasive, Academic
 - **Length control** — Short (400–600 words), Medium (900–1 200 words), Long (2 000–3 000 words)
 - **Output language** — 16 languages including English, Arabic, French, Spanish, German, Hindi, Tamil, Mandarin Chinese, Japanese, and more; non-Latin scripts stream reliably without "Stream interrupted" errors
@@ -809,7 +845,8 @@ Generate structured multi-page documents from a natural-language prompt:
 - **Pin / star history** — star past generations; pinned items sort to the top of the history sidebar
 - One-click download immediately after generation; re-download any previous generation from history
 - Generation history with title, prompt, format, tone, and timestamp; delete individual entries
-- Available to all roles (admin, division_admin, user, viewer)
+- **Feature access control** — Admin can independently enable or disable DocGen access for User and Viewer roles from **Admin → Feature Access**
+- Available to all roles (admin, division_admin, user, viewer) subject to feature access settings
 
 ### Text Corrector
 
@@ -1163,6 +1200,7 @@ DocuAI/
 │           ├── pdf_service.py         Indexing entry + hybrid search
 │           ├── web_search.py          Web chunk indexing + search
 │           ├── ai_service.py          RAG stream — query rewrite + chat; context length catalogue
+│           ├── letter_docx.py         Letterhead DOCX generator — 3-logo header, org block, body renderer (bullets, signatures, subject bold)
 │           └── text_correction_service.py  OCR extract + optional LLM correct + PDF/DOCX/TXT export
 │
 └── frontend/
@@ -1372,6 +1410,13 @@ cp data/postgres.enc /backup/postgres-$(date +%Y%m%d).enc
 | LetterAssist template picker not appearing | Admin must create at least one template in **Admin → Letter Templates** for intent detection to trigger |
 | LetterAssist template not showing in picker | Template may be inactive — check `is_active = true` in the `letter_templates` table |
 | Letter template body not injected | Ensure `template_id` is sent in the stream request and the template `is_active = true` |
+| Letterhead DOCX has no logos | Logo files must exist on disk — check `uploads/letter_logos/` inside the container; re-upload via Admin → Letter Templates → Letterhead tab |
+| DOCX export still shows `=== DRAFT DOCUMENT ===` wrapper | Wrapper is stripped by `letter_docx.py`'s `_clean_content()` — ensure you are using the `/letter-assist/export-docx` endpoint, not the generic export |
+| DOCX download filename is the session title, not `draft_timestamp.docx` | Ensure you are on the latest frontend build — the `a.download` attribute now always uses a generated timestamp |
+| Letter body content is minimal in DOCX | The LLM body expansion instruction is in the user message — restart the backend to pick up the latest system prompt; also ensure the model has sufficient context window |
+| LetterAssist model dropdown not appearing | Model list fetched from `/chat/models` — ensure the backend is reachable and at least one model is installed |
+| DocGen model chips not appearing in Advanced options | Same as above — `/chat/models` must return a non-empty model list |
+| LetterAssist or DocGen not visible for User / Viewer | Check **Admin → Feature Access** — the feature may be disabled for that role; Admin and Division Admin always retain access |
 | DocGen download returns 404 | The generated file path may have been cleaned up — regenerate from the history entry |
 | DocGen outline returns empty | Ensure the model supports long-form generation; try a shorter prompt or switch to a larger model |
 | DocGen section regeneration has no effect | Section heading must match exactly — rendered view parses `## Heading` markers; ensure the original generation used `##`-level headings |
