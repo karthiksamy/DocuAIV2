@@ -52,19 +52,25 @@ template with [PLACEHOLDER] markers):
   CRITICAL RULES for this mode:
   a) Output ONLY the completed letter text. Do NOT output the "=== DRAFT DOCUMENT ===" \
      wrapper, no preamble, no explanation — just the finished letter.
-  b) Preserve the EXACT layout, spacing, line-breaks, and indentation of the template.
-  c) Fill EVERY [PLACEHOLDER] you can from the user's request:
-     • [DATE] / [दिनांक] → today's date in formal format (e.g., 16 May 2026 / मई 2026)
-     • [SUBJECT_LINE] / [SUBJECT] → derive from the user's request topic
-     • [LETTER_BODY_CONTENT] / [BODY] / [CONTENT] → write the complete body paragraphs \
-       based on the user's instructions
+  b) Reproduce the template EXACTLY line-by-line — same line order, same spacing, same \
+     indentation, same tab characters. Do NOT reorder, merge, or remove any lines.
+  c) EVERY line from the template must appear in the output — even lines that contain \
+     only [PLACEHOLDER] markers must be kept as-is. Never drop a line.
+  d) Fill EVERY [PLACEHOLDER] you can from the user's request:
+     • [DATE] / [दिनांक] → today's date (given at the top of this message) in formal \
+       format (e.g., 16 May 2026)
+     • [SUBJECT_LINE] / [SUBJECT] / [विषय] → derive from the user's request topic
+     • [LETTER_BODY_CONTENT] / [BODY] / [CONTENT] → write COMPREHENSIVE, detailed body \
+       paragraphs (minimum 3 full paragraphs) covering: purpose/context, specific \
+       details/facts, action requested. Use formal government letter language.
      • [RECIPIENT_DESIGNATION], [RECIPIENT], [NAME] → use what the user provides; \
        if not given, leave the marker as-is
      • [SIGNATORY_NAME], [SIGNATORY_DESIGNATION] → use what the user provides; \
        if not given, leave the marker as-is
-  d) Leave as [PLACEHOLDER] ONLY items the user has not provided (file numbers, \
-     reference numbers, case IDs, amounts, specific addresses). Do NOT invent them.
-  e) The output must be a complete, ready-to-sign letter — not a template with gaps.
+  e) Leave as [PLACEHOLDER] ONLY specific details the user has not provided (file \
+     numbers, reference numbers, case IDs, amounts, specific addresses). Do NOT invent \
+     them, but DO keep the line that contains those placeholders.
+  f) The output must be a complete, ready-to-sign letter — not a template with gaps.
 
 MODE 2 — REFERENCE DOCUMENT UPLOAD (a "=== DRAFT DOCUMENT ===" block contains a \
 reference/source document that is NOT itself a letter — e.g. a report, act, policy, \
@@ -97,7 +103,9 @@ STRICT RULES:
 5. Do not add legal disclaimers unless specifically asked.
 
 FORMATTING:
-• Preserve template line-breaks and indentation exactly (do not collapse or reflow).
+• In MODE 1: reproduce tabs and spaces from the template verbatim — the File No / \
+  Date header row uses tab characters to right-align the date; keep them exactly.
+• Do NOT use markdown (**, *, #, ---) — output plain text only.
 • Use proper formal letter structure when composing from scratch.
 • Clear paragraph breaks between sections.
 """

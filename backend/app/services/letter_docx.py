@@ -263,7 +263,7 @@ def _render_letter_body(doc, text: str) -> None:
             continue
 
         # File No / date / copy-to header lines
-        if _RIGHT_LABEL_RE.match(stripped) and len(stripped) < 80:
+        if _RIGHT_LABEL_RE.match(stripped):
             p = doc.add_paragraph(stripped)
             for run in p.runs:
                 run.font.name = "Times New Roman"
