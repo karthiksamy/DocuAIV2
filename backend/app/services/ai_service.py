@@ -321,6 +321,14 @@ def get_embed_context_length(model_name: str) -> int:
     return meta.get("context_length") or 512
 
 
+def get_reranker_context_length(model_name: str) -> int:
+    """Return the context-window size (tokens) for a reranker model from RECOMMENDED_MODELS."""
+    if not model_name:
+        return 512
+    meta = next((r for r in RECOMMENDED_MODELS if r.get("name") == model_name), {})
+    return meta.get("context_length") or 512
+
+
 def get_model_defaults(model_name: str) -> Dict:
     """Return recommended chunk_size, chunk_overlap, chunking_strategy, and context_length for a model."""
     if not model_name:
@@ -336,7 +344,7 @@ def get_model_defaults(model_name: str) -> Dict:
         ctx = meta.get("context_length") or 512
         # English/Latin ratio (conservative safe baseline for chunk size suggestion).
         # embedding.py _safe_truncate adapts further per-text based on detected script.
-        chars_per_tok = 2.0 if ctx <= 512 else 3.5
+        chars_per_tok = 2.0 if ctx <= 512 else 2.5
         max_safe_chars = int(ctx * chars_per_tok)
         # Suggest 60% of the safe char budget converted to approximate LLM tokens (÷4)
         chunk_size    = max(64,  int(max_safe_chars * 0.60 / 4))
@@ -980,10 +988,12 @@ async def chat_stream(
     subcategory_id: Optional[int] = None,
     user_id: Optional[int] = None,
     temperature: float = 0.1,
-    max_tokens: int = 8192,
+    max_tokens: Optional[int] = None,
 ) -> AsyncGenerator[str, None]:
 
     from app.core.runtime_config import runtime_cfg
+    if max_tokens is None:
+        max_tokens = runtime_cfg.llm_context_size
     # Use runtime default model if caller passed the sentinel value or empty string
     if not model:
         model = runtime_cfg.default_model

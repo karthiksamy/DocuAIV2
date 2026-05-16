@@ -104,6 +104,8 @@ class UpdateSettingsRequest(BaseModel):
     password_expiry_days: Optional[int] = None
     default_model: Optional[str] = None
     embedding_model: Optional[str] = None
+    embed_context_length: Optional[int] = None
+    reranker_context_length: Optional[int] = None
     chunk_size: Optional[int] = None
     chunk_overlap: Optional[int] = None
     chunking_strategy: Optional[str] = None
@@ -170,6 +172,8 @@ def _format_settings_response(s: AppSettings) -> dict:
         "chunk_size": runtime_cfg.chunk_size,
         "chunk_overlap": runtime_cfg.chunk_overlap,
         "embed_dim": runtime_cfg.embed_dim,
+        "embed_context_length": runtime_cfg.embed_context_length,
+        "reranker_context_length": runtime_cfg.reranker_context_length,
         "chunking_strategy": runtime_cfg.chunking_strategy,
         "ocr_engine": runtime_cfg.ocr_engine,
         "llm_context_size": runtime_cfg.llm_context_size,
@@ -265,9 +269,23 @@ async def update_settings(
         if new_embedding != (s.embedding_model or app_config.EMBEDDING_MODEL):
             s.embedding_model = new_embedding
             s.embed_dim = runtime_cfg.dim_for_model(new_embedding or app_config.EMBEDDING_MODEL)
+            from app.services.ai_service import get_embed_context_length
+            s.embed_context_length = get_embed_context_length(new_embedding or app_config.EMBEDDING_MODEL)
         elif new_embedding is None:
             s.embedding_model = None
             s.embed_dim = runtime_cfg.dim_for_model(app_config.EMBEDDING_MODEL)
+            from app.services.ai_service import get_embed_context_length
+            s.embed_context_length = get_embed_context_length(app_config.EMBEDDING_MODEL)
+
+    # Allow admin to override context lengths manually (takes precedence over auto-populate)
+    if data.embed_context_length is not None:
+        if data.embed_context_length < 64 or data.embed_context_length > 131072:
+            raise HTTPException(400, "embed_context_length must be between 64 and 131072")
+        s.embed_context_length = data.embed_context_length
+    if data.reranker_context_length is not None:
+        if data.reranker_context_length < 64 or data.reranker_context_length > 131072:
+            raise HTTPException(400, "reranker_context_length must be between 64 and 131072")
+        s.reranker_context_length = data.reranker_context_length
 
     if data.chunk_size is not None:
         if data.chunk_size < 64 or data.chunk_size > 8000:
@@ -275,12 +293,11 @@ async def update_settings(
         s.chunk_size = data.chunk_size
 
     # Always enforce embedding model context limit if either embedding_model or chunk_size changed
-    if data.chunk_size is not None or data.embedding_model is not None:
-        from app.services.ai_service import get_embed_context_length
-        embed_model = s.embedding_model or app_config.EMBEDDING_MODEL
-        embed_ctx = get_embed_context_length(embed_model)
-        current_chunk_size = s.chunk_size or 500
+    if data.chunk_size is not None or data.embedding_model is not None or data.embed_context_length is not None:
+        embed_ctx = s.embed_context_length or runtime_cfg.embed_context_length
+        current_chunk_size = s.chunk_size or 1000
         if current_chunk_size > embed_ctx:
+            embed_model = s.embedding_model or app_config.EMBEDDING_MODEL
             raise HTTPException(
                 400,
                 f"chunk_size ({current_chunk_size}) exceeds the embedding model's context window "
@@ -364,7 +381,10 @@ async def update_settings(
 
     reranker_changed = False
     if data.reranker_model is not None:
-        s.reranker_model = data.reranker_model.strip() or None
+        new_reranker = data.reranker_model.strip() or None
+        s.reranker_model = new_reranker
+        from app.services.ai_service import get_reranker_context_length
+        s.reranker_context_length = get_reranker_context_length(new_reranker) if new_reranker else None
         reranker_changed = True
 
     # Text Corrector backend

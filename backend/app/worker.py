@@ -594,8 +594,9 @@ def index_web_page(
 
         clean = normalize_text(text)
 
-        chunk_size = 1000
-        overlap = 200
+        from app.core.runtime_config import runtime_cfg as _rcfg
+        chunk_size = _rcfg.chunk_size
+        overlap    = _rcfg.chunk_overlap
         chunks = []
         start = 0
         while start < len(clean):

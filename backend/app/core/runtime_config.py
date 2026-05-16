@@ -59,7 +59,8 @@ class _RuntimeConfig:
                 with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
                     cur.execute(
                         "SELECT default_model, embedding_model, chunk_size, chunk_overlap, "
-                        "embed_dim, chunking_strategy, ocr_engine, llm_context_size, system_prompt, "
+                        "embed_dim, chunking_strategy, ocr_engine, llm_context_size, "
+                        "embed_context_length, reranker_context_length, system_prompt, "
                         "llm_correction_enabled, "
                         "chat_backend, embedding_backend, correction_backend, "
                         "vllm_host, vllm_chat_model, vllm_embedding_model, "
@@ -267,9 +268,23 @@ class _RuntimeConfig:
 
     @property
     def embed_context_length(self) -> int:
-        """Context-window size (tokens) for the active embedding model."""
+        """Context-window size (tokens) for the active embedding model.
+        Reads from DB first; falls back to model catalogue if not yet set."""
+        v = self._get().get("embed_context_length")
+        if v:
+            return int(v)
         from app.services.ai_service import get_embed_context_length
         return get_embed_context_length(self.embedding_model)
+
+    @property
+    def reranker_context_length(self) -> int:
+        """Context-window size (tokens) for the active reranker model.
+        Reads from DB first; falls back to model catalogue if not yet set."""
+        v = self._get().get("reranker_context_length")
+        if v:
+            return int(v)
+        from app.services.ai_service import get_reranker_context_length
+        return get_reranker_context_length(self.reranker_model)
 
     @property
     def reranker_model(self) -> str:

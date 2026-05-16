@@ -23,6 +23,8 @@ class AppSettings(Base):
     chunking_strategy = Column(String(20), nullable=False, default="recursive")  # fixed, recursive, sentence
     ocr_engine = Column(String(50), nullable=False, default="easyocr")           # admin-selectable OCR engine
     llm_context_size = Column(Integer, nullable=False, default=8192)             # Ollama num_ctx (context window)
+    embed_context_length = Column(Integer, nullable=True)                        # embedding model context window; NULL → auto from catalogue
+    reranker_context_length = Column(Integer, nullable=True)                     # reranker model context window; NULL → auto from catalogue
     system_prompt = Column(Text, nullable=True)                                  # None → use hardcoded default
     llm_correction_enabled = Column(Boolean, nullable=False, default=False)      # Stage 4 OCR correction toggle
     # Per-function backend selection: "ollama" | "vllm"

@@ -51,16 +51,18 @@ EMBED_CONCURRENCY = int(os.getenv("EMBED_CONCURRENCY", "2"))
 def _initial_truncate(text: str) -> str:
     """
     Conservative first-pass truncation based on model context length.
-    Latin text: 2.0 chars/token.  Non-Latin (Indian, Arabic, CJK): 0.5 chars/token
-    because BERT-style English tokenizers fall back to byte-level for non-Latin
-    scripts, producing 3-6 tokens per character.
-    This is a best-effort estimate; the embed functions retry with halving on 500.
+    Latin text: 2.5 chars/token (was 3.5 — reduced to avoid Ollama context overflow
+    on dense text like PDFs where tokenization yields ~3 chars/token, causing
+    "llm embedding error: the input length exceeds the context length" at 8192 ctx).
+    Non-Latin (Indian, Arabic, CJK): 0.5 chars/token — byte-level fallback produces
+    3-6 tokens per character in BERT-style English tokenizers.
+    The embed functions retry with halving on 500/400 context errors as a safety net.
     """
     ctx = runtime_cfg.embed_context_length
     sample = text[:200]
     non_latin = sum(1 for c in sample if not c.isspace() and ord(c) > 0x024F)
     non_space = sum(1 for c in sample if not c.isspace()) or 1
-    ratio = 0.5 if (non_latin / non_space) > 0.2 else (2.0 if ctx <= 512 else 3.5)
+    ratio = 0.5 if (non_latin / non_space) > 0.2 else (2.0 if ctx <= 512 else 2.5)
     return text[:int(ctx * ratio)]
 
 
@@ -83,14 +85,15 @@ def _ollama_embed_one(client: httpx.Client, host: str, model: str, text: str) ->
     text = _initial_truncate(text)
     for attempt in range(5):
         res = client.post(f"{host}/api/embed", json={"model": model, "input": text})
+        body_lc = res.text.lower()
+        if res.status_code in (400, 500) and ("context" in body_lc or "input length" in body_lc):
+            text = text[:len(text) // 2]
+            logger.debug("Embed context overflow, halving text", attempt=attempt + 1, new_len=len(text))
+            continue
         if res.status_code in (400, 404, 422):
             logger.debug("Falling back to legacy /api/embeddings", status=res.status_code,
                          body=res.text[:200], model=model)
             res = client.post(f"{host}/api/embeddings", json={"model": model, "prompt": text})
-        if res.status_code == 500 and "context" in res.text.lower():
-            text = text[:len(text) // 2]
-            logger.debug("Embed context overflow, halving text", attempt=attempt + 1, new_len=len(text))
-            continue
         if not res.is_success:
             logger.error("Ollama embed failed", status=res.status_code,
                          body=res.text[:300], model=model, host=host)
@@ -211,12 +214,13 @@ async def _embed_one_async_ollama(
     host = _embed_host()
     for attempt in range(5):
         res = await client.post(f"{host}/api/embed", json={"model": model, "input": text})
-        if res.status_code in (400, 404, 422):
-            res = await client.post(f"{host}/api/embeddings", json={"model": model, "prompt": text})
-        if res.status_code == 500 and "context" in res.text.lower():
+        body_lc = res.text.lower()
+        if res.status_code in (400, 500) and ("context" in body_lc or "input length" in body_lc):
             text = text[:len(text) // 2]
             logger.debug("Embed context overflow (async), halving text", attempt=attempt + 1, new_len=len(text))
             continue
+        if res.status_code in (400, 404, 422):
+            res = await client.post(f"{host}/api/embeddings", json={"model": model, "prompt": text})
         if not res.is_success:
             logger.error("Ollama embed failed (async)", status=res.status_code,
                          body=res.text[:300], model=model, host=host)

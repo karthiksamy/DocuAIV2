@@ -253,12 +253,14 @@ async def _stream_letter(
     messages: List[dict],
     model: str,
     temperature: float = 0.3,
-    max_tokens: int = 4096,
+    max_tokens: Optional[int] = None,
 ) -> AsyncGenerator[str, None]:
     """Stream a letter response from whichever backend is configured."""
 
     from app.services.ai_service import _stream_openai_compat_chat  # reuse helper
 
+    if max_tokens is None:
+        max_tokens = runtime_cfg.llm_context_size
     backend = runtime_cfg.chat_backend
     start   = time.time()
 
@@ -545,72 +547,87 @@ async def stream_letter(
         full_response = ""
         response_time = 0
 
-        yield f"data: {json.dumps({'type': 'session_id', 'session_id': session.id})}\n\n"
+        def _err_event(msg: str) -> str:
+            return f"data: {json.dumps({'type': 'error', 'content': msg}, ensure_ascii=True)}\n\n"
 
-        # Use a queue so asyncio.wait_for timeout never cancels the underlying
-        # async generator (which would permanently close it on the first keepalive).
-        queue: asyncio.Queue[str | None] = asyncio.Queue()
-
-        async def _fill() -> None:
-            try:
-                async for chunk in _stream_letter(llm_messages, model):
-                    await queue.put(chunk)
-            finally:
-                await queue.put(None)
-
-        fill_task = asyncio.create_task(_fill())
-        pending = asyncio.ensure_future(queue.get())
         try:
-            while True:
-                try:
-                    chunk = await asyncio.wait_for(asyncio.shield(pending), timeout=20.0)
-                except asyncio.TimeoutError:
-                    yield ": keepalive\n\n"
-                    continue  # reuse same pending task — no orphan accumulation
-                pending = asyncio.ensure_future(queue.get())
-                if chunk is None:
-                    break
-                try:
-                    data = json.loads(chunk)
-                    if data["type"] == "token":
-                        full_response += data["content"]
-                        yield f"data: {chunk}\n\n"
-                    elif data["type"] == "done":
-                        response_time = data.get("response_time_ms", 0)
-                    elif data["type"] == "error":
-                        yield f"data: {chunk}\n\n"
-                        return
-                except Exception:
-                    pass
-        finally:
-            fill_task.cancel()
-            try:
-                await fill_task
-            except (asyncio.CancelledError, Exception):
-                pass
-            if not pending.done():
-                pending.cancel()
+            yield f"data: {json.dumps({'type': 'session_id', 'session_id': session.id})}\n\n"
 
+            # Use a queue so asyncio.wait_for timeout never cancels the underlying
+            # async generator (which would permanently close it on the first keepalive).
+            queue: asyncio.Queue[str | None] = asyncio.Queue()
+
+            async def _fill() -> None:
+                try:
+                    async for chunk in _stream_letter(llm_messages, model):
+                        await queue.put(chunk)
+                finally:
+                    await queue.put(None)
+
+            fill_task = asyncio.create_task(_fill())
+            pending = asyncio.ensure_future(queue.get())
+            try:
+                while True:
+                    try:
+                        chunk = await asyncio.wait_for(asyncio.shield(pending), timeout=20.0)
+                    except asyncio.TimeoutError:
+                        yield ": keepalive\n\n"
+                        continue  # reuse same pending task — no orphan accumulation
+                    pending = asyncio.ensure_future(queue.get())
+                    if chunk is None:
+                        break
+                    try:
+                        data = json.loads(chunk)
+                        if data["type"] == "token":
+                            full_response += data["content"]
+                            yield f"data: {chunk}\n\n"
+                        elif data["type"] == "done":
+                            response_time = data.get("response_time_ms", 0)
+                        elif data["type"] == "error":
+                            yield f"data: {chunk}\n\n"
+                            break  # forward error then fall through to done
+                    except Exception:
+                        pass
+            finally:
+                fill_task.cancel()
+                try:
+                    await fill_task
+                except (asyncio.CancelledError, Exception):
+                    pass
+                if not pending.done():
+                    pending.cancel()
+
+        except Exception as e:
+            logger.error("Letter stream fatal error", error=str(e))
+            try:
+                yield _err_event(f"Generation failed unexpectedly: {str(e)}")
+            except Exception:
+                pass
+
+        # Always send done so the frontend fires onDone (not "Stream interrupted")
         yield f"data: {json.dumps({'type': 'done', 'response_time_ms': response_time})}\n\n"
 
-        # Save assistant reply to DB
-        from app.core.database import AsyncSessionLocal
-        async with AsyncSessionLocal() as save_db:
-            assistant_msg = LetterMessage(
-                session_id=session.id,
-                role="assistant",
-                content=full_response,
-            )
-            save_db.add(assistant_msg)
-            # Update session title on first reply
-            if len(history) == 0:
-                result2 = await save_db.execute(
-                    select(LetterSession).where(LetterSession.id == session.id)
+        # Save assistant reply to DB — isolated so DB errors never reset the TCP connection
+        try:
+            from app.core.database import AsyncSessionLocal
+            async with AsyncSessionLocal() as save_db:
+                assistant_msg = LetterMessage(
+                    session_id=session.id,
+                    role="assistant",
+                    content=full_response,
                 )
-                s = result2.scalar_one_or_none()
-                if s:
-                    s.title = request.message[:60]
-            await save_db.commit()
+                save_db.add(assistant_msg)
+                # Update session title on first reply
+                if len(history) == 0:
+                    result2 = await save_db.execute(
+                        select(LetterSession).where(LetterSession.id == session.id)
+                    )
+                    s = result2.scalar_one_or_none()
+                    if s:
+                        s.title = request.message[:60]
+                await save_db.commit()
+        except Exception as e:
+            logger.error("Letter history persist failed", error=str(e))
 
     return StreamingResponse(
         event_generator(),
@@ -660,7 +677,7 @@ async def stream_rephrase(
 
         async def _fill() -> None:
             try:
-                async for chunk in _stream_letter(llm_messages, model, temperature=0.3, max_tokens=4096):
+                async for chunk in _stream_letter(llm_messages, model, temperature=0.3):
                     await queue.put(chunk)
             finally:
                 await queue.put(None)

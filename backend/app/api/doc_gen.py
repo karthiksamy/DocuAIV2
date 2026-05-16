@@ -239,10 +239,12 @@ async def _stream_gen(
     messages: List[dict],
     model: str,
     temperature: float = 0.4,
-    max_tokens: int = 8192,
+    max_tokens: Optional[int] = None,
 ) -> AsyncGenerator[str, None]:
     from app.services.ai_service import _stream_openai_compat_chat
 
+    if max_tokens is None:
+        max_tokens = runtime_cfg.llm_context_size
     backend = runtime_cfg.chat_backend
     start   = time.time()
 
@@ -532,139 +534,172 @@ async def stream_doc_gen(
     async def event_generator() -> AsyncGenerator[str, None]:
         full_response = ""
         response_time = 0
+        filename: Optional[str] = None
 
-        # Yield start immediately so HTTP 200 + SSE headers reach the browser
-        # before any heavy work (RAG embedding, pgvector search) begins.
-        # This prevents fetch() from timing out waiting for the first byte.
-        yield f"data: {json.dumps({'type': 'start', 'format': fmt, 'title': title})}\n\n"
+        def _err_event(msg: str) -> str:
+            # Safe serialisation — ascii-escape any non-JSON-safe characters in msg
+            return f"data: {json.dumps({'type': 'error', 'content': msg}, ensure_ascii=True)}\n\n"
 
-        # ── RAG context (runs inside the stream so connection is already open) ──
-        if request.attachment_text and request.attachment_text.strip():
-            fname = request.attachment_name or "uploaded document"
-            local_context = (
-                f"\n---CONTEXT START---\n"
-                f"=== UPLOADED DOCUMENT: {fname} ===\n"
-                f"{request.attachment_text.strip()[:14000]}\n"
-                f"---CONTEXT END---"
-            )
-        else:
-            local_context = await _fetch_local_context(prompt, current_user.id, request.document_ids)
+        # Top-level guard: any unhandled exception yields an error event instead
+        # of causing uvicorn to reset the TCP connection (which the browser
+        # reports as "Stream interrupted — the server may have closed the connection").
+        # `done` is always yielded at the end — `return` inside the try block is
+        # avoided so the frontend always receives an explicit done event.
+        gen_ok = True  # set False on any early-exit to skip file building
+        try:
+            # Yield start immediately so HTTP 200 + SSE headers reach the browser
+            # before any heavy work (RAG embedding, pgvector search) begins.
+            # This prevents fetch() from timing out waiting for the first byte.
+            yield f"data: {json.dumps({'type': 'start', 'format': fmt, 'title': title})}\n\n"
 
-        user_content = prompt
-        if local_context:
-            user_content = (
-                f"{prompt}\n\n"
-                f"Use ONLY the following source material to write the document:\n"
-                f"{local_context}"
-            )
+            # ── RAG context (runs inside the stream so connection is already open) ──
+            if request.attachment_text and request.attachment_text.strip():
+                fname = request.attachment_name or "uploaded document"
+                local_context = (
+                    f"\n---CONTEXT START---\n"
+                    f"=== UPLOADED DOCUMENT: {fname} ===\n"
+                    f"{request.attachment_text.strip()[:14000]}\n"
+                    f"---CONTEXT END---"
+                )
+            else:
+                local_context = await _fetch_local_context(prompt, current_user.id, request.document_ids)
 
-        sys_prompt = FORMAT_SYSTEM_PROMPTS[fmt] + _build_modifiers(request.tone, request.language, request.length)
-
-        if fmt == "pptx":
-            slide_count = _extract_slide_count(prompt)
-            if slide_count:
-                sys_prompt += (
-                    f"\n\nOVERRIDE — SLIDE COUNT IS FIXED: The user wants EXACTLY {slide_count} slides. "
-                    f"You MUST output EXACTLY {slide_count} `##` sections in total "
-                    f"(this includes ALL content slides AND the final `## Thank You` closing slide). "
-                    f"Count your `##` headings carefully before finishing — there must be exactly {slide_count}. "
-                    f"Do NOT produce {slide_count - 1} or {slide_count + 1} — only {slide_count}."
+            user_content = prompt
+            if local_context:
+                user_content = (
+                    f"{prompt}\n\n"
+                    f"Use ONLY the following source material to write the document:\n"
+                    f"{local_context}"
                 )
 
-        messages = [
-            {"role": "system", "content": sys_prompt},
-            {"role": "user",   "content": user_content},
-        ]
+            sys_prompt = FORMAT_SYSTEM_PROMPTS[fmt] + _build_modifiers(request.tone, request.language, request.length)
 
-        # Queue + shield keeps the async generator alive across keepalive timeouts.
-        # asyncio.wait_for(gen.__anext__(), timeout=20) would permanently close the
-        # generator on the first timeout (model still loading), producing 0 tokens.
-        queue: asyncio.Queue[str | None] = asyncio.Queue()
+            if fmt == "pptx":
+                slide_count = _extract_slide_count(prompt)
+                if slide_count:
+                    sys_prompt += (
+                        f"\n\nOVERRIDE — SLIDE COUNT IS FIXED: The user wants EXACTLY {slide_count} slides. "
+                        f"You MUST output EXACTLY {slide_count} `##` sections in total "
+                        f"(this includes ALL content slides AND the final `## Thank You` closing slide). "
+                        f"Count your `##` headings carefully before finishing — there must be exactly {slide_count}. "
+                        f"Do NOT produce {slide_count - 1} or {slide_count + 1} — only {slide_count}."
+                    )
 
-        async def _fill() -> None:
+            messages = [
+                {"role": "system", "content": sys_prompt},
+                {"role": "user",   "content": user_content},
+            ]
+
+            # Queue + shield keeps the async generator alive across keepalive timeouts.
+            # asyncio.wait_for(gen.__anext__(), timeout=20) would permanently close the
+            # generator on the first timeout (model still loading), producing 0 tokens.
+            queue: asyncio.Queue[str | None] = asyncio.Queue()
+
+            async def _fill() -> None:
+                try:
+                    async for chunk in _stream_gen(messages, model):
+                        await queue.put(chunk)
+                finally:
+                    await queue.put(None)
+
+            fill_task = asyncio.create_task(_fill())
+            pending = asyncio.ensure_future(queue.get())
             try:
-                async for chunk in _stream_gen(messages, model):
-                    await queue.put(chunk)
+                while True:
+                    try:
+                        chunk = await asyncio.wait_for(asyncio.shield(pending), timeout=20.0)
+                    except asyncio.TimeoutError:
+                        yield ": keepalive\n\n"
+                        continue
+                    pending = asyncio.ensure_future(queue.get())
+                    if chunk is None:
+                        break
+                    try:
+                        data = json.loads(chunk)
+                        if data["type"] == "token":
+                            full_response += data["content"]
+                            yield f"data: {chunk}\n\n"
+                        elif data["type"] == "done":
+                            response_time = data.get("response_time_ms", 0)
+                        elif data["type"] == "error":
+                            yield f"data: {chunk}\n\n"
+                            gen_ok = False
+                            break  # drain queue then fall through to `done`
+                    except Exception:
+                        pass
             finally:
-                await queue.put(None)
-
-        fill_task = asyncio.create_task(_fill())
-        pending = asyncio.ensure_future(queue.get())
-        try:
-            while True:
+                fill_task.cancel()
                 try:
-                    chunk = await asyncio.wait_for(asyncio.shield(pending), timeout=20.0)
-                except asyncio.TimeoutError:
-                    yield ": keepalive\n\n"
-                    continue
-                pending = asyncio.ensure_future(queue.get())
-                if chunk is None:
-                    break
-                try:
-                    data = json.loads(chunk)
-                    if data["type"] == "token":
-                        full_response += data["content"]
-                        yield f"data: {chunk}\n\n"
-                    elif data["type"] == "done":
-                        response_time = data.get("response_time_ms", 0)
-                    elif data["type"] == "error":
-                        yield f"data: {chunk}\n\n"
-                        return
-                except Exception:
+                    await fill_task
+                except (asyncio.CancelledError, Exception):
                     pass
-        finally:
-            fill_task.cancel()
-            try:
-                await fill_task
-            except (asyncio.CancelledError, Exception):
-                pass
-            if not pending.done():
-                pending.cancel()
+                if not pending.done():
+                    pending.cancel()
 
-        if not full_response.strip():
-            yield f"data: {json.dumps({'type': 'error', 'content': 'No content was generated. Please try again.'})}\n\n"
-            return
+            if gen_ok and not full_response.strip():
+                yield _err_event("No content was generated. Please try again.")
+                gen_ok = False
 
-        # Hard-enforce requested slide count BEFORE building the file
-        if fmt == "pptx":
-            slide_count = _extract_slide_count(prompt)
-            if slide_count:
-                full_response = _trim_to_slide_count(full_response, slide_count)
+            if gen_ok:
+                # Hard-enforce requested slide count BEFORE building the file
+                if fmt == "pptx":
+                    slide_count = _extract_slide_count(prompt)
+                    if slide_count:
+                        full_response = _trim_to_slide_count(full_response, slide_count)
 
-        # Build the file
-        try:
-            yield f"data: {json.dumps({'type': 'building_file', 'format': fmt})}\n\n"
+                # Build the file
+                try:
+                    yield f"data: {json.dumps({'type': 'building_file', 'format': fmt})}\n\n"
 
-            file_bytes, mime_type, filename = generate_document(
-                content=full_response,
-                fmt=fmt,
-                title=title,
-                pptx_template=request.pptx_template or "dark_purple",
-            )
-            b64 = base64.b64encode(file_bytes).decode("utf-8")
+                    file_bytes, mime_type, filename = generate_document(
+                        content=full_response,
+                        fmt=fmt,
+                        title=title,
+                        pptx_template=request.pptx_template or "dark_purple",
+                    )
+                    b64 = base64.b64encode(file_bytes).decode("utf-8")
 
-            yield f"data: {json.dumps({'type': 'file_ready', 'format': fmt, 'filename': filename, 'mime': mime_type, 'data': b64, 'size': len(file_bytes)})}\n\n"
+                    yield f"data: {json.dumps({'type': 'file_ready', 'format': fmt, 'filename': filename, 'mime': mime_type, 'data': b64, 'size': len(file_bytes)})}\n\n"
+
+                except Exception as e:
+                    err_msg = str(e)
+                    # PDF uses Latin-1-only fonts — non-Latin scripts trigger UnicodeEncodeError
+                    if isinstance(e, (UnicodeEncodeError, UnicodeDecodeError)):
+                        err_msg = (
+                            f"PDF export does not support non-Latin scripts "
+                            f"({request.language or 'selected language'}). "
+                            "Please choose DOCX, PPTX, or XLSX format for non-English output."
+                        )
+                    logger.warning("DocGen file build failed", fmt=fmt, language=request.language, error=err_msg)
+                    yield _err_event(f"File generation failed: {err_msg}")
+                    filename = None
 
         except Exception as e:
-            yield f"data: {json.dumps({'type': 'error', 'content': f'File generation failed: {str(e)}'})}\n\n"
-            filename = None
-            file_bytes = b""
+            logger.error("DocGen stream fatal error", error=str(e), language=request.language)
+            try:
+                yield _err_event(f"Generation failed unexpectedly: {str(e)}")
+            except Exception:
+                pass
 
+        # `done` is always sent — ensures the frontend fires onDone (not "Stream interrupted")
         yield f"data: {json.dumps({'type': 'done', 'response_time_ms': response_time})}\n\n"
 
-        # Persist to history
-        from app.core.database import AsyncSessionLocal
-        async with AsyncSessionLocal() as save_db:
-            record = DocGenHistory(
-                user_id=current_user.id,
-                title=title,
-                prompt=prompt,
-                format=fmt,
-                content=full_response,
-                filename=filename,
-            )
-            save_db.add(record)
-            await save_db.commit()
+        # Persist to history — isolated so DB errors never reset the TCP connection
+        try:
+            from app.core.database import AsyncSessionLocal
+            async with AsyncSessionLocal() as save_db:
+                record = DocGenHistory(
+                    user_id=current_user.id,
+                    title=title,
+                    prompt=prompt,
+                    format=fmt,
+                    content=full_response,
+                    filename=filename,
+                )
+                save_db.add(record)
+                await save_db.commit()
+        except Exception as e:
+            logger.error("DocGen history persist failed", error=str(e))
 
     return StreamingResponse(
         event_generator(),

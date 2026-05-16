@@ -499,120 +499,124 @@ async def stream_chat(
         sources       = []
         response_time = 0
 
-        # 1. Send session_id first so client can update URL
-        yield f"data: {json.dumps({'type': 'session_id', 'session_id': session.id})}\n\n"
+        def _err_event(msg: str) -> str:
+            return f"data: {json.dumps({'type': 'error', 'content': msg}, ensure_ascii=True)}\n\n"
 
-        # 2. If export detected, tell the frontend immediately so it can show a spinner
-        if export_fmt:
-            yield f"data: {json.dumps({'type': 'generating_document', 'format': export_fmt, 'title': doc_title})}\n\n"
-
-        # 3. Stream AI tokens — feed chat_stream into a queue so we can send SSE
-        # keepalive comments every 20 s while waiting for the first LLM token.
-        # Keepalive comments (": ...\n\n") are invisible to the frontend but reset
-        # nginx's proxy_read_timeout, preventing it from closing the connection
-        # while the model is loading into GPU memory.
-        queue: asyncio.Queue[str | None] = asyncio.Queue()
-
-        async def _fill_queue():
-            try:
-                async for chunk in chat_stream(
-                    messages=messages,
-                    model=model,
-                    document_id=request.document_id or session.document_id,
-                    document_ids=request.document_ids,
-                    owner_id=current_user.id,
-                    division_id=request.division_id or session.division_id,
-                    category_id=request.category_id or session.category_id,
-                    subcategory_id=request.subcategory_id or session.subcategory_id,
-                    user_id=current_user.id,
-                ):
-                    await queue.put(chunk)
-            finally:
-                await queue.put(None)  # sentinel — always signals end
-
-        fill_task = asyncio.create_task(_fill_queue())
         error_occurred = False
-        # One persistent task per slot — reuse it across keepalive timeouts so we
-        # never accumulate N competing queue.get() tasks (which would let orphans
-        # steal the None sentinel and leave the consumer hanging forever).
-        pending = asyncio.ensure_future(queue.get())
         try:
-            while True:
+            # 1. Send session_id first so client can update URL
+            yield f"data: {json.dumps({'type': 'session_id', 'session_id': session.id})}\n\n"
+
+            # 2. If export detected, tell the frontend immediately so it can show a spinner
+            if export_fmt:
+                yield f"data: {json.dumps({'type': 'generating_document', 'format': export_fmt, 'title': doc_title})}\n\n"
+
+            # 3. Stream AI tokens — feed chat_stream into a queue so we can send SSE
+            # keepalive comments every 20 s while waiting for the first LLM token.
+            queue: asyncio.Queue[str | None] = asyncio.Queue()
+
+            async def _fill_queue():
                 try:
-                    chunk = await asyncio.wait_for(asyncio.shield(pending), timeout=20.0)
-                except asyncio.TimeoutError:
-                    yield ": keepalive\n\n"
-                    continue  # reuse same pending task — no orphan created
+                    async for chunk in chat_stream(
+                        messages=messages,
+                        model=model,
+                        document_id=request.document_id or session.document_id,
+                        document_ids=request.document_ids,
+                        owner_id=current_user.id,
+                        division_id=request.division_id or session.division_id,
+                        category_id=request.category_id or session.category_id,
+                        subcategory_id=request.subcategory_id or session.subcategory_id,
+                        user_id=current_user.id,
+                    ):
+                        await queue.put(chunk)
+                finally:
+                    await queue.put(None)  # sentinel — always signals end
 
-                pending = asyncio.ensure_future(queue.get())  # advance only after receipt
+            fill_task = asyncio.create_task(_fill_queue())
+            # One persistent task per slot — reuse it across keepalive timeouts so we
+            # never accumulate N competing queue.get() tasks (which would let orphans
+            # steal the None sentinel and leave the consumer hanging forever).
+            pending = asyncio.ensure_future(queue.get())
+            try:
+                while True:
+                    try:
+                        chunk = await asyncio.wait_for(asyncio.shield(pending), timeout=20.0)
+                    except asyncio.TimeoutError:
+                        yield ": keepalive\n\n"
+                        continue  # reuse same pending task — no orphan created
 
-                if chunk is None:
-                    break
+                    pending = asyncio.ensure_future(queue.get())  # advance only after receipt
 
-                try:
-                    data = json.loads(chunk)
-                    if data["type"] == "token":
-                        full_response += data["content"]
-                        if not export_fmt:
-                            yield f"data: {chunk}\n\n"
-                    elif data["type"] == "done":
-                        sources       = data.get("sources", [])
-                        response_time = data.get("response_time_ms", 0)
-                    elif data["type"] == "error":
-                        yield f"data: {chunk}\n\n"
-                        error_occurred = True
+                    if chunk is None:
                         break
-                except Exception:
+
+                    try:
+                        data = json.loads(chunk)
+                        if data["type"] == "token":
+                            full_response += data["content"]
+                            if not export_fmt:
+                                yield f"data: {chunk}\n\n"
+                        elif data["type"] == "done":
+                            sources       = data.get("sources", [])
+                            response_time = data.get("response_time_ms", 0)
+                        elif data["type"] == "error":
+                            yield f"data: {chunk}\n\n"
+                            error_occurred = True
+                            break  # forward error then fall through to done
+                    except Exception:
+                        pass
+            finally:
+                fill_task.cancel()
+                try:
+                    await fill_task
+                except (asyncio.CancelledError, Exception):
                     pass
-        finally:
-            fill_task.cancel()
+                if not pending.done():
+                    pending.cancel()
+
+            # 4. If export requested — generate the file and send as base64
+            if not error_occurred and export_fmt and full_response.strip():
+                try:
+                    yield f"data: {json.dumps({'type': 'building_file', 'format': export_fmt})}\n\n"
+
+                    file_bytes, mime_type, filename = generate_document(
+                        content=full_response,
+                        fmt=export_fmt,
+                        title=doc_title,
+                    )
+                    b64 = base64.b64encode(file_bytes).decode("utf-8")
+
+                    yield f"data: {json.dumps({'type': 'file_ready', 'format': export_fmt, 'filename': filename, 'mime': mime_type, 'data': b64, 'size': len(file_bytes)})}\n\n"
+
+                    # Show a friendly summary message in chat instead of raw markdown
+                    summary = (
+                        f"✅ **{filename}** has been generated and downloaded automatically.\n\n"
+                        f"**Format:** {EXPORT_FORMATS[export_fmt]['label']}  \n"
+                        f"**Title:** {doc_title}  \n"
+                        f"**Size:** {round(len(file_bytes)/1024, 1)} KB\n\n"
+                        f"The file has been saved to your downloads folder."
+                    )
+                    for word in summary.split(" "):
+                        yield f"data: {json.dumps({'type': 'token', 'content': word + ' '})}\n\n"
+                    full_response = summary
+
+                except Exception as e:
+                    error_msg = f"Sorry, I could not generate the {export_fmt.upper()} file: {str(e)}"
+                    yield f"data: {json.dumps({'type': 'token', 'content': error_msg})}\n\n"
+                    full_response = error_msg
+
+        except Exception as e:
+            import structlog as _sl
+            _sl.get_logger().error("Chat stream fatal error", error=str(e))
             try:
-                await fill_task
-            except (asyncio.CancelledError, Exception):
+                yield _err_event(f"Generation failed unexpectedly: {str(e)}")
+            except Exception:
                 pass
-            if not pending.done():
-                pending.cancel()
 
-        if error_occurred:
-            return
-
-        # 4. If export requested — generate the file and send as base64
-        if export_fmt and full_response.strip():
-            try:
-                yield f"data: {json.dumps({'type': 'building_file', 'format': export_fmt})}\n\n"
-
-                file_bytes, mime_type, filename = generate_document(
-                    content=full_response,
-                    fmt=export_fmt,
-                    title=doc_title,
-                )
-                b64 = base64.b64encode(file_bytes).decode("utf-8")
-
-                yield f"data: {json.dumps({'type': 'file_ready', 'format': export_fmt, 'filename': filename, 'mime': mime_type, 'data': b64, 'size': len(file_bytes)})}\n\n"
-
-                # Show a friendly summary message in chat instead of raw markdown
-                summary = (
-                    f"✅ **{filename}** has been generated and downloaded automatically.\n\n"
-                    f"**Format:** {EXPORT_FORMATS[export_fmt]['label']}  \n"
-                    f"**Title:** {doc_title}  \n"
-                    f"**Size:** {round(len(file_bytes)/1024, 1)} KB\n\n"
-                    f"The file has been saved to your downloads folder."
-                )
-                # Stream the summary so it appears in chat
-                for word in summary.split(" "):
-                    yield f"data: {json.dumps({'type': 'token', 'content': word + ' '})}\n\n"
-                full_response = summary
-
-            except Exception as e:
-                error_msg = f"Sorry, I could not generate the {export_fmt.upper()} file: {str(e)}"
-                yield f"data: {json.dumps({'type': 'token', 'content': error_msg})}\n\n"
-                full_response = error_msg
-
-        # 5. Done signal
+        # 5. Done signal — always sent so frontend fires onDone (not "Stream interrupted")
         yield f"data: {json.dumps({'type': 'done', 'sources': sources, 'response_time_ms': response_time, 'export_format': export_fmt})}\n\n"
 
-        # 6. Save assistant message to DB — wrapped so a DB error never crashes
-        # the generator after the done signal has already been sent to the client.
+        # 6. Save assistant message to DB — isolated so a DB error never resets the connection
         try:
             from app.core.database import AsyncSessionLocal
             async with AsyncSessionLocal() as save_db:

@@ -59,6 +59,7 @@ def _get_reranker():
     try:
         from app.core.runtime_config import runtime_cfg
         model_name = runtime_cfg.reranker_model
+        max_length = runtime_cfg.reranker_context_length
         trust_remote = "jina" in model_name.lower()
         import os as _os
         hf_token = _os.getenv("HF_TOKEN") or _os.getenv("HUGGING_FACE_HUB_TOKEN") or None
@@ -69,10 +70,11 @@ def _get_reranker():
         import warnings
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", message=".*torch_dtype.*")
+            warnings.filterwarnings("ignore", message=".*modules.json.*")
             warnings.filterwarnings("ignore", category=FutureWarning)
             warnings.filterwarnings("ignore", category=DeprecationWarning)
-            _reranker_model = _CrossEncoder(model_name, max_length=512, **kwargs)
-        structlog.get_logger().info("Reranker ready", model=model_name, device=device)
+            _reranker_model = _CrossEncoder(model_name, max_length=max_length, **kwargs)
+        structlog.get_logger().info("Reranker ready", model=model_name, device=device, max_length=max_length)
         return _reranker_model
     except Exception as e:
         structlog.get_logger().warning("Reranker load failed — RRF order will be used",

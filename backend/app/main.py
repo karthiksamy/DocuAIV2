@@ -39,6 +39,8 @@ async def lifespan(app: FastAPI):
             "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS chunking_strategy VARCHAR(20) DEFAULT 'recursive'",
             "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS ocr_engine VARCHAR(50) DEFAULT 'easyocr'",
             "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS llm_context_size INTEGER DEFAULT 8192",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS embed_context_length INTEGER",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS reranker_context_length INTEGER",
             "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS system_prompt TEXT",
             "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS llm_correction_enabled BOOLEAN DEFAULT FALSE",
             "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS chat_backend VARCHAR(20) DEFAULT 'ollama'",
