@@ -122,6 +122,30 @@ async def _fetch_rag_context(query: str, owner_id: int) -> str:
     return "\n".join(parts)
 
 
+# ── Rephrase-only system prompt (Grammarly / Wordtune style) ─────────────────
+
+REPHRASE_SYSTEM_PROMPT = """\
+You are a professional writing and grammar assistant — like Grammarly, Wordtune, \
+Ref-n-Write, or Phrasly.
+
+Your only job is to improve the text the user gives you: fix grammar, correct \
+spelling, improve punctuation, enhance sentence flow, and make the writing clearer \
+and more natural — all based purely on your own linguistic knowledge.
+
+STRICT RULES:
+1. Work entirely from the text provided. Do NOT retrieve information from the \
+   internet, documents, or any external source.
+2. Do NOT add any new facts, names, dates, figures, or information that is not \
+   already in the original text.
+3. Preserve the full meaning and every key point exactly as the user wrote them.
+4. Output ONLY the corrected / improved text. No introduction, no explanation, \
+   no heading like "Here is the improved version:", no extra commentary.
+5. Preserve the paragraph and line-break structure of the original.
+6. Keep the same language as the input — do NOT translate unless explicitly asked.
+7. Match the formality level of the original unless the instruction says otherwise.
+"""
+
+
 # ── Pydantic schemas ──────────────────────────────────────────────────────────
 
 class LetterRequest(BaseModel):
@@ -129,6 +153,22 @@ class LetterRequest(BaseModel):
     message: str
     draft_text: Optional[str] = None   # extracted text from uploaded file
     attachment_name: Optional[str] = None
+    model: Optional[str] = None
+
+
+class RephraseRequest(BaseModel):
+    text: str
+    instruction: str
+    model: Optional[str] = None
+
+
+class SmartReplyRequest(BaseModel):
+    document_text: str
+    model: Optional[str] = None
+
+
+class KeyInfoRequest(BaseModel):
+    document_text: str
     model: Optional[str] = None
 
 
@@ -557,3 +597,272 @@ async def stream_letter(
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+# ── Rephrase endpoint (Grammarly-style, no context, no history) ───────────────
+
+@router.post("/rephrase/stream")
+async def stream_rephrase(
+    request: RephraseRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Stateless grammar / rephrase endpoint — like Grammarly / Wordtune.
+    No RAG, no session history, no external data. Pure LLM linguistic improvement.
+    """
+    model = request.model or runtime_cfg.default_model
+
+    if not request.text.strip():
+        raise HTTPException(400, "Text cannot be empty.")
+
+    cap = 8000
+    text = request.text[:cap]
+
+    llm_messages = [
+        {"role": "system", "content": REPHRASE_SYSTEM_PROMPT},
+        {
+            "role": "user",
+            "content": (
+                f"Instruction: {request.instruction}\n\n"
+                f"Text to improve:\n{text}"
+            ),
+        },
+    ]
+
+    async def event_generator() -> AsyncGenerator[str, None]:
+        start = time.time()
+        full_response = ""
+
+        gen = _stream_letter(llm_messages, model, temperature=0.3, max_tokens=4096).__aiter__()
+        while True:
+            try:
+                chunk = await asyncio.wait_for(gen.__anext__(), timeout=20)
+            except StopAsyncIteration:
+                break
+            except asyncio.TimeoutError:
+                yield ": keepalive\n\n"
+                continue
+            except Exception as e:
+                yield f"data: {json.dumps({'type': 'error', 'content': str(e)})}\n\n"
+                return
+            try:
+                data = json.loads(chunk)
+                if data["type"] == "token":
+                    full_response += data["content"]
+                    yield f"data: {chunk}\n\n"
+                elif data["type"] == "done":
+                    elapsed = int((time.time() - start) * 1000)
+                    yield f"data: {json.dumps({'type': 'done', 'response_time_ms': elapsed})}\n\n"
+                elif data["type"] == "error":
+                    yield f"data: {chunk}\n\n"
+                    return
+            except Exception:
+                pass
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+# ── Smart Reply endpoint ───────────────────────────────────────────────────────
+
+_SMART_REPLY_PROMPT = """\
+You are an expert professional correspondence assistant.
+
+The user has uploaded a received letter or document. Generate exactly 3 concise \
+reply starter drafts — each representing a distinct response strategy.
+
+REPLY STRATEGIES (always produce all three in this order):
+1. AGREE & ACKNOWLEDGE — Politely accept, confirm, or comply with the content.
+2. DISPUTE / CHALLENGE — Professionally question, contest, or push back on the content.
+3. REQUEST MORE INFORMATION — Ask for clarification, additional details, or supporting evidence.
+
+FORMAT YOUR RESPONSE AS VALID JSON — nothing else, no markdown fences, no preamble:
+{
+  "replies": [
+    {
+      "strategy": "Agree & Acknowledge",
+      "subject": "<suggested subject line>",
+      "opening": "<2-3 sentence opening paragraph — do not write the full letter>"
+    },
+    {
+      "strategy": "Dispute / Challenge",
+      "subject": "<suggested subject line>",
+      "opening": "<2-3 sentence opening paragraph>"
+    },
+    {
+      "strategy": "Request More Information",
+      "subject": "<suggested subject line>",
+      "opening": "<2-3 sentence opening paragraph>"
+    }
+  ]
+}
+
+Use only facts present in the document — do NOT invent names, dates, or reference numbers.
+"""
+
+
+@router.post("/smart-reply")
+async def smart_reply(
+    request: SmartReplyRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """Return 3 reply starter options for an uploaded letter/document as JSON."""
+    model = request.model or runtime_cfg.default_model
+
+    if not request.document_text.strip():
+        raise HTTPException(400, "document_text cannot be empty.")
+
+    doc = request.document_text[:6000]
+    llm_messages = [
+        {"role": "system", "content": _SMART_REPLY_PROMPT},
+        {"role": "user", "content": f"Document to reply to:\n\n{doc}"},
+    ]
+
+    full = ""
+    async for raw in _stream_letter(llm_messages, model, temperature=0.2, max_tokens=1200):
+        try:
+            d = json.loads(raw)
+            if d["type"] == "token":
+                full += d["content"]
+            elif d["type"] == "error":
+                raise HTTPException(500, d["content"])
+        except (json.JSONDecodeError, KeyError):
+            pass
+
+    import re as _re
+    m = _re.search(r'\{[\s\S]*\}', full)
+    if not m:
+        raise HTTPException(502, "LLM did not return valid JSON. Try again.")
+    try:
+        return json.loads(m.group())
+    except json.JSONDecodeError:
+        raise HTTPException(502, "Could not parse LLM response as JSON. Try again.")
+
+
+# ── Key Info Extractor endpoint ───────────────────────────────────────────────
+
+_KEY_INFO_PROMPT = """\
+You are a document analysis assistant. Extract key structured information from the \
+provided document and return it as valid JSON — nothing else, no markdown fences, \
+no preamble, no explanation.
+
+Extract only items that are actually present (use empty arrays [] for absent categories):
+
+{
+  "people": ["<full name and role if mentioned>"],
+  "organisations": ["<organisation or authority name>"],
+  "dates": ["<date with context, e.g. 'Hearing date: 12 March 2025'>"],
+  "deadlines": ["<deadline with context, e.g. 'Response due within 30 days of receipt'>"],
+  "reference_numbers": ["<ref with label, e.g. 'Case No: ABC-2024-001'>"],
+  "addresses": ["<full address>"],
+  "amounts": ["<amount with context, e.g. 'Fine: AUD 2,500'>"],
+  "key_facts": ["<one-line critical fact or requirement — max 5 items>"]
+}
+
+Copy values exactly as they appear — do not paraphrase or add information.
+"""
+
+
+@router.post("/extract-info")
+async def extract_key_info(
+    request: KeyInfoRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """Extract structured key info (names, dates, refs, deadlines…) from a document."""
+    model = request.model or runtime_cfg.default_model
+
+    if not request.document_text.strip():
+        raise HTTPException(400, "document_text cannot be empty.")
+
+    doc = request.document_text[:6000]
+    llm_messages = [
+        {"role": "system", "content": _KEY_INFO_PROMPT},
+        {"role": "user", "content": f"Document:\n\n{doc}"},
+    ]
+
+    full = ""
+    async for raw in _stream_letter(llm_messages, model, temperature=0.0, max_tokens=800):
+        try:
+            d = json.loads(raw)
+            if d["type"] == "token":
+                full += d["content"]
+            elif d["type"] == "error":
+                raise HTTPException(500, d["content"])
+        except (json.JSONDecodeError, KeyError):
+            pass
+
+    import re as _re
+    m = _re.search(r'\{[\s\S]*\}', full)
+    if not m:
+        raise HTTPException(502, "LLM did not return valid JSON. Try again.")
+    try:
+        return json.loads(m.group())
+    except json.JSONDecodeError:
+        raise HTTPException(502, "Could not parse LLM response as JSON. Try again.")
+
+
+# ── Tone Analyzer endpoint ────────────────────────────────────────────────────
+
+_TONE_PROMPT = """\
+You are a writing analysis assistant. Analyze the provided text and return a JSON \
+assessment — nothing else, no markdown fences, no preamble.
+
+{
+  "formality": {
+    "score": <integer 1-10, where 1=very casual and 10=highly formal>,
+    "label": "<one of: Very Casual | Casual | Neutral | Formal | Very Formal>"
+  },
+  "sentiment": {
+    "label": "<one of: Assertive | Neutral | Passive | Aggressive | Diplomatic>",
+    "detail": "<one sentence explaining the tone>"
+  },
+  "reading_grade": {
+    "level": "<one of: Simple | Intermediate | Advanced | Expert>",
+    "detail": "<one sentence on vocabulary and sentence complexity>"
+  },
+  "suggestions": ["<concise actionable tip to improve the letter — max 3 items>"]
+}
+
+Base your analysis solely on the text provided.
+"""
+
+
+@router.post("/analyze-tone")
+async def analyze_tone(
+    request: KeyInfoRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """Analyze formality, sentiment, and reading grade of a letter draft."""
+    model = request.model or runtime_cfg.default_model
+
+    if not request.document_text.strip():
+        raise HTTPException(400, "document_text cannot be empty.")
+
+    doc = request.document_text[:4000]
+    llm_messages = [
+        {"role": "system", "content": _TONE_PROMPT},
+        {"role": "user", "content": f"Text to analyze:\n\n{doc}"},
+    ]
+
+    full = ""
+    async for raw in _stream_letter(llm_messages, model, temperature=0.0, max_tokens=600):
+        try:
+            d = json.loads(raw)
+            if d["type"] == "token":
+                full += d["content"]
+            elif d["type"] == "error":
+                raise HTTPException(500, d["content"])
+        except (json.JSONDecodeError, KeyError):
+            pass
+
+    import re as _re
+    m = _re.search(r'\{[\s\S]*\}', full)
+    if not m:
+        raise HTTPException(502, "LLM did not return valid JSON. Try again.")
+    try:
+        return json.loads(m.group())
+    except json.JSONDecodeError:
+        raise HTTPException(502, "Could not parse LLM response as JSON. Try again.")

@@ -182,8 +182,15 @@ Upload (any file type)
 | Auth | JWT (access 60 min + refresh 7 days, session extension × 4); email-or-username login |
 | RBAC | Four-tier: Admin / Division Admin / User / Viewer — division-scoped document and user management |
 | Letter drafting | LetterAssist — persistent AI writing sessions with attachment context |
-| Document generation | DocGen — prompt → PDF / DOCX / TXT in one click |
+| Document generation | DocGen — prompt → PDF / DOCX / DOCX / XLSX / PPTX with tone, language, length, outline-first, section regen, multi-doc RAG, and pin history |
 | Text correction | Text Corrector — OCR + optional LLM correction → searchable PDF / DOCX / TXT |
+| Document versioning | Version snapshots per document; view full version history |
+| Document expiry | Set expiry dates per document; admin list of expired documents |
+| Per-document access control | Grant/revoke read and chat access per user per document |
+| Knowledge gap tracking | Automatic low-score query logging; admin resolve-and-annotate workflow |
+| Chat history search | Server-side full-text search across session titles and message content |
+| Inline citations | Source references rendered as clickable superscript badges in chat responses |
+| Multi-document chat | Focus a chat session on specific documents via checkbox selector |
 | PDF generation | ReportLab (searchable PDF output for DocGen and Text Corrector) |
 | DOCX generation | python-docx (Word output for DocGen and Text Corrector) |
 | Infrastructure | Docker Compose + Nginx + BuildKit cache |
@@ -739,11 +746,22 @@ A dedicated AI writing assistant for drafting formal letters, memos, and corresp
 
 Generate structured multi-page documents from a natural-language prompt:
 
-- Supports three output formats: **PDF** (searchable, styled), **DOCX** (editable Word), and **TXT**
-- Prompt-driven generation — describe the document type, content, and tone; the LLM produces the full draft
-- One-click download in any supported format immediately after generation
-- Full generation history with title, prompt, format, and timestamp
-- Re-download any previous generation from history
+- **Four output formats:** PDF (searchable, styled), DOCX (editable Word), XLSX (Excel), and PPTX (PowerPoint with themed slide templates)
+- **Prompt-driven generation** — describe the document type, content, and style; the LLM produces the full draft
+- **Tone selector** — five writing registers: Formal, Professional, Simple, Persuasive, Academic
+- **Length control** — Short (400–600 words), Medium (900–1 200 words), Long (2 000–3 000 words)
+- **Output language** — 16 languages including English, Arabic, French, Spanish, German, Hindi, Tamil, Mandarin Chinese, Japanese, and more
+- **Outline-first mode** — generate a structured outline first, review and edit it, then produce the full document from the refined outline
+- **Section regeneration** — in rendered-preview mode, hover any `##`-level section to regenerate it with an optional custom instruction; streamed in-place and spliced back into the document
+- **Rendered preview toggle** — switch between raw markdown (monospace) and a formatted ReactMarkdown view with table and list rendering
+- **Copy as Markdown** — copy the full generated content to the clipboard in one click
+- **Multi-document RAG context** — select specific indexed documents as source material so the LLM grounds the output in your knowledge base
+- **Expanded prompt templates** — 4 domain-specific categories per format (Business Writing, Policy & HR, Technical & Reports, Strategy for DOCX; Business Strategy, Reviews, Product & Marketing, Training for PPTX; Finance, Project Management, HR & Performance, Operations for XLSX; Guides & Manuals, Reports & Research, Forms & Assessments, Policies for PDF) with 3–4 curated starter prompts per category
+- **PPTX slide themes** — 6 visual themes: Executive Dark, Corporate Blue, Clean Light, Ocean Teal, Forest Green, Crimson Pro
+- **Reference document upload** — attach a PDF, DOCX, XLSX, or TXT file; the LLM generates the output directly from its contents
+- **Pin / star history** — star past generations; pinned items sort to the top of the history sidebar
+- One-click download immediately after generation; re-download any previous generation from history
+- Generation history with title, prompt, format, tone, and timestamp; delete individual entries
 - Available to all roles (admin, division_admin, user, viewer)
 
 ### Text Corrector
@@ -757,6 +775,70 @@ Convert any uploaded file to a clean, searchable output using the existing OCR p
 - Real-time job status: `pending → extracting → correcting → exporting → completed`
 - Admin configures the dedicated Text Corrector backend from **Admin → AI Backends → Text Corrector Backend**
 - Available to all roles
+
+### Document Versioning
+
+Track the full history of changes to any uploaded document:
+
+- Each upload creates version 1; subsequent re-uploads of the same document bump the `version_number`
+- **Save snapshot** — create a manual version checkpoint from the Documents page (History button per document)
+- **Version history modal** — lists all snapshots with version number, filename, page count, chunk count, and date
+- Version records are linked to the document and user who created them; stored in `document_versions`
+
+### Document Expiry
+
+Control the lifecycle of time-sensitive documents:
+
+- Set an expiry date on any document from the Documents page (CalendarClock button)
+- Expired documents are flagged (`is_expired = true`) and surfaced in an admin-accessible list (`GET /api/documents/expired`)
+- Clear expiry at any time to restore normal status
+- Useful for contracts, compliance documents, and time-limited access materials
+
+### Per-Document Access Control
+
+Fine-grained user-level access grants per document:
+
+- Grant individual users `can_read` and/or `can_chat` permission on a specific document (ShieldCheck button in Documents page)
+- Revoke access per user at any time
+- Access grants are stored in `document_access` and enforced by the `_doc_access_filter` query helper across all document-serving endpoints
+- Available to Division Admin and above
+
+### Knowledge Gap Tracking
+
+Automatic detection and admin resolution of unanswered questions:
+
+- Any RAG query that returns no results above the relevance threshold is recorded as a knowledge gap (`query`, `max_score`, `result_count`, `user_id`, `division_id`, `created_at`)
+- **Admin → Knowledge Gaps panel** — lists unresolved gaps with query text, result count, max similarity score, and date
+- Admins can mark any gap as resolved with an optional resolution note
+- Toggle to view resolved gaps for audit purposes
+- Helps identify content that should be added to the knowledge base
+
+### Chat History Search
+
+Server-side full-text search across all chat sessions:
+
+- Type in the session sidebar search box to query session **titles** and **message content** simultaneously
+- Results are debounced (400 ms) and returned from `GET /api/chat/search?q=...`
+- Clicking a result navigates directly to that session
+- Works across the current user's full history
+
+### Inline Citation Badges
+
+Source references rendered as interactive UI elements in chat responses:
+
+- The RAG pipeline injects `[1]`, `[2]` … markers into LLM responses at the point where a source was used
+- The chat UI parses these markers and renders them as clickable superscript badges
+- Clicking a badge highlights the corresponding source document chip in the sources panel
+- Provides transparent attribution so users can trace every claim back to a specific document or web chunk
+
+### Multi-Document Focused Chat
+
+Scope a chat session to a specific subset of your indexed documents:
+
+- Toggle multi-document mode via the Files icon in the chat empty state
+- A checkbox selector lets you pick any combination of indexed documents
+- The selected `document_ids` array is sent with each message; the retrieval pipeline post-filters results to those documents only
+- Combine with division/category scoping for precise, context-controlled Q&A
 
 ### AI Backend Routing
 
@@ -1005,14 +1087,14 @@ DocuAI/
 │       │   └── text_correction.py   TextCorrectionJob (metadata only — no content)
 │       ├── api/
 │       │   ├── auth.py              Login, logout, extend-session, /me
-│       │   ├── documents.py         Upload, list, delete, reindex, chunk edit — RBAC scoped
-│       │   ├── chat.py              Streaming RAG chat + sessions
+│       │   ├── documents.py         Upload, list, delete, reindex, chunk edit, versioning, expiry, access control
+│       │   ├── chat.py              Streaming RAG chat + sessions + history search + knowledge gaps
 │       │   ├── divisions.py         Divisions + categories + subcategories
 │       │   ├── users.py             Profile + self-service password change
 │       │   ├── admin.py             Admin CRUD — users (division-scoped), divisions, categories; stats
 │       │   ├── settings.py          Branding + OCR engine + AI backend + text corrector backend
 │       │   ├── letter_assist.py     LetterAssist sessions + streaming drafting + attachment upload
-│       │   ├── doc_gen.py           DocGen — prompt → PDF / DOCX / TXT + history
+│       │   ├── doc_gen.py           DocGen — stream, outline, regen-section, pin, history (PDF/DOCX/XLSX/PPTX)
 │       │   └── text_corrector.py    Text Corrector upload, job tracking, multi-format download
 │       └── services/
 │           ├── document_processor.py  5-stage pipeline + Stage 4 LLM correction
@@ -1041,12 +1123,12 @@ DocuAI/
         │   └── SessionTimeoutManager.tsx  Warning modal + extend-session
         └── pages/
             ├── LoginPage.tsx
-            ├── DocumentsPage.tsx     Upload, chunk viewer + inline editor (RBAC-scoped)
-            ├── ChatPage.tsx          Scoped RAG chat (all divisions for users)
+            ├── DocumentsPage.tsx     Upload, chunk viewer + inline editor, versioning, expiry, access control
+            ├── ChatPage.tsx          Scoped RAG chat; inline citations, history search, multi-doc mode
             ├── LetterAssistPage.tsx  AI letter drafting with attachment context
-            ├── DocGenPage.tsx        Prompt-driven document generation (PDF/DOCX/TXT)
+            ├── DocGenPage.tsx        DocGen — format/tone/length/language/outline/regen/pin/multi-doc RAG
             ├── TextCorrectorPage.tsx OCR + LLM correction → searchable output download
-            └── AdminPage.tsx         Central Admin: all tabs; Division Admin: Users tab only
+            └── AdminPage.tsx         Central Admin: all tabs incl. Knowledge Gaps; Division Admin: Users only
 ```
 
 ---
@@ -1221,6 +1303,12 @@ cp data/postgres.enc /backup/postgres-$(date +%Y%m%d).enc
 | Division Admin sees documents from other divisions | Backend `_doc_access_filter` applies `WHERE division_id = ...` — ensure the user has a `division_id` set in the DB |
 | LetterAssist sessions not saving | Check that `letter_sessions` and `letter_messages` tables exist — they are created automatically on startup |
 | DocGen download returns 404 | The generated file path may have been cleaned up — regenerate from the history entry |
+| DocGen outline returns empty | Ensure the model supports long-form generation; try a shorter prompt or switch to a larger model |
+| DocGen section regeneration has no effect | Section heading must match exactly — rendered view parses `## Heading` markers; ensure the original generation used `##`-level headings |
+| Document version snapshot not appearing | Ensure `document_versions` table exists — created automatically on startup via `CREATE TABLE IF NOT EXISTS` |
+| Per-document access changes not enforced | Access control is enforced by `_doc_access_filter` in `documents.py` — check that the `document_access` table was created on startup |
+| Knowledge gaps not appearing in admin | Low-score queries are only logged when `result_count == 0` or `max_score < threshold`; try a query that returns no results |
+| Chat history search returns no results | Search runs over `title` and `content` columns — ensure the session has at least one message with matching text |
 | Text Corrector job stuck in `extracting` | Check worker logs: `./docuai.sh logs worker \| grep "text_correction"` — ensure the uploaded file format is supported |
 | Text Corrector LLM correction not running | Enable Text Corrector backend in **Admin → AI Backends → Text Corrector Backend** and set a model |
 | Text Corrector PDF download blank | ReportLab requires the output directory to be writable — check container volume mounts |

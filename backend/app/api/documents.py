@@ -13,7 +13,7 @@ from app.core.database import get_db
 from app.core.security import get_current_user
 from app.core.config import settings
 from app.models.user import User
-from app.models.document import Document
+from app.models.document import Document, DocumentVersion, DocumentAccess
 from app.services.pdf_service import delete_document_from_index
 from app.services.extractor import is_supported, get_file_type, ALLOWED_EXTENSIONS
 from app.services.vector_store import _get_conn, DOC_TABLE, update_chunk_content
@@ -388,4 +388,219 @@ async def delete_document_route(      # ← renamed to avoid shadowing celery im
         os.remove(doc.file_path)
 
     await db.delete(doc)
+    await db.commit()
+
+
+# ── Document Versioning ───────────────────────────────────────────────────────
+
+@router.get("/{doc_id}/versions")
+async def list_versions(
+    doc_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    result = await db.execute(
+        _doc_access_filter(select(Document).where(Document.id == doc_id), current_user)
+    )
+    if not result.scalar_one_or_none():
+        raise HTTPException(404, "Document not found")
+
+    v_result = await db.execute(
+        select(DocumentVersion)
+        .where(DocumentVersion.document_id == doc_id)
+        .order_by(DocumentVersion.version_number.desc())
+    )
+    versions = v_result.scalars().all()
+    return [
+        {
+            "id": v.id,
+            "version_number": v.version_number,
+            "filename": v.filename,
+            "file_size": v.file_size,
+            "page_count": v.page_count,
+            "chunk_count": v.chunk_count,
+            "index_status": v.index_status,
+            "created_by": v.created_by,
+            "created_at": v.created_at.isoformat() if v.created_at else None,
+        }
+        for v in versions
+    ]
+
+
+@router.post("/{doc_id}/versions", status_code=201)
+async def create_version_snapshot(
+    doc_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    result = await db.execute(
+        _doc_write_filter(select(Document).where(Document.id == doc_id), current_user)
+    )
+    doc = result.scalar_one_or_none()
+    if not doc:
+        raise HTTPException(404, "Document not found")
+
+    snapshot = DocumentVersion(
+        document_id=doc.id,
+        version_number=doc.version_number or 1,
+        filename=doc.original_filename,
+        file_path=doc.file_path,
+        file_size=doc.file_size,
+        page_count=doc.page_count,
+        chunk_count=doc.chunk_count,
+        index_status="indexed" if doc.is_indexed else doc.index_status,
+        created_by=current_user.id,
+    )
+    db.add(snapshot)
+    doc.version_number = (doc.version_number or 1) + 1
+    await db.commit()
+    await db.refresh(snapshot)
+    return {"message": "Version snapshot saved", "version_number": snapshot.version_number}
+
+
+# ── Document Expiry ───────────────────────────────────────────────────────────
+
+class ExpiryRequest(BaseModel):
+    expires_at: Optional[datetime] = None  # None = clear expiry
+
+
+@router.patch("/{doc_id}/expiry")
+async def set_expiry(
+    doc_id: int,
+    body: ExpiryRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    result = await db.execute(
+        _doc_write_filter(select(Document).where(Document.id == doc_id), current_user)
+    )
+    doc = result.scalar_one_or_none()
+    if not doc:
+        raise HTTPException(404, "Document not found")
+    doc.expires_at = body.expires_at
+    if body.expires_at is None:
+        doc.is_expired = False
+    await db.commit()
+    return {"message": "Expiry updated", "expires_at": body.expires_at}
+
+
+@router.get("/expired")
+async def list_expired(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    query = _doc_access_filter(
+        select(Document).where(Document.is_expired == True), current_user
+    ).order_by(Document.expires_at.asc())
+    result = await db.execute(query)
+    docs = result.scalars().all()
+    return [
+        {
+            "id": d.id,
+            "title": d.title,
+            "original_filename": d.original_filename,
+            "expires_at": d.expires_at.isoformat() if d.expires_at else None,
+            "is_expired": d.is_expired,
+        }
+        for d in docs
+    ]
+
+
+# ── Per-document Access Control ───────────────────────────────────────────────
+
+class GrantAccessRequest(BaseModel):
+    user_id: int
+    can_read: bool = True
+    can_chat: bool = True
+
+
+@router.get("/{doc_id}/access")
+async def list_access(
+    doc_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    result = await db.execute(
+        _doc_write_filter(select(Document).where(Document.id == doc_id), current_user)
+    )
+    if not result.scalar_one_or_none():
+        raise HTTPException(404, "Document not found or access denied")
+
+    a_result = await db.execute(
+        select(DocumentAccess).where(DocumentAccess.document_id == doc_id)
+    )
+    grants = a_result.scalars().all()
+    return [
+        {
+            "id": g.id,
+            "user_id": g.user_id,
+            "can_read": g.can_read,
+            "can_chat": g.can_chat,
+            "granted_by": g.granted_by,
+            "created_at": g.created_at.isoformat() if g.created_at else None,
+        }
+        for g in grants
+    ]
+
+
+@router.post("/{doc_id}/access", status_code=201)
+async def grant_access(
+    doc_id: int,
+    body: GrantAccessRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    result = await db.execute(
+        _doc_write_filter(select(Document).where(Document.id == doc_id), current_user)
+    )
+    if not result.scalar_one_or_none():
+        raise HTTPException(404, "Document not found or access denied")
+
+    # Upsert access record
+    existing = await db.execute(
+        select(DocumentAccess).where(
+            DocumentAccess.document_id == doc_id,
+            DocumentAccess.user_id == body.user_id,
+        )
+    )
+    grant = existing.scalar_one_or_none()
+    if grant:
+        grant.can_read = body.can_read
+        grant.can_chat = body.can_chat
+    else:
+        grant = DocumentAccess(
+            document_id=doc_id,
+            user_id=body.user_id,
+            can_read=body.can_read,
+            can_chat=body.can_chat,
+            granted_by=current_user.id,
+        )
+        db.add(grant)
+    await db.commit()
+    return {"message": "Access granted", "user_id": body.user_id}
+
+
+@router.delete("/{doc_id}/access/{user_id}", status_code=204)
+async def revoke_access(
+    doc_id: int,
+    user_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    result = await db.execute(
+        _doc_write_filter(select(Document).where(Document.id == doc_id), current_user)
+    )
+    if not result.scalar_one_or_none():
+        raise HTTPException(404, "Document not found or access denied")
+
+    existing = await db.execute(
+        select(DocumentAccess).where(
+            DocumentAccess.document_id == doc_id,
+            DocumentAccess.user_id == user_id,
+        )
+    )
+    grant = existing.scalar_one_or_none()
+    if not grant:
+        raise HTTPException(404, "Access grant not found")
+    await db.delete(grant)
     await db.commit()

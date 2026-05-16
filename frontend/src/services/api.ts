@@ -63,6 +63,19 @@ export const documentsApi = {
     api.get(`/documents/${id}/chunks`, { params: { page, limit } }),
   updateChunk: (docId: number, chunkId: string, content: string) =>
     api.put(`/documents/${docId}/chunks/${chunkId}`, { content }),
+  // Versioning
+  versions: (id: number) => api.get(`/documents/${id}/versions`),
+  createVersionSnapshot: (id: number) => api.post(`/documents/${id}/versions`),
+  // Expiry
+  setExpiry: (id: number, expires_at: string | null) =>
+    api.patch(`/documents/${id}/expiry`, { expires_at }),
+  listExpired: () => api.get('/documents/expired'),
+  // Per-document access control
+  listAccess: (id: number) => api.get(`/documents/${id}/access`),
+  grantAccess: (id: number, user_id: number, can_read = true, can_chat = true) =>
+    api.post(`/documents/${id}/access`, { user_id, can_read, can_chat }),
+  revokeAccess: (id: number, user_id: number) =>
+    api.delete(`/documents/${id}/access/${user_id}`),
 }
 
 // Divisions & Categories
@@ -104,6 +117,10 @@ export const chatApi = {
   messages: (sessionId: number) => api.get(`/chat/sessions/${sessionId}/messages`),
   submitFeedback: (data: { session_id: number; question: string; answer: string; is_like: boolean; remarks?: string }) =>
     api.post('/chat/feedback', data),
+  searchHistory: (q: string) => api.get('/chat/search', { params: { q } }),
+  knowledgeGaps: (resolved = false) => api.get('/chat/knowledge-gaps', { params: { resolved } }),
+  resolveGap: (gapId: number, note?: string) =>
+    api.patch(`/chat/knowledge-gaps/${gapId}/resolve`, null, { params: note ? { note } : {} }),
 }
 
 
@@ -118,6 +135,12 @@ export const letterAssistApi = {
     form.append('file', file)
     return api.post('/letter-assist/extract-text', form, { headers: { 'Content-Type': 'multipart/form-data' } })
   },
+  smartReply: (document_text: string) =>
+    api.post('/letter-assist/smart-reply', { document_text }),
+  extractInfo: (document_text: string) =>
+    api.post('/letter-assist/extract-info', { document_text }),
+  analyzeTone: (document_text: string) =>
+    api.post('/letter-assist/analyze-tone', { document_text }),
 }
 
 export const streamLetter = (
@@ -199,6 +222,93 @@ export const streamLetter = (
       }
       if (buffer.trim()) processLine(buffer.trim())
       if (!doneFired) onDone({ session_id: sessionId, response_time_ms: responseTimeMs })
+    } catch (err: any) {
+      if (err.name !== 'AbortError' && !abortController.signal.aborted) {
+        onError('Stream interrupted — the server may have closed the connection')
+      }
+    }
+  })().catch(err => {
+    if (err.name !== 'AbortError' && !abortController.signal.aborted) {
+      onError('Unexpected error: ' + String(err))
+    }
+  })
+
+  return abortController
+}
+
+export const streamRephrase = (
+  payload: { text: string; instruction: string; model?: string },
+  onToken: (token: string) => void,
+  onDone: (data: { response_time_ms: number }) => void,
+  onError: (err: string) => void
+): AbortController => {
+  const token = useAuthStore.getState().accessToken
+  const baseUrl = import.meta.env.VITE_API_URL || ''
+  const abortController = new AbortController()
+
+  ;(async () => {
+    let response: Response
+    try {
+      response = await fetch(`${baseUrl}/letter-assist/rephrase/stream`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+        signal: abortController.signal,
+      })
+    } catch (err: any) {
+      if (err.name === 'AbortError' || abortController.signal.aborted) return
+      onError('Connection failed — is the server running?')
+      return
+    }
+
+    if (!response.ok) {
+      try {
+        const body = await response.json()
+        onError(body?.detail || `Request failed (${response.status})`)
+      } catch {
+        onError(`Request failed (${response.status} ${response.statusText})`)
+      }
+      return
+    }
+
+    if (!response.body) { onError('Server returned an empty response'); return }
+
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let responseTimeMs = 0
+    let buffer = ''
+    let doneFired = false
+
+    const processLine = (line: string) => {
+      if (!line.startsWith('data: ')) return
+      try {
+        const data = JSON.parse(line.slice(6))
+        if (data.type === 'token') {
+          onToken(data.content)
+        } else if (data.type === 'done') {
+          responseTimeMs = data.response_time_ms || 0
+          doneFired = true
+          onDone({ response_time_ms: responseTimeMs })
+        } else if (data.type === 'error') {
+          onError(data.content)
+        }
+      } catch { /* ignore */ }
+    }
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        const lines = buffer.split('\n')
+        buffer = lines.pop() ?? ''
+        for (const line of lines) processLine(line.trim())
+      }
+      if (buffer.trim()) processLine(buffer.trim())
+      if (!doneFired) onDone({ response_time_ms: responseTimeMs })
     } catch (err: any) {
       if (err.name !== 'AbortError' && !abortController.signal.aborted) {
         onError('Stream interrupted — the server may have closed the connection')
@@ -327,10 +437,28 @@ export const docGenApi = {
   history: () => api.get('/doc-gen/history'),
   deleteHistory: (id: number) => api.delete(`/doc-gen/history/${id}`),
   redownload: (id: number) => api.get(`/doc-gen/history/${id}/download`, { responseType: 'blob' }),
+  pinHistory: (id: number) => api.patch(`/doc-gen/history/${id}/pin`),
+  generateOutline: (payload: {
+    prompt: string; format?: string; model?: string;
+    tone?: string; language?: string; document_ids?: number[]
+  }) => api.post('/doc-gen/outline', payload),
+}
+
+type DocGenPayload = {
+  prompt: string
+  format?: string
+  model?: string
+  attachment_text?: string
+  attachment_name?: string
+  pptx_template?: string
+  tone?: string
+  language?: string
+  length?: string
+  document_ids?: number[]
 }
 
 export const streamDocGen = (
-  payload: { prompt: string; format?: string; model?: string; attachment_text?: string; attachment_name?: string; pptx_template?: string },
+  payload: DocGenPayload,
   onStart: (data: { format: string; title: string }) => void,
   onToken: (token: string) => void,
   onBuildingFile: (format: string) => void,
@@ -426,6 +554,70 @@ export const streamDocGen = (
   return abortController
 }
 
+export const streamRegenerateSection = (
+  payload: {
+    section_title: string
+    section_content: string
+    full_prompt: string
+    format: string
+    model?: string
+    instruction?: string
+    tone?: string
+    language?: string
+  },
+  onToken: (token: string) => void,
+  onDone: () => void,
+  onError: (err: string) => void
+): AbortController => {
+  const token = useAuthStore.getState().accessToken
+  const baseUrl = import.meta.env.VITE_API_URL || ''
+  const abortController = new AbortController()
+
+  ;(async () => {
+    let response: Response
+    try {
+      response = await fetch(`${baseUrl}/doc-gen/regenerate-section/stream`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify(payload),
+        signal: abortController.signal,
+      })
+    } catch (err: any) {
+      if (err.name === 'AbortError' || abortController.signal.aborted) return
+      onError('Connection failed')
+      return
+    }
+    if (!response.ok || !response.body) { onError(`Request failed (${response.status})`); return }
+
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        const lines = buffer.split('\n')
+        buffer = lines.pop() ?? ''
+        for (const line of lines) {
+          if (!line.startsWith('data: ')) continue
+          try {
+            const data = JSON.parse(line.slice(6))
+            if (data.type === 'token') onToken(data.content)
+            else if (data.type === 'done') onDone()
+            else if (data.type === 'error') onError(data.content)
+          } catch { /* ignore */ }
+        }
+      }
+      onDone()
+    } catch (err: any) {
+      if (err.name !== 'AbortError' && !abortController.signal.aborted) onError('Stream interrupted')
+    }
+  })()
+
+  return abortController
+}
+
 export const webSourcesApi = {
   list: () => api.get('/web-sources'),
   stats: () => api.get('/web-sources/stats'),
@@ -439,7 +631,7 @@ export const webSourcesApi = {
 
 // Streaming chat
 export const streamChat = (
-  payload: { session_id?: number; document_id?: number; division_id?: number; category_id?: number; subcategory_id?: number; message: string; model?: string; image?: string },
+  payload: { session_id?: number; document_id?: number; document_ids?: number[]; division_id?: number; category_id?: number; subcategory_id?: number; message: string; model?: string; image?: string },
   onToken: (token: string) => void,
   onDone: (data: { sources: any[]; session_id?: number; response_time_ms: number; export_format?: string }) => void,
   onError: (err: string) => void,

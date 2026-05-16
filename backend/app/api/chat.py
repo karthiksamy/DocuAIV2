@@ -16,7 +16,8 @@ from app.core.security import get_current_user
 from app.core.config import settings
 from app.core.runtime_config import runtime_cfg
 from app.models.user import User
-from app.models.document import Document, ChatSession, ChatMessage
+from sqlalchemy import or_, func as sqlfunc
+from app.models.document import Document, ChatSession, ChatMessage, KnowledgeGap
 from app.services.ai_service import chat_stream, get_model_names
 from app.services.doc_generator import generate_document, EXPORT_FORMATS
 
@@ -117,6 +118,7 @@ def extract_title_from_message(message: str) -> str:
 class ChatRequest(BaseModel):
     session_id: Optional[int] = None
     document_id: Optional[int] = None
+    document_ids: Optional[List[int]] = None   # multi-doc focused chat
     division_id: Optional[int] = None
     category_id: Optional[int] = None
     subcategory_id: Optional[int] = None
@@ -165,6 +167,115 @@ class MessageResponse(BaseModel):
 async def list_models(current_user: User = Depends(get_current_user)):
     model_names = await get_model_names()
     return {"models": model_names, "default": runtime_cfg.default_model}
+
+
+@router.get("/search")
+async def search_history(
+    q: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Full-text search across session titles and message content."""
+    if not q or len(q.strip()) < 2:
+        raise HTTPException(400, "Query must be at least 2 characters.")
+    term = f"%{q.strip()}%"
+
+    # Match sessions by title
+    sess_result = await db.execute(
+        select(ChatSession)
+        .where(
+            ChatSession.user_id == current_user.id,
+            ChatSession.is_active == True,
+            ChatSession.title.ilike(term),
+        )
+        .order_by(ChatSession.updated_at.desc())
+        .limit(20)
+    )
+    sessions = sess_result.scalars().all()
+
+    # Match messages by content — join to session for ownership check
+    msg_result = await db.execute(
+        select(ChatMessage, ChatSession)
+        .join(ChatSession, ChatMessage.session_id == ChatSession.id)
+        .where(
+            ChatSession.user_id == current_user.id,
+            ChatSession.is_active == True,
+            ChatMessage.content.ilike(term),
+        )
+        .order_by(ChatMessage.created_at.desc())
+        .limit(30)
+    )
+    rows = msg_result.all()
+
+    # Deduplicate sessions found via messages
+    session_ids_from_msgs = {msg.session_id for msg, _ in rows}
+    all_session_ids = {s.id for s in sessions} | session_ids_from_msgs
+
+    return {
+        "sessions": [
+            {"id": s.id, "title": s.title, "created_at": s.created_at.isoformat(),
+             "matched_by": "title"}
+            for s in sessions
+        ],
+        "messages": [
+            {
+                "id": msg.id,
+                "session_id": msg.session_id,
+                "session_title": sess.title,
+                "role": msg.role,
+                "excerpt": msg.content[:200],
+                "created_at": msg.created_at.isoformat(),
+            }
+            for msg, sess in rows
+        ],
+    }
+
+
+@router.get("/knowledge-gaps")
+async def list_knowledge_gaps(
+    resolved: bool = False,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Admin endpoint: list queries that returned low-confidence results."""
+    if current_user.role not in ("admin", "division_admin"):
+        raise HTTPException(403, "Admin access required.")
+    result = await db.execute(
+        select(KnowledgeGap)
+        .where(KnowledgeGap.is_resolved == resolved)
+        .order_by(KnowledgeGap.created_at.desc())
+        .limit(100)
+    )
+    gaps = result.scalars().all()
+    return [
+        {
+            "id": g.id, "query": g.query, "max_score": g.max_score,
+            "result_count": g.result_count, "is_resolved": g.is_resolved,
+            "resolution_note": g.resolution_note,
+            "created_at": g.created_at.isoformat(),
+            "division_id": g.division_id,
+        }
+        for g in gaps
+    ]
+
+
+@router.patch("/knowledge-gaps/{gap_id}/resolve")
+async def resolve_knowledge_gap(
+    gap_id: int,
+    note: Optional[str] = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if current_user.role not in ("admin", "division_admin"):
+        raise HTTPException(403, "Admin access required.")
+    result = await db.execute(select(KnowledgeGap).where(KnowledgeGap.id == gap_id))
+    gap = result.scalar_one_or_none()
+    if not gap:
+        raise HTTPException(404, "Gap not found.")
+    gap.is_resolved = True
+    gap.resolution_note = note
+    await db.commit()
+    return {"message": "Marked as resolved."}
 
 
 @router.get("/sessions", response_model=List[SessionResponse])
@@ -408,10 +519,12 @@ async def stream_chat(
                     messages=messages,
                     model=model,
                     document_id=request.document_id or session.document_id,
+                    document_ids=request.document_ids,
                     owner_id=current_user.id,
                     division_id=request.division_id or session.division_id,
                     category_id=request.category_id or session.category_id,
                     subcategory_id=request.subcategory_id or session.subcategory_id,
+                    user_id=current_user.id,
                 ):
                     await queue.put(chunk)
             finally:

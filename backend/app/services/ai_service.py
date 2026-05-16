@@ -972,10 +972,12 @@ async def chat_stream(
     messages: List[Dict],
     model: str,
     document_id: Optional[int] = None,
+    document_ids: Optional[List[int]] = None,   # multi-doc focused chat
     owner_id: Optional[int] = None,
     division_id: Optional[int] = None,
     category_id: Optional[int] = None,
     subcategory_id: Optional[int] = None,
+    user_id: Optional[int] = None,
     temperature: float = 0.1,
     max_tokens: int = 8192,
 ) -> AsyncGenerator[str, None]:
@@ -1026,16 +1028,54 @@ async def chat_stream(
     rag_error: str = ""
     if rag_query and owner_id:
         try:
-            doc_chunks, web_chunks, sources = await _unified_search(
-                query=rag_query,
-                owner_id=owner_id,
-                document_id=document_id,
-                division_id=division_id,
-                category_id=category_id,
-                subcategory_id=subcategory_id,
-                doc_results=20,
-                web_results=6,
-            )
+            # Multi-doc focused chat: run one search per pinned document and merge
+            if document_ids and len(document_ids) > 1:
+                all_doc_chunks, all_web_chunks, all_sources = [], [], []
+                for did in document_ids[:10]:
+                    dc, wc, src = await _unified_search(
+                        query=rag_query, owner_id=owner_id,
+                        document_id=did, doc_results=8, web_results=3,
+                    )
+                    all_doc_chunks.extend(dc)
+                    all_web_chunks.extend(wc)
+                    all_sources.extend(src)
+                # Deduplicate and re-rank by score
+                seen = set()
+                doc_chunks = [c for c in sorted(all_doc_chunks, key=lambda x: x.get("score",0), reverse=True)
+                              if not (c.get("chunk_id") in seen or seen.add(c.get("chunk_id")))]
+                web_chunks = all_web_chunks[:6]
+                sources    = sorted(all_sources, key=lambda x: x.get("score",0), reverse=True)[:15]
+            else:
+                doc_chunks, web_chunks, sources = await _unified_search(
+                    query=rag_query,
+                    owner_id=owner_id,
+                    document_id=document_id or (document_ids[0] if document_ids else None),
+                    division_id=division_id,
+                    category_id=category_id,
+                    subcategory_id=subcategory_id,
+                    doc_results=20,
+                    web_results=6,
+                )
+
+            # Knowledge gap detection: log queries with low-confidence results
+            max_score = max((c.get("score", 0) for c in doc_chunks), default=0.0)
+            if max_score < SOURCE_SCORE_THRESHOLD and len(doc_chunks) < 3:
+                try:
+                    import psycopg2 as _pg
+                    from app.core.config import settings as _s
+                    _gc = _pg.connect(host=_s.POSTGRES_HOST, port=int(_s.POSTGRES_PORT),
+                                      dbname=_s.POSTGRES_DB, user=_s.POSTGRES_USER, password=_s.POSTGRES_PASSWORD)
+                    with _gc:
+                        with _gc.cursor() as _cur:
+                            _cur.execute(
+                                """INSERT INTO knowledge_gaps (query, user_id, division_id, max_score, result_count)
+                                   VALUES (%s, %s, %s, %s, %s)""",
+                                (rag_query[:500], user_id, division_id, round(max_score, 4), len(doc_chunks))
+                            )
+                    _gc.close()
+                except Exception as _ge:
+                    logger.debug("knowledge_gap insert failed (non-fatal)", error=str(_ge))
+
             # Add Graph context
             try:
                 graph_context = await _get_graph_context(rag_query, owner_id, document_id)
@@ -1044,12 +1084,9 @@ async def chat_stream(
 
             logger.info("RAG context ready", doc_chunks=len(doc_chunks), web_chunks=len(web_chunks), graph_edges=len(graph_context))
         except ValueError as e:
-            # Configuration error (missing model, bad host) — surface to user immediately
             rag_error = str(e)
             logger.error("RAG search config error", error=rag_error)
         except Exception as e:
-            # Transient error (embedding service busy, connection blip) — continue
-            # without document context rather than aborting the whole response.
             logger.warning("RAG search failed — answering without context", error=str(e))
 
     context_str = _build_context_string(doc_chunks, web_chunks)

@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Boolean, DateTime, Text, Float, ForeignKey, JSON
+from sqlalchemy import Column, Integer, String, Boolean, DateTime, Text, Float, ForeignKey, JSON, UniqueConstraint
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 
@@ -79,6 +79,15 @@ class Document(Base):
     index_error       = Column(Text, nullable=True)
     chroma_collection = Column(String(200), nullable=True)
     language          = Column(String(10), default="en")
+    # Versioning
+    version_number    = Column(Integer, default=1, nullable=False)
+    # Auto-generated summary (separate from user-editable description)
+    summary           = Column(Text, nullable=True)
+    # Duplicate detection fingerprint (first-500-char embedding hash)
+    content_hash      = Column(String(64), nullable=True, index=True)
+    # Expiry / retention
+    expires_at        = Column(DateTime(timezone=True), nullable=True)
+    is_expired        = Column(Boolean, default=False)
     created_at        = Column(DateTime(timezone=True), server_default=func.now())
     updated_at        = Column(DateTime(timezone=True), onupdate=func.now())
 
@@ -87,6 +96,8 @@ class Document(Base):
     category    = relationship("DocumentCategory", back_populates="documents")
     subcategory = relationship("DocumentSubCategory", back_populates="documents")
     chat_sessions = relationship("ChatSession", back_populates="document")
+    versions      = relationship("DocumentVersion", back_populates="document", cascade="all, delete-orphan")
+    access_grants = relationship("DocumentAccess", back_populates="document", cascade="all, delete-orphan")
 
 
 class ChatSession(Base):
@@ -140,10 +151,12 @@ class WebSource(Base):
     pages_crawled= Column(Integer, default=0)
     status       = Column(String(20), default="pending")
     error        = Column(Text, nullable=True)
-    is_indexed   = Column(Boolean, default=False)
-    tags         = Column(JSON, default=list)
-    created_at   = Column(DateTime(timezone=True), server_default=func.now())
-    updated_at   = Column(DateTime(timezone=True), onupdate=func.now())
+    is_indexed            = Column(Boolean, default=False)
+    tags                  = Column(JSON, default=list)
+    recrawl_interval_hours= Column(Integer, nullable=True)   # None = manual only
+    last_crawled_at       = Column(DateTime(timezone=True), nullable=True)
+    created_at            = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at            = Column(DateTime(timezone=True), onupdate=func.now())
 
     owner = relationship("User", backref="web_sources")
     pages = relationship("WebPage", back_populates="source", cascade="all, delete-orphan")
@@ -200,3 +213,62 @@ class CloudFile(Base):
 
     source   = relationship("CloudSource", back_populates="files")
     document = relationship("Document")
+
+
+# ── Document Versioning ───────────────────────────────────────────────────────
+
+class DocumentVersion(Base):
+    __tablename__ = "document_versions"
+
+    id            = Column(Integer, primary_key=True, index=True)
+    document_id   = Column(Integer, ForeignKey("documents.id", ondelete="CASCADE"), nullable=False)
+    version_number= Column(Integer, nullable=False)
+    filename      = Column(String(500), nullable=False)
+    file_path     = Column(String(1000), nullable=False)
+    file_size     = Column(Integer, nullable=True)
+    page_count    = Column(Integer, nullable=True)
+    chunk_count   = Column(Integer, nullable=True)
+    index_status  = Column(String(20), default="indexed")
+    created_by    = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at    = Column(DateTime(timezone=True), server_default=func.now())
+
+    document = relationship("Document", back_populates="versions")
+    creator  = relationship("User", foreign_keys=[created_by])
+
+
+# ── Per-document Access Control ───────────────────────────────────────────────
+
+class DocumentAccess(Base):
+    __tablename__ = "document_access"
+    __table_args__ = (UniqueConstraint("document_id", "user_id", name="uq_doc_access"),)
+
+    id          = Column(Integer, primary_key=True, index=True)
+    document_id = Column(Integer, ForeignKey("documents.id", ondelete="CASCADE"), nullable=False)
+    user_id     = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    can_read    = Column(Boolean, default=True)
+    can_chat    = Column(Boolean, default=True)
+    granted_by  = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at  = Column(DateTime(timezone=True), server_default=func.now())
+
+    document = relationship("Document", back_populates="access_grants")
+    user     = relationship("User", foreign_keys=[user_id])
+    granter  = relationship("User", foreign_keys=[granted_by])
+
+
+# ── Knowledge Gap Tracking ────────────────────────────────────────────────────
+
+class KnowledgeGap(Base):
+    __tablename__ = "knowledge_gaps"
+
+    id            = Column(Integer, primary_key=True, index=True)
+    query         = Column(Text, nullable=False)
+    user_id       = Column(Integer, ForeignKey("users.id"), nullable=True)
+    division_id   = Column(Integer, ForeignKey("divisions.id"), nullable=True)
+    max_score     = Column(Float, nullable=True)        # highest relevance score returned
+    result_count  = Column(Integer, default=0)          # how many chunks matched
+    is_resolved   = Column(Boolean, default=False)
+    resolution_note = Column(Text, nullable=True)
+    created_at    = Column(DateTime(timezone=True), server_default=func.now())
+
+    user     = relationship("User", foreign_keys=[user_id])
+    division = relationship("Division", foreign_keys=[division_id])

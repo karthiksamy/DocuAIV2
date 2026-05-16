@@ -26,6 +26,7 @@ from app.models.graph import Entity, Relationship  # ensure graph tables are cre
 from app.models.letter import LetterSession, LetterMessage  # ensure letter tables are created
 from app.models.doc_gen import DocGenHistory  # ensure doc_gen_history table is created
 from app.models.text_correction import TextCorrectionJob  # ensure table is created
+from app.models.document import DocumentVersion, DocumentAccess, KnowledgeGap  # new models
 
 
 @asynccontextmanager
@@ -67,6 +68,7 @@ async def lifespan(app: FastAPI):
             "CREATE TABLE IF NOT EXISTS letter_messages (id SERIAL PRIMARY KEY, session_id INTEGER NOT NULL REFERENCES letter_sessions(id) ON DELETE CASCADE, role VARCHAR(20) NOT NULL, content TEXT NOT NULL, attachment_name VARCHAR(500), created_at TIMESTAMPTZ DEFAULT NOW())",
             # DocGen history table
             "CREATE TABLE IF NOT EXISTS doc_gen_history (id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), title VARCHAR(500), prompt TEXT NOT NULL, format VARCHAR(20) NOT NULL, content TEXT, filename VARCHAR(500), created_at TIMESTAMPTZ DEFAULT NOW())",
+            "ALTER TABLE doc_gen_history ADD COLUMN IF NOT EXISTS is_pinned BOOLEAN DEFAULT FALSE",
             # Text Corrector jobs table
             """CREATE TABLE IF NOT EXISTS text_correction_jobs (
                 id SERIAL PRIMARY KEY,
@@ -93,6 +95,52 @@ async def lifespan(app: FastAPI):
             "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS text_correction_api_key VARCHAR(500)",
             # Three-tier RBAC
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS division_id INTEGER REFERENCES divisions(id) ON DELETE SET NULL",
+            # Document versioning + expiry + duplicate detection
+            "ALTER TABLE documents ADD COLUMN IF NOT EXISTS version_number INTEGER DEFAULT 1",
+            "ALTER TABLE documents ADD COLUMN IF NOT EXISTS summary TEXT",
+            "ALTER TABLE documents ADD COLUMN IF NOT EXISTS content_hash VARCHAR(64)",
+            "ALTER TABLE documents ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ",
+            "ALTER TABLE documents ADD COLUMN IF NOT EXISTS is_expired BOOLEAN DEFAULT FALSE",
+            # Web source scheduled recrawl
+            "ALTER TABLE web_sources ADD COLUMN IF NOT EXISTS recrawl_interval_hours INTEGER",
+            "ALTER TABLE web_sources ADD COLUMN IF NOT EXISTS last_crawled_at TIMESTAMPTZ",
+            # Document versions table
+            """CREATE TABLE IF NOT EXISTS document_versions (
+                id SERIAL PRIMARY KEY,
+                document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                version_number INTEGER NOT NULL,
+                filename VARCHAR(500) NOT NULL,
+                file_path VARCHAR(1000) NOT NULL,
+                file_size INTEGER,
+                page_count INTEGER,
+                chunk_count INTEGER,
+                index_status VARCHAR(20) DEFAULT 'indexed',
+                created_by INTEGER REFERENCES users(id),
+                created_at TIMESTAMPTZ DEFAULT NOW()
+            )""",
+            # Per-document access control
+            """CREATE TABLE IF NOT EXISTS document_access (
+                id SERIAL PRIMARY KEY,
+                document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                can_read BOOLEAN DEFAULT TRUE,
+                can_chat BOOLEAN DEFAULT TRUE,
+                granted_by INTEGER REFERENCES users(id),
+                created_at TIMESTAMPTZ DEFAULT NOW(),
+                UNIQUE(document_id, user_id)
+            )""",
+            # Knowledge gap tracking
+            """CREATE TABLE IF NOT EXISTS knowledge_gaps (
+                id SERIAL PRIMARY KEY,
+                query TEXT NOT NULL,
+                user_id INTEGER REFERENCES users(id),
+                division_id INTEGER REFERENCES divisions(id),
+                max_score FLOAT,
+                result_count INTEGER DEFAULT 0,
+                is_resolved BOOLEAN DEFAULT FALSE,
+                resolution_note TEXT,
+                created_at TIMESTAMPTZ DEFAULT NOW()
+            )""",
         ]:
             try:
                 await conn.execute(__import__('sqlalchemy').text(stmt))

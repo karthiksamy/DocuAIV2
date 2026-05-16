@@ -345,13 +345,80 @@ async def _stream_gen(
 
 # ── Pydantic schemas ──────────────────────────────────────────────────────────
 
+# ── Tone / Language / Length modifiers ──────────────────────────────────────
+
+_TONE_MODIFIERS = {
+    "formal":       "Use a highly formal register. Avoid contractions and colloquialisms. Use precise, authoritative language.",
+    "professional": "Use a clear, professional business register — confident but accessible.",
+    "simple":       "Use plain, simple language. Short sentences. No jargon. Suitable for a general audience.",
+    "persuasive":   "Use compelling, persuasive language. Strong verbs, clear benefits, appeal to logic and urgency.",
+    "academic":     "Use academic style with precise vocabulary, hedging where appropriate, and formal citations if relevant.",
+}
+
+_LENGTH_MODIFIERS = {
+    "short":  "Be concise. Target 400–600 words total. Cover key points only.",
+    "medium": "Write a medium-length document. Target 900–1200 words.",
+    "long":   "Write a comprehensive document. Target 2000–3000 words with thorough explanations and examples.",
+}
+
+_OUTLINE_SYSTEM_PROMPT = """\
+You are a document planning assistant. The user will describe a document they need.
+Your task: produce ONLY a brief structured section outline — not full content.
+
+Format:
+# Document Title
+
+## Section 1 Title
+One sentence describing what this section covers.
+
+## Section 2 Title
+One sentence describing what this section covers.
+
+RULES:
+- Output ONLY the outline (title + sections + 1-sentence descriptions). No body text.
+- Use ## for each main section (4–8 sections for a report/doc; 6–10 for a presentation)
+- Keep titles concise and professional.
+- Do NOT write the actual document content.
+"""
+
+_REGEN_SYSTEM_PROMPT = """\
+You are a professional document editor. Rewrite ONLY the given section according to the user's instructions.
+Output the section heading (## Title) as the first line, followed by the rewritten content.
+Do NOT include any other sections, meta-commentary, or preamble.
+"""
+
+
 class DocGenRequest(BaseModel):
     prompt: str
-    format: Optional[str] = None          # docx | pptx | xlsx | pdf  (auto-detected if None)
+    format: Optional[str] = None
     model: Optional[str] = None
-    attachment_text: Optional[str] = None  # text extracted from a user-uploaded file
-    attachment_name: Optional[str] = None  # original filename for display in the context block
-    pptx_template: Optional[str] = None   # one of the PPTX_TEMPLATES keys (pptx only)
+    attachment_text: Optional[str] = None
+    attachment_name: Optional[str] = None
+    pptx_template: Optional[str] = None
+    tone: Optional[str] = None           # formal | professional | simple | persuasive | academic
+    language: Optional[str] = None       # e.g. "Tamil", "French" (None = English)
+    length: Optional[str] = None         # short | medium | long
+    document_ids: Optional[List[int]] = None  # specific doc IDs to restrict RAG context
+
+
+class OutlineRequest(BaseModel):
+    prompt: str
+    format: Optional[str] = None
+    model: Optional[str] = None
+    tone: Optional[str] = None
+    language: Optional[str] = None
+    document_ids: Optional[List[int]] = None
+
+
+class RegenerateSectionRequest(BaseModel):
+    section_title: str
+    section_content: str
+    full_prompt: str
+    format: str
+    model: Optional[str] = None
+    instruction: Optional[str] = None
+    tone: Optional[str] = None
+    language: Optional[str] = None
 
 
 class HistoryResponse(BaseModel):
@@ -360,28 +427,49 @@ class HistoryResponse(BaseModel):
     prompt: str
     format: str
     filename: Optional[str]
+    is_pinned: bool = False
     created_at: datetime
 
     class Config:
         from_attributes = True
 
 
+def _build_modifiers(tone: Optional[str], language: Optional[str], length: Optional[str]) -> str:
+    """Build modifier block to append to system prompts."""
+    parts = []
+    if tone and tone in _TONE_MODIFIERS:
+        parts.append(f"\nTONE: {_TONE_MODIFIERS[tone]}")
+    if length and length in _LENGTH_MODIFIERS:
+        parts.append(f"\nLENGTH: {_LENGTH_MODIFIERS[length]}")
+    if language and language.strip().lower() not in ("english", "en", ""):
+        parts.append(f"\nOUTPUT LANGUAGE: Write the ENTIRE document in {language}. All headings, body text, bullets, and tables must be in {language}.")
+    return "\n".join(parts)
+
+
 # ── Local RAG context retrieval ───────────────────────────────────────────────
 
-async def _fetch_local_context(query: str, owner_id: int) -> str:
+async def _fetch_local_context(query: str, owner_id: int, document_ids: Optional[List[int]] = None) -> str:
     """
     Search the local pgvector store (uploaded docs + crawled pages) and return
     a context block ready to be appended to the user message.
+    When document_ids is provided, only chunks from those specific documents are used.
     Returns an empty string when no relevant chunks are found.
     """
     try:
         query_vec = await asyncio.to_thread(embed_texts, [query])
         qv = query_vec[0]
 
-        doc_chunks, web_chunks = await asyncio.gather(
-            search_documents(query=query, owner_id=owner_id, n_results=15, query_vector=qv),
-            search_web_content(query=query, owner_id=owner_id, n_results=6, query_vector=qv),
-        )
+        if document_ids:
+            # Fetch broader results then filter to specified doc IDs
+            raw_chunks = await search_documents(query=query, owner_id=owner_id, n_results=40, query_vector=qv)
+            doc_id_set = set(str(d) for d in document_ids)
+            doc_chunks = [c for c in raw_chunks if str(c["metadata"].get("document_id", "")) in doc_id_set]
+            web_chunks: list = []
+        else:
+            doc_chunks, web_chunks = await asyncio.gather(
+                search_documents(query=query, owner_id=owner_id, n_results=15, query_vector=qv),
+                search_web_content(query=query, owner_id=owner_id, n_results=6, query_vector=qv),
+            )
     except Exception as e:
         logger.warning("DocGen RAG search failed", error=str(e))
         return ""
@@ -451,8 +539,8 @@ async def stream_doc_gen(
             f"---CONTEXT END---"
         )
     else:
-        # Fall back to RAG search from indexed documents
-        local_context = await _fetch_local_context(prompt, current_user.id)
+        # Fall back to RAG search from indexed documents (optionally filtered to specific doc IDs)
+        local_context = await _fetch_local_context(prompt, current_user.id, request.document_ids)
 
     user_content = prompt
     if local_context:
@@ -462,7 +550,7 @@ async def stream_doc_gen(
             f"{local_context}"
         )
 
-    sys_prompt = FORMAT_SYSTEM_PROMPTS[fmt]
+    sys_prompt = FORMAT_SYSTEM_PROMPTS[fmt] + _build_modifiers(request.tone, request.language, request.length)
 
     # For PPTX: if user requested a specific slide count, enforce it with a hard override
     if fmt == "pptx":
@@ -574,8 +662,8 @@ async def get_history(
     result = await db.execute(
         select(DocGenHistory)
         .where(DocGenHistory.user_id == current_user.id)
-        .order_by(DocGenHistory.created_at.desc())
-        .limit(50)
+        .order_by(DocGenHistory.is_pinned.desc(), DocGenHistory.created_at.desc())
+        .limit(100)
     )
     return result.scalars().all()
 
@@ -624,4 +712,104 @@ async def redownload_history_item(
         content=file_bytes,
         media_type=mime_type,
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.patch("/history/{item_id}/pin")
+async def pin_history_item(
+    item_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    result = await db.execute(
+        select(DocGenHistory).where(
+            DocGenHistory.id == item_id,
+            DocGenHistory.user_id == current_user.id,
+        )
+    )
+    item = result.scalar_one_or_none()
+    if not item:
+        raise HTTPException(404, "History item not found")
+    item.is_pinned = not item.is_pinned
+    await db.commit()
+    return {"is_pinned": item.is_pinned}
+
+
+@router.post("/outline")
+async def generate_outline(
+    request: OutlineRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    fmt   = (request.format or "docx").lower()
+    model = request.model or runtime_cfg.default_model
+
+    local_context = ""
+    if not request.document_ids:
+        local_context = await _fetch_local_context(request.prompt, current_user.id)
+    else:
+        local_context = await _fetch_local_context(request.prompt, current_user.id, request.document_ids)
+
+    user_content = request.prompt
+    if local_context:
+        user_content = f"{request.prompt}\n\nContext from local documents:\n{local_context}"
+
+    sys_prompt = _OUTLINE_SYSTEM_PROMPT + _build_modifiers(request.tone, request.language, None)
+    if fmt == "pptx":
+        sys_prompt += "\n\nEach ## section represents one slide. Include 6–10 slides."
+
+    messages = [
+        {"role": "system", "content": sys_prompt},
+        {"role": "user",   "content": user_content},
+    ]
+
+    full_outline = ""
+    async for chunk in _stream_gen(messages, model, temperature=0.3, max_tokens=2048):
+        try:
+            data = json.loads(chunk)
+            if data["type"] == "token":
+                full_outline += data["content"]
+            elif data["type"] == "error":
+                raise HTTPException(500, data["content"])
+        except json.JSONDecodeError:
+            pass
+
+    return {"outline": full_outline.strip()}
+
+
+@router.post("/regenerate-section/stream")
+async def regenerate_section(
+    request: RegenerateSectionRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    model = request.model or runtime_cfg.default_model
+
+    instruction = request.instruction or "Rewrite this section to be clearer and more detailed."
+    user_msg = (
+        f"Original document goal: {request.full_prompt}\n\n"
+        f"Section to rewrite:\n{request.section_title}\n{request.section_content}\n\n"
+        f"Instruction: {instruction}"
+    )
+
+    sys_prompt = _REGEN_SYSTEM_PROMPT + _build_modifiers(request.tone, request.language, None)
+
+    messages = [
+        {"role": "system", "content": sys_prompt},
+        {"role": "user",   "content": user_msg},
+    ]
+
+    async def event_generator() -> AsyncGenerator[str, None]:
+        async for chunk in _stream_gen(messages, model, temperature=0.4, max_tokens=4096):
+            try:
+                data = json.loads(chunk)
+                if data["type"] in ("token", "error", "done"):
+                    yield f"data: {chunk}\n\n"
+            except Exception:
+                pass
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

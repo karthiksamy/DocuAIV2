@@ -7,7 +7,7 @@ import {
   Send, Plus, MessageSquare, Trash2, Bot, User, FileText, Globe,
   Loader2, Copy, Zap, ChevronRight, Search, Layers, Tag, ChevronDown,
   Archive, ArchiveRestore, BookOpen, ChevronUp, X as XIcon, Square, CheckCircle2, Image as ImageIcon,
-  ThumbsUp, ThumbsDown, Download, Presentation, Table2
+  ThumbsUp, ThumbsDown, Download, Presentation, Table2, Files
 } from 'lucide-react'
 import { chatApi, documentsApi, divisionsApi, streamChat } from '../services/api'
 import { useAuthStore } from '../store/authStore'
@@ -101,11 +101,64 @@ function TypingIndicator() {
   )
 }
 
+// Render assistant content with inline citation markers [1], [2] highlighted
+// Parse citation markers from text and replace with clickable superscripts
+function renderWithCitations(
+  content: string,
+  sources: any[],
+  activeSrc: number | null,
+  onCitationClick: (idx: number) => void
+): React.ReactNode {
+  if (!sources || sources.length === 0) {
+    return <ReactMarkdown remarkPlugins={[remarkGfm]}>{content}</ReactMarkdown>
+  }
+  // Split on [N] markers
+  const parts = content.split(/(\[\d+\])/g)
+  const nodes: React.ReactNode[] = []
+  let textBuffer = ''
+
+  parts.forEach((part, i) => {
+    const match = part.match(/^\[(\d+)\]$/)
+    if (match) {
+      const idx = parseInt(match[1]) - 1
+      if (idx >= 0 && idx < sources.length) {
+        if (textBuffer) {
+          nodes.push(<ReactMarkdown key={`t${i}`} remarkPlugins={[remarkGfm]}>{textBuffer}</ReactMarkdown>)
+          textBuffer = ''
+        }
+        nodes.push(
+          <button
+            key={`c${i}`}
+            onClick={() => onCitationClick(idx)}
+            className="inline-flex items-center justify-center text-[10px] font-bold rounded-full mx-0.5 transition-all"
+            style={{
+              minWidth: '16px', height: '16px', padding: '0 3px',
+              background: activeSrc === idx ? 'var(--accent)' : 'var(--accent)25',
+              color: activeSrc === idx ? 'white' : 'var(--accent)',
+              border: `1px solid var(--accent)${activeSrc === idx ? '' : '50'}`,
+              verticalAlign: 'super',
+            }}
+            title={sources[idx]?.filename || `Source ${idx + 1}`}
+          >
+            {idx + 1}
+          </button>
+        )
+        return
+      }
+    }
+    textBuffer += part
+  })
+  if (textBuffer) {
+    nodes.push(<ReactMarkdown key="last" remarkPlugins={[remarkGfm]}>{textBuffer}</ReactMarkdown>)
+  }
+  return <>{nodes}</>
+}
+
 function MessageBubble({ msg, prevMsg, sessionId, onCopy }: { msg: LocalMessage; prevMsg?: LocalMessage; sessionId: number | null; onCopy: (text: string) => void }) {
   const isUser = msg.role === 'user'
   const [showSources, setShowSources] = useState(false)
   const [activeSrc, setActiveSrc] = useState<number | null>(null)
-  
+
   const [feedbackState, setFeedbackState] = useState<'idle' | 'liked' | 'disliked' | 'submitted'>('idle')
   const [remarks, setRemarks] = useState('')
 
@@ -176,7 +229,7 @@ function MessageBubble({ msg, prevMsg, sessionId, onCopy }: { msg: LocalMessage;
               {isUser ? (
                 <p>{msg.content}</p>
               ) : (
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
+                renderWithCitations(msg.content, msg.sources || [], activeSrc, (idx) => setActiveSrc(activeSrc === idx ? null : idx))
               )}
               {!isUser && msg.fileAttachment && (
                 <FileDownloadCard attachment={msg.fileAttachment} />
@@ -329,11 +382,15 @@ export default function ChatPage() {
   const [activeSession, setActiveSession] = useState<number | null>(null)
   const [selectedModel, setSelectedModel] = useState<string>('')
   const [selectedDoc, setSelectedDoc] = useState<number | null>(docId ? parseInt(docId) : null)
+  const [selectedDocs, setSelectedDocs] = useState<number[]>([])  // multi-doc mode
+  const [multiDocMode, setMultiDocMode] = useState(false)
   const [selectedDivision, setSelectedDivision] = useState<number | null>(null)
   const [selectedCategory, setSelectedCategory] = useState<number | null>(null)
   const [selectedSubcategory, setSelectedSubcategory] = useState<number | null>(null)
   const [isStreaming, setIsStreaming] = useState(false)
   const [sidebarSearch, setSidebarSearch] = useState('')
+  const [searchResults, setSearchResults] = useState<{ sessions: any[]; messages: any[] } | null>(null)
+  const [searchLoading, setSearchLoading] = useState(false)
   const [showArchived, setShowArchived] = useState(false)
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false)
   const [selectedImage, setSelectedImage] = useState<string | null>(null)
@@ -405,6 +462,26 @@ export default function ChatPage() {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages])
 
+  // Debounced server-side history search
+  useEffect(() => {
+    if (!sidebarSearch || sidebarSearch.length < 2) {
+      setSearchResults(null)
+      return
+    }
+    const timer = setTimeout(async () => {
+      setSearchLoading(true)
+      try {
+        const res = await chatApi.searchHistory(sidebarSearch)
+        setSearchResults(res.data)
+      } catch {
+        setSearchResults(null)
+      } finally {
+        setSearchLoading(false)
+      }
+    }, 400)
+    return () => clearTimeout(timer)
+  }, [sidebarSearch])
+
   const handleSend = () => {
     if ((!input.trim() && !selectedImage) || isStreaming) return
     const userText = input.trim()
@@ -419,7 +496,8 @@ export default function ChatPage() {
     abortControllerRef.current = streamChat(
       {
         session_id: activeSession || undefined,
-        document_id: selectedDoc || undefined,
+        document_id: (!multiDocMode && selectedDoc) ? selectedDoc : undefined,
+        document_ids: (multiDocMode && selectedDocs.length > 0) ? selectedDocs : undefined,
         division_id: selectedDivision || undefined,
         category_id: selectedCategory || undefined,
         subcategory_id: selectedSubcategory || undefined,
@@ -571,16 +649,54 @@ export default function ChatPage() {
         <div className="p-2">
           <div className="relative">
             <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2" style={{ color: 'var(--text-muted)' }} />
-            <input className="input-field pl-7 text-xs py-1.5" placeholder="Search chats…"
+            <input className="input-field pl-7 pr-7 text-xs py-1.5" placeholder="Search chats…"
               value={sidebarSearch} onChange={e => setSidebarSearch(e.target.value)} />
+            {searchLoading && (
+              <Loader2 size={11} className="absolute right-2.5 top-1/2 -translate-y-1/2 animate-spin" style={{ color: 'var(--text-muted)' }} />
+            )}
+            {sidebarSearch && !searchLoading && (
+              <button className="absolute right-2.5 top-1/2 -translate-y-1/2" onClick={() => { setSidebarSearch(''); setSearchResults(null) }}>
+                <XIcon size={11} style={{ color: 'var(--text-muted)' }} />
+              </button>
+            )}
           </div>
         </div>
 
+        {/* Server search results */}
+        {searchResults && (
+          <div className="px-2 pb-2 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
+            {searchResults.sessions.length === 0 && searchResults.messages.length === 0 ? (
+              <p className="text-xs text-center py-3" style={{ color: 'var(--text-muted)' }}>No results found</p>
+            ) : (
+              <div className="space-y-0.5 max-h-60 overflow-y-auto">
+                {searchResults.sessions.map((s: any) => (
+                  <div key={`ss-${s.id}`}
+                    className="flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer transition-all hover:bg-white/[0.03]"
+                    onClick={() => { navigate(`/chat/${s.id}`); setSidebarSearch(''); setSearchResults(null) }}>
+                    <MessageSquare size={11} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+                    <span className="text-xs truncate">{s.title || 'Untitled'}</span>
+                  </div>
+                ))}
+                {searchResults.messages.map((m: any) => (
+                  <div key={`sm-${m.id}`}
+                    className="flex flex-col gap-0.5 px-3 py-2 rounded-lg cursor-pointer transition-all hover:bg-white/[0.03]"
+                    onClick={() => { navigate(`/chat/${m.session_id}`); setSidebarSearch(''); setSearchResults(null) }}>
+                    <span className="text-xs font-medium truncate" style={{ color: 'var(--text-secondary)' }}>{m.session_title || 'Session'}</span>
+                    <span className="text-xs truncate" style={{ color: 'var(--text-muted)' }}>
+                      {m.role === 'user' ? '❯ ' : '● '}{m.excerpt}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="flex-1 overflow-y-auto p-2 space-y-0.5">
-          {filteredSessions.length === 0 && (
+          {!searchResults && filteredSessions.length === 0 && (
             <p className="text-xs text-center py-6" style={{ color: 'var(--text-muted)' }}>No conversations</p>
           )}
-          {filteredSessions.map((s: ChatSession) => (
+          {!searchResults && filteredSessions.map((s: ChatSession) => (
             <div key={s.id}
               className={clsx(
                 'flex items-center gap-2 px-3 py-2.5 rounded-lg cursor-pointer transition-all group',
@@ -778,19 +894,61 @@ export default function ChatPage() {
                   </div>
                 )}
 
-                {/* Doc selector */}
+                {/* Doc selector — single or multi mode */}
                 <div>
-                  <p className="text-xs mb-1.5 text-left flex items-center gap-1" style={{ color: 'var(--text-muted)' }}>
-                    <FileText size={10} /> Specific document (optional)
-                  </p>
-                  <select className="input-field text-sm w-full"
-                    value={selectedDoc || ''}
-                    onChange={e => setSelectedDoc(e.target.value ? parseInt(e.target.value) : null)}>
-                    <option value="">All documents</option>
-                    {docs.map((d: any) => (
-                      <option key={d.id} value={d.id}>{d.title || d.original_filename}</option>
-                    ))}
-                  </select>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <p className="text-xs flex items-center gap-1" style={{ color: 'var(--text-muted)' }}>
+                      <FileText size={10} /> {multiDocMode ? 'Select documents (multi-focus)' : 'Specific document (optional)'}
+                    </p>
+                    <button
+                      onClick={() => { setMultiDocMode(m => !m); setSelectedDocs([]); setSelectedDoc(null) }}
+                      className="flex items-center gap-1 text-xs px-2 py-0.5 rounded-lg transition-all"
+                      style={{
+                        background: multiDocMode ? 'var(--accent)20' : 'var(--bg-overlay)',
+                        color: multiDocMode ? 'var(--accent)' : 'var(--text-muted)',
+                        border: `1px solid ${multiDocMode ? 'var(--accent)40' : 'var(--border)'}`,
+                      }}
+                      title="Toggle multi-document mode">
+                      <Files size={9} /> Multi
+                    </button>
+                  </div>
+                  {!multiDocMode ? (
+                    <select className="input-field text-sm w-full"
+                      value={selectedDoc || ''}
+                      onChange={e => setSelectedDoc(e.target.value ? parseInt(e.target.value) : null)}>
+                      <option value="">All documents</option>
+                      {docs.map((d: any) => (
+                        <option key={d.id} value={d.id}>{d.title || d.original_filename}</option>
+                      ))}
+                    </select>
+                  ) : (
+                    <div className="rounded-xl border p-2 space-y-1 max-h-36 overflow-y-auto"
+                      style={{ borderColor: 'var(--border)', background: 'var(--bg-elevated)' }}>
+                      {docs.length === 0 && (
+                        <p className="text-xs text-center py-2" style={{ color: 'var(--text-muted)' }}>No documents available</p>
+                      )}
+                      {docs.map((d: any) => {
+                        const checked = selectedDocs.includes(d.id)
+                        return (
+                          <label key={d.id} className="flex items-center gap-2 px-2 py-1.5 rounded-lg cursor-pointer transition-all hover:bg-white/[0.03]">
+                            <input type="checkbox" checked={checked}
+                              onChange={() => setSelectedDocs(prev =>
+                                checked ? prev.filter(id => id !== d.id) : [...prev, d.id]
+                              )}
+                              className="w-3 h-3 accent-purple-500 rounded" />
+                            <span className="text-xs truncate" style={{ color: 'var(--text-secondary)' }}>
+                              {d.title || d.original_filename}
+                            </span>
+                          </label>
+                        )
+                      })}
+                    </div>
+                  )}
+                  {multiDocMode && selectedDocs.length > 0 && (
+                    <p className="text-xs mt-1" style={{ color: 'var(--accent)' }}>
+                      <Files size={9} className="inline mr-1" />{selectedDocs.length} document{selectedDocs.length !== 1 ? 's' : ''} selected
+                    </p>
+                  )}
                 </div>
 
                 {/* Active context pill */}
@@ -856,7 +1014,7 @@ export default function ChatPage() {
         {/* Input area */}
         <div className="px-4 pb-4 flex-shrink-0">
           {/* Active context pills during chat */}
-          {messages.length > 0 && (selectedDivision || selectedCategory || selectedSubcategory || selectedDoc) && (
+          {messages.length > 0 && (selectedDivision || selectedCategory || selectedSubcategory || selectedDoc || selectedDocs.length > 0) && (
             <div className="flex items-center gap-2 mb-2 flex-wrap">
               {selectedDivision && (
                 <span className="flex items-center gap-1 text-xs px-2 py-1 rounded-lg"
@@ -879,10 +1037,16 @@ export default function ChatPage() {
                   {chatSubcategories.find((s: DocumentSubCategory) => s.id === selectedSubcategory)?.name || 'Sub-category'}
                 </span>
               )}
-              {selectedDocName && (
+              {!multiDocMode && selectedDocName && (
                 <span className="flex items-center gap-1 text-xs px-2 py-1 rounded-lg"
                   style={{ background: 'var(--bg-overlay)', color: 'var(--text-muted)', border: '1px solid var(--border)' }}>
                   <FileText size={9} /> {selectedDocName}
+                </span>
+              )}
+              {multiDocMode && selectedDocs.length > 0 && (
+                <span className="flex items-center gap-1 text-xs px-2 py-1 rounded-lg"
+                  style={{ background: 'var(--accent)18', color: 'var(--accent)', border: '1px solid var(--accent)30' }}>
+                  <Files size={9} /> {selectedDocs.length} docs focused
                 </span>
               )}
             </div>

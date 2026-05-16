@@ -201,6 +201,35 @@ def process_document(
         _update_document_status(document_id, "failed", error=error)
         return {"success": False, "error": error}
 
+    # ── Duplicate detection: fingerprint first 4 KB ──────────────────────────
+    try:
+        import hashlib, psycopg2 as _pg2
+        with open(file_path, "rb") as _f:
+            _digest = hashlib.sha256(_f.read(4096)).hexdigest()
+        _conn = _pg2.connect(
+            host=settings.POSTGRES_HOST, port=int(settings.POSTGRES_PORT),
+            dbname=settings.POSTGRES_DB, user=settings.POSTGRES_USER,
+            password=settings.POSTGRES_PASSWORD,
+        )
+        with _conn:
+            with _conn.cursor() as _cur:
+                _cur.execute(
+                    "SELECT id, filename FROM documents WHERE content_hash=%s AND id!=%s AND is_expired=FALSE LIMIT 1",
+                    (_digest, document_id),
+                )
+                _dup = _cur.fetchone()
+                # Store hash on this document regardless
+                _cur.execute("UPDATE documents SET content_hash=%s WHERE id=%s", (_digest, document_id))
+        _conn.close()
+        if _dup:
+            logger.warning("Duplicate document detected", document_id=document_id,
+                           duplicate_of=_dup[0], duplicate_filename=_dup[1])
+            # Store duplicate warning in index_error (non-blocking — processing continues)
+            _update_document_status(document_id, "processing",
+                                    error=f"DUPLICATE_WARNING::{_dup[0]}::{_dup[1]}")
+    except Exception as _e:
+        logger.warning("Duplicate detection failed (non-fatal)", error=str(_e))
+
     try:
         workflow = chain(
             stage_ocr.s(document_id, file_path, filename),
@@ -466,6 +495,13 @@ def stage_store(self, data, owner_id, division_id, category_id, subcategory_id, 
         )
 
         _cleanup()
+
+        # ── Auto-summarize (fire-and-forget, non-blocking) ───────────────────
+        summarize_document.apply_async(
+            args=[data["document_id"], data["text"][:6000]],
+            countdown=5,
+        )
+
         return {"success": True, "chunks": chunks}
 
     except Exception as e:
@@ -822,35 +858,359 @@ def process_text_correction(
 @celery_app.task(name="app.worker.sync_cloud_source", max_retries=2)
 def sync_cloud_source(source_id: int):
     logger.info("Task started: sync_cloud_source", source_id=source_id)
-    import psycopg2
+    import psycopg2, json, tempfile, os as _os
     try:
         conn = psycopg2.connect(
-            host=settings.POSTGRES_HOST,
-            port=int(settings.POSTGRES_PORT),
-            dbname=settings.POSTGRES_DB,
-            user=settings.POSTGRES_USER,
+            host=settings.POSTGRES_HOST, port=int(settings.POSTGRES_PORT),
+            dbname=settings.POSTGRES_DB, user=settings.POSTGRES_USER,
             password=settings.POSTGRES_PASSWORD,
         )
         with conn:
             with conn.cursor() as cur:
-                cur.execute("SELECT provider, connection_uri FROM cloud_sources WHERE id=%s", (source_id,))
-                source = cur.fetchone()
-                if not source:
-                    return {"success": False, "error": "Not found"}
-                
-                provider, uri = source
-                
-                # Mock syncing logic
-                import time
-                time.sleep(2) # pretend to sync
-                
                 cur.execute(
-                    "UPDATE cloud_sources SET status='idle', files_synced=files_synced + 1, last_sync_at=NOW() WHERE id=%s",
+                    "SELECT provider, connection_uri, credentials, owner_id FROM cloud_sources WHERE id=%s",
+                    (source_id,)
+                )
+                row = cur.fetchone()
+                if not row:
+                    return {"success": False, "error": "Not found"}
+                provider, uri, creds_raw, owner_id = row
+                creds = creds_raw if isinstance(creds_raw, dict) else (json.loads(creds_raw) if creds_raw else {})
+
+                cur.execute("UPDATE cloud_sources SET status='syncing' WHERE id=%s", (source_id,))
+
+        files_added = 0
+        with conn:
+            with conn.cursor() as cur:
+                if provider == "s3":
+                    try:
+                        import boto3
+                        s3 = boto3.client(
+                            "s3",
+                            aws_access_key_id=creds.get("access_key"),
+                            aws_secret_access_key=creds.get("secret_key"),
+                            region_name=creds.get("region", "us-east-1"),
+                        )
+                        # Parse s3://bucket/prefix
+                        parts = uri.replace("s3://", "").split("/", 1)
+                        bucket = parts[0]
+                        prefix = parts[1] if len(parts) > 1 else ""
+                        paginator = s3.get_paginator("list_objects_v2")
+                        for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
+                            for obj in page.get("Contents", []):
+                                key = obj["Key"]
+                                if not any(key.lower().endswith(e) for e in [".pdf",".docx",".txt",".doc"]):
+                                    continue
+                                cur.execute(
+                                    "SELECT id FROM cloud_files WHERE source_id=%s AND cloud_file_id=%s",
+                                    (source_id, key)
+                                )
+                                if cur.fetchone():
+                                    continue
+                                # Download and index
+                                with tempfile.NamedTemporaryFile(suffix=_os.path.splitext(key)[1], delete=False) as tmp:
+                                    s3.download_fileobj(bucket, key, tmp)
+                                    tmp_path = tmp.name
+                                cur.execute(
+                                    "INSERT INTO documents (owner_id, filename, original_filename, file_path, file_size, index_status, is_public) VALUES (%s,%s,%s,%s,%s,'pending',FALSE) RETURNING id",
+                                    (owner_id, _os.path.basename(key), _os.path.basename(key), tmp_path, obj["Size"])
+                                )
+                                doc_id = cur.fetchone()[0]
+                                cur.execute(
+                                    "INSERT INTO cloud_files (source_id, document_id, cloud_file_id, filename, file_size) VALUES (%s,%s,%s,%s,%s)",
+                                    (source_id, doc_id, key, _os.path.basename(key), obj["Size"])
+                                )
+                                process_document.apply_async(args=[doc_id, tmp_path, _os.path.basename(key), owner_id])
+                                files_added += 1
+                    except ImportError:
+                        logger.warning("boto3 not installed — S3 sync skipped")
+                # gdrive / dropbox stubs — extend as credentials are added
+                cur.execute(
+                    "UPDATE cloud_sources SET status='idle', files_synced=files_synced+%s, last_sync_at=NOW() WHERE id=%s",
+                    (files_added, source_id)
+                )
+        conn.close()
+        logger.info("Task complete: sync_cloud_source", source_id=source_id, files_added=files_added)
+        return {"success": True, "files_added": files_added}
+    except Exception as e:
+        logger.error("Task failed: sync_cloud_source", source_id=source_id, error=str(e))
+        try:
+            import psycopg2 as _p
+            _c = _p.connect(host=settings.POSTGRES_HOST, port=int(settings.POSTGRES_PORT),
+                            dbname=settings.POSTGRES_DB, user=settings.POSTGRES_USER,
+                            password=settings.POSTGRES_PASSWORD)
+            with _c:
+                with _c.cursor() as _cur:
+                    _cur.execute("UPDATE cloud_sources SET status='error', error=%s WHERE id=%s", (str(e)[:500], source_id))
+            _c.close()
+        except Exception:
+            pass
+        return {"success": False, "error": str(e)}
+
+
+# ── Auto-summarize ────────────────────────────────────────────────────────────
+
+@celery_app.task(name="app.worker.summarize_document", max_retries=1)
+def summarize_document(document_id: int, text_sample: str):
+    """Generate a concise LLM summary and store it in documents.summary."""
+    logger.info("Task started: summarize_document", document_id=document_id)
+    try:
+        from app.core.runtime_config import runtime_cfg
+        import httpx, json as _json
+
+        prompt = (
+            "Summarise the following document in 3-5 sentences. "
+            "Focus on the main subject, key facts, and purpose. "
+            "Output only the summary — no headings, no bullet points.\n\n"
+            f"{text_sample[:4000]}"
+        )
+
+        backend = runtime_cfg.chat_backend
+        model   = runtime_cfg.default_model
+
+        if backend == "ollama":
+            url = f"{settings.OLLAMA_HOST}/api/generate"
+            r = httpx.post(url, json={"model": model, "prompt": prompt, "stream": False,
+                                       "options": {"temperature": 0.2, "num_predict": 300}}, timeout=120)
+            r.raise_for_status()
+            summary = r.json().get("response", "").strip()
+        else:
+            host_map = {
+                "vllm": runtime_cfg.vllm_host, "localai": runtime_cfg.localai_host,
+                "lmstudio": runtime_cfg.lmstudio_host, "llamacpp": runtime_cfg.llamacpp_host,
+                "anythingllm": runtime_cfg.anythingllm_host,
+            }
+            model_map = {
+                "vllm": runtime_cfg.vllm_chat_model, "localai": runtime_cfg.localai_chat_model,
+                "lmstudio": runtime_cfg.lmstudio_chat_model, "llamacpp": runtime_cfg.llamacpp_chat_model,
+                "anythingllm": runtime_cfg.anythingllm_chat_model,
+            }
+            key_map = {
+                "localai": runtime_cfg.localai_api_key, "lmstudio": runtime_cfg.lmstudio_api_key,
+                "anythingllm": runtime_cfg.anythingllm_api_key,
+            }
+            host  = host_map.get(backend, "").rstrip("/")
+            mdl   = model_map.get(backend, model)
+            key   = key_map.get(backend, "")
+            path  = "/chat/completions" if backend == "anythingllm" else "/v1/chat/completions"
+            hdrs  = {"Content-Type": "application/json"}
+            if key:
+                hdrs["Authorization"] = f"Bearer {key}"
+            r = httpx.post(f"{host}{path}", headers=hdrs, json={
+                "model": mdl, "stream": False, "temperature": 0.2, "max_tokens": 300,
+                "messages": [{"role": "user", "content": prompt}],
+            }, timeout=120)
+            r.raise_for_status()
+            summary = r.json()["choices"][0]["message"]["content"].strip()
+
+        if summary:
+            import psycopg2
+            conn = psycopg2.connect(
+                host=settings.POSTGRES_HOST, port=int(settings.POSTGRES_PORT),
+                dbname=settings.POSTGRES_DB, user=settings.POSTGRES_USER,
+                password=settings.POSTGRES_PASSWORD,
+            )
+            with conn:
+                with conn.cursor() as cur:
+                    cur.execute("UPDATE documents SET summary=%s WHERE id=%s", (summary[:1000], document_id))
+            conn.close()
+            logger.info("Summarize complete", document_id=document_id)
+
+    except Exception as e:
+        logger.warning("summarize_document failed (non-fatal)", document_id=document_id, error=str(e))
+
+
+# ── Document Expiry Beat Task ─────────────────────────────────────────────────
+
+@celery_app.task(name="app.worker.expire_documents")
+def expire_documents():
+    """Archive documents whose expires_at has passed. Run via Celery beat daily."""
+    logger.info("Task started: expire_documents")
+    import psycopg2
+    try:
+        conn = psycopg2.connect(
+            host=settings.POSTGRES_HOST, port=int(settings.POSTGRES_PORT),
+            dbname=settings.POSTGRES_DB, user=settings.POSTGRES_USER,
+            password=settings.POSTGRES_PASSWORD,
+        )
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """UPDATE documents SET is_expired=TRUE, updated_at=NOW()
+                       WHERE expires_at IS NOT NULL AND expires_at < NOW() AND is_expired=FALSE
+                       RETURNING id""",
+                )
+                expired = [r[0] for r in cur.fetchall()]
+        conn.close()
+        if expired:
+            logger.info("expire_documents: marked expired", count=len(expired), ids=expired)
+        return {"expired": expired}
+    except Exception as e:
+        logger.error("expire_documents failed", error=str(e))
+        return {"error": str(e)}
+
+
+# ── Scheduled Web Recrawl Beat Task ──────────────────────────────────────────
+
+@celery_app.task(name="app.worker.scheduled_web_recrawl")
+def scheduled_web_recrawl():
+    """Re-crawl WebSources whose recrawl_interval_hours has elapsed. Run hourly via beat."""
+    logger.info("Task started: scheduled_web_recrawl")
+    import psycopg2
+    try:
+        conn = psycopg2.connect(
+            host=settings.POSTGRES_HOST, port=int(settings.POSTGRES_PORT),
+            dbname=settings.POSTGRES_DB, user=settings.POSTGRES_USER,
+            password=settings.POSTGRES_PASSWORD,
+        )
+        due_sources = []
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """SELECT id FROM web_sources
+                       WHERE recrawl_interval_hours IS NOT NULL
+                         AND (last_crawled_at IS NULL
+                              OR last_crawled_at < NOW() - (recrawl_interval_hours * INTERVAL '1 hour'))
+                         AND status != 'crawling'""",
+                )
+                due_sources = [r[0] for r in cur.fetchall()]
+                if due_sources:
+                    cur.execute(
+                        "UPDATE web_sources SET status='crawling', last_crawled_at=NOW() WHERE id=ANY(%s)",
+                        (due_sources,)
+                    )
+        conn.close()
+        for sid in due_sources:
+            recrawl_web_source.apply_async(args=[sid])
+        logger.info("scheduled_web_recrawl: queued", count=len(due_sources))
+        return {"queued": due_sources}
+    except Exception as e:
+        logger.error("scheduled_web_recrawl failed", error=str(e))
+        return {"error": str(e)}
+
+
+@celery_app.task(name="app.worker.recrawl_web_source", max_retries=2)
+def recrawl_web_source(source_id: int):
+    """Re-crawl a single web source and re-index updated pages."""
+    logger.info("Task started: recrawl_web_source", source_id=source_id)
+    import psycopg2
+    try:
+        conn = psycopg2.connect(
+            host=settings.POSTGRES_HOST, port=int(settings.POSTGRES_PORT),
+            dbname=settings.POSTGRES_DB, user=settings.POSTGRES_USER,
+            password=settings.POSTGRES_PASSWORD,
+        )
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT url, crawl_depth, max_pages FROM web_sources WHERE id=%s", (source_id,)
+                )
+                row = cur.fetchone()
+                if not row:
+                    return {"success": False, "error": "Not found"}
+                root_url, depth, max_pages = row
+
+                # Re-crawl pages using existing index_web_page task
+                cur.execute("SELECT url FROM web_pages WHERE source_id=%s", (source_id,))
+                existing_urls = {r[0] for r in cur.fetchall()}
+
+        try:
+            import requests
+            from bs4 import BeautifulSoup
+            from urllib.parse import urljoin, urlparse
+
+            visited, queue = set(), [root_url]
+            pages_crawled  = 0
+            base_domain    = urlparse(root_url).netloc
+
+            while queue and pages_crawled < max_pages:
+                url = queue.pop(0)
+                if url in visited:
+                    continue
+                visited.add(url)
+                try:
+                    resp = requests.get(url, timeout=15, headers={"User-Agent": "DocuAI-Bot/2.0"})
+                    if resp.status_code != 200:
+                        continue
+                    soup = BeautifulSoup(resp.text, "html.parser")
+                    text = soup.get_text(separator="\n", strip=True)
+
+                    # Queue in index_web_page for embedding
+                    index_web_page.apply_async(args=[source_id, url, soup.title.string if soup.title else url, text])
+                    pages_crawled += 1
+
+                    if depth > 1:
+                        for a in soup.find_all("a", href=True):
+                            href = urljoin(url, a["href"])
+                            if urlparse(href).netloc == base_domain and href not in visited:
+                                queue.append(href)
+                except Exception:
+                    continue
+        except ImportError:
+            pass
+
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE web_sources SET status='indexed', last_crawled_at=NOW() WHERE id=%s",
                     (source_id,)
                 )
         conn.close()
-        logger.info("Task complete: sync_cloud_source", source_id=source_id)
+        logger.info("recrawl_web_source complete", source_id=source_id)
         return {"success": True}
     except Exception as e:
-        logger.error("Task failed: sync_cloud_source", source_id=source_id, error=str(e))
+        logger.error("recrawl_web_source failed", source_id=source_id, error=str(e))
         return {"success": False, "error": str(e)}
+
+
+# ── Cloud Sync Auto-scheduler Beat Task ──────────────────────────────────────
+
+@celery_app.task(name="app.worker.scheduled_cloud_sync")
+def scheduled_cloud_sync():
+    """Trigger sync for cloud sources whose sync_frequency has elapsed. Run hourly via beat."""
+    logger.info("Task started: scheduled_cloud_sync")
+    import psycopg2
+    try:
+        conn = psycopg2.connect(
+            host=settings.POSTGRES_HOST, port=int(settings.POSTGRES_PORT),
+            dbname=settings.POSTGRES_DB, user=settings.POSTGRES_USER,
+            password=settings.POSTGRES_PASSWORD,
+        )
+        due = []
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """SELECT id FROM cloud_sources
+                       WHERE sync_frequency != 'manual' AND status != 'syncing'
+                         AND (last_sync_at IS NULL
+                              OR (sync_frequency='hourly'  AND last_sync_at < NOW() - INTERVAL '1 hour')
+                              OR (sync_frequency='daily'   AND last_sync_at < NOW() - INTERVAL '1 day')
+                              OR (sync_frequency='weekly'  AND last_sync_at < NOW() - INTERVAL '7 days'))"""
+                )
+                due = [r[0] for r in cur.fetchall()]
+        conn.close()
+        for sid in due:
+            sync_cloud_source.apply_async(args=[sid])
+        logger.info("scheduled_cloud_sync: queued", count=len(due))
+        return {"queued": due}
+    except Exception as e:
+        logger.error("scheduled_cloud_sync failed", error=str(e))
+        return {"error": str(e)}
+
+
+# ── Celery Beat schedule ──────────────────────────────────────────────────────
+
+celery_app.conf.beat_schedule = {
+    "expire-documents-daily": {
+        "task": "app.worker.expire_documents",
+        "schedule": 86400,  # every 24 hours
+    },
+    "scheduled-web-recrawl-hourly": {
+        "task": "app.worker.scheduled_web_recrawl",
+        "schedule": 3600,   # every hour
+    },
+    "scheduled-cloud-sync-hourly": {
+        "task": "app.worker.scheduled_cloud_sync",
+        "schedule": 3600,
+    },
+}

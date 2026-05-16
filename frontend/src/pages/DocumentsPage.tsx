@@ -5,8 +5,9 @@ import {
   Upload, FileText, Trash2, RefreshCw, Search,
   CheckCircle2, Clock, X, Plus, MessageSquare, Loader2, Layers, Tag, AlertTriangle,
   Eye, ChevronLeft, ChevronRight, Edit3, Save, RotateCcw, Monitor, Download,
+  History, CalendarClock, ShieldCheck, UserPlus, UserMinus,
 } from 'lucide-react'
-import { documentsApi, divisionsApi } from '../services/api'
+import { documentsApi, divisionsApi, adminApi } from '../services/api'
 import { useNavigate, Link } from 'react-router-dom'
 import { useSettingsStore } from '../store/settingsStore'
 import { useAuthStore } from '../store/authStore'
@@ -529,6 +530,263 @@ function DesktopDownloadModal({ onClose }: { onClose: () => void }) {
   )
 }
 
+// ── Version History Modal ────────────────────────────────────────────────────
+function VersionHistoryModal({ doc, onClose }: { doc: Document; onClose: () => void }) {
+  const qc = useQueryClient()
+  const { data: versions = [], isLoading } = useQuery(
+    ['doc-versions', doc.id],
+    () => documentsApi.versions(doc.id).then(r => r.data)
+  )
+  const [snapshotting, setSnapshotting] = useState(false)
+
+  const handleSnapshot = async () => {
+    setSnapshotting(true)
+    try {
+      await documentsApi.createVersionSnapshot(doc.id)
+      toast.success('Version snapshot saved')
+      qc.invalidateQueries(['doc-versions', doc.id])
+    } catch {
+      toast.error('Failed to save snapshot')
+    } finally {
+      setSnapshotting(false)
+    }
+  }
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-card" style={{ maxWidth: 500 }} onClick={e => e.stopPropagation()}>
+        <div className="flex items-center justify-between mb-5">
+          <div className="flex items-center gap-2">
+            <History size={18} style={{ color: 'var(--accent)' }} />
+            <h2 className="text-lg font-semibold" style={{ color: 'var(--text-primary)' }}>
+              Version History
+            </h2>
+          </div>
+          <div className="flex items-center gap-2">
+            <button onClick={handleSnapshot} disabled={snapshotting}
+              className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg transition-colors"
+              style={{ background: 'var(--accent)', color: 'white' }}>
+              {snapshotting ? <Loader2 size={12} className="animate-spin" /> : <History size={12} />}
+              Save Snapshot
+            </button>
+            <button onClick={onClose} className="btn-ghost p-1"><X size={16} /></button>
+          </div>
+        </div>
+        <p className="text-sm mb-4" style={{ color: 'var(--text-secondary)' }}>
+          {doc.title || doc.original_filename}
+        </p>
+        {isLoading ? (
+          <div className="space-y-2">{[...Array(3)].map((_, i) => <div key={i} className="h-10 rounded-lg shimmer" />)}</div>
+        ) : versions.length === 0 ? (
+          <p className="text-xs text-center py-6" style={{ color: 'var(--text-muted)' }}>
+            No version snapshots yet. Click "Save Snapshot" to create one.
+          </p>
+        ) : (
+          <div className="space-y-2 max-h-72 overflow-y-auto">
+            {versions.map((v: any) => (
+              <div key={v.id} className="flex items-center gap-3 px-3 py-2.5 rounded-xl"
+                style={{ background: 'var(--bg-overlay)', border: '1px solid var(--border)' }}>
+                <div className="w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0"
+                  style={{ background: 'var(--accent)20', color: 'var(--accent)', fontSize: 11, fontWeight: 700 }}>
+                  v{v.version_number}
+                </div>
+                <div className="flex-1 min-w-0">
+                  <p className="text-xs font-medium truncate" style={{ color: 'var(--text-primary)' }}>{v.filename}</p>
+                  <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                    {v.page_count ? `${v.page_count} pages · ` : ''}
+                    {v.file_size ? `${(v.file_size / 1024).toFixed(0)} KB · ` : ''}
+                    {v.created_at ? format(new Date(v.created_at), 'MMM d, yyyy HH:mm') : '—'}
+                  </p>
+                </div>
+                <span className="text-xs px-2 py-0.5 rounded-full"
+                  style={{ background: 'rgba(52,211,153,0.1)', color: '#34d399' }}>
+                  {v.index_status}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+// ── Expiry Modal ──────────────────────────────────────────────────────────────
+function ExpiryModal({ doc, onClose }: { doc: Document; onClose: () => void }) {
+  const qc = useQueryClient()
+  const [expiresAt, setExpiresAt] = useState<string>(
+    (doc as any).expires_at ? new Date((doc as any).expires_at).toISOString().slice(0, 10) : ''
+  )
+  const [saving, setSaving] = useState(false)
+
+  const handleSave = async () => {
+    setSaving(true)
+    try {
+      await documentsApi.setExpiry(doc.id, expiresAt || null)
+      toast.success(expiresAt ? 'Expiry date set' : 'Expiry cleared')
+      qc.invalidateQueries(['docs'])
+      onClose()
+    } catch {
+      toast.error('Failed to update expiry')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-card" style={{ maxWidth: 380 }} onClick={e => e.stopPropagation()}>
+        <div className="flex items-center justify-between mb-5">
+          <div className="flex items-center gap-2">
+            <CalendarClock size={18} style={{ color: '#f59e0b' }} />
+            <h2 className="text-lg font-semibold" style={{ color: 'var(--text-primary)' }}>Set Expiry Date</h2>
+          </div>
+          <button onClick={onClose} className="btn-ghost p-1"><X size={16} /></button>
+        </div>
+        <p className="text-sm mb-4" style={{ color: 'var(--text-secondary)' }}>
+          {doc.title || doc.original_filename}
+        </p>
+        <div className="space-y-4">
+          <div>
+            <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+              Expires on (leave blank to disable)
+            </label>
+            <input type="date" value={expiresAt} onChange={e => setExpiresAt(e.target.value)}
+              className="input-field text-sm w-full" />
+          </div>
+          {expiresAt && (
+            <p className="text-xs" style={{ color: '#f59e0b' }}>
+              Document will be marked expired after this date and hidden from search.
+            </p>
+          )}
+          <div className="flex items-center gap-2 pt-2">
+            <button onClick={handleSave} disabled={saving}
+              className="btn-primary flex items-center gap-2 text-sm flex-1">
+              {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+              {expiresAt ? 'Set Expiry' : 'Clear Expiry'}
+            </button>
+            <button onClick={onClose} className="btn-secondary text-sm px-4">Cancel</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ── Access Control Modal ──────────────────────────────────────────────────────
+function AccessControlModal({ doc, onClose }: { doc: Document; onClose: () => void }) {
+  const qc = useQueryClient()
+  const [newUserId, setNewUserId] = useState('')
+  const [granting, setGranting] = useState(false)
+
+  const { data: grants = [], isLoading } = useQuery(
+    ['doc-access', doc.id],
+    () => documentsApi.listAccess(doc.id).then(r => r.data)
+  )
+  const { data: users = [] } = useQuery('admin-users', () => adminApi.users().then(r => r.data))
+
+  const handleGrant = async () => {
+    if (!newUserId) return
+    setGranting(true)
+    try {
+      await documentsApi.grantAccess(doc.id, parseInt(newUserId))
+      toast.success('Access granted')
+      qc.invalidateQueries(['doc-access', doc.id])
+      setNewUserId('')
+    } catch {
+      toast.error('Failed to grant access')
+    } finally {
+      setGranting(false)
+    }
+  }
+
+  const handleRevoke = async (userId: number) => {
+    try {
+      await documentsApi.revokeAccess(doc.id, userId)
+      toast.success('Access revoked')
+      qc.invalidateQueries(['doc-access', doc.id])
+    } catch {
+      toast.error('Failed to revoke access')
+    }
+  }
+
+  const grantedUserIds = new Set((grants as any[]).map((g: any) => g.user_id))
+  const availableUsers = (users as any[]).filter((u: any) => !grantedUserIds.has(u.id))
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-card" style={{ maxWidth: 480 }} onClick={e => e.stopPropagation()}>
+        <div className="flex items-center justify-between mb-5">
+          <div className="flex items-center gap-2">
+            <ShieldCheck size={18} style={{ color: '#818cf8' }} />
+            <h2 className="text-lg font-semibold" style={{ color: 'var(--text-primary)' }}>Document Access</h2>
+          </div>
+          <button onClick={onClose} className="btn-ghost p-1"><X size={16} /></button>
+        </div>
+        <p className="text-sm mb-4" style={{ color: 'var(--text-secondary)' }}>
+          {doc.title || doc.original_filename}
+        </p>
+
+        {/* Grant access */}
+        <div className="flex items-center gap-2 mb-4">
+          <select className="input-field text-sm flex-1"
+            value={newUserId} onChange={e => setNewUserId(e.target.value)}>
+            <option value="">Select user to grant access…</option>
+            {availableUsers.map((u: any) => (
+              <option key={u.id} value={u.id}>{u.full_name || u.username} ({u.email})</option>
+            ))}
+          </select>
+          <button onClick={handleGrant} disabled={!newUserId || granting}
+            className="flex items-center gap-1.5 text-xs px-3 py-2 rounded-lg transition-colors disabled:opacity-50"
+            style={{ background: 'var(--accent)', color: 'white' }}>
+            {granting ? <Loader2 size={12} className="animate-spin" /> : <UserPlus size={12} />}
+            Grant
+          </button>
+        </div>
+
+        {/* Current grants */}
+        {isLoading ? (
+          <div className="space-y-2">{[...Array(2)].map((_, i) => <div key={i} className="h-10 rounded-lg shimmer" />)}</div>
+        ) : (grants as any[]).length === 0 ? (
+          <p className="text-xs text-center py-4" style={{ color: 'var(--text-muted)' }}>
+            No per-user access grants. Document uses division/public visibility.
+          </p>
+        ) : (
+          <div className="space-y-2 max-h-56 overflow-y-auto">
+            {(grants as any[]).map((g: any) => {
+              const u = (users as any[]).find((u: any) => u.id === g.user_id)
+              return (
+                <div key={g.id} className="flex items-center gap-3 px-3 py-2 rounded-xl"
+                  style={{ background: 'var(--bg-overlay)', border: '1px solid var(--border)' }}>
+                  <div className="w-7 h-7 rounded-full flex items-center justify-center flex-shrink-0"
+                    style={{ background: '#818cf820', color: '#818cf8', fontSize: 11, fontWeight: 700 }}>
+                    {(u?.full_name || u?.username || '?').charAt(0).toUpperCase()}
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <p className="text-xs font-medium" style={{ color: 'var(--text-primary)' }}>
+                      {u?.full_name || u?.username || `User #${g.user_id}`}
+                    </p>
+                    <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                      {g.can_read ? 'Read' : ''}
+                      {g.can_read && g.can_chat ? ' · ' : ''}
+                      {g.can_chat ? 'Chat' : ''}
+                    </p>
+                  </div>
+                  <button onClick={() => handleRevoke(g.user_id)}
+                    className="p-1 rounded-md transition-colors hover:bg-red-500/10"
+                    style={{ color: 'var(--text-muted)' }} title="Revoke access">
+                    <UserMinus size={13} />
+                  </button>
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
 export default function DocumentsPage() {
   const { settings } = useSettingsStore()
   const currentUser = useAuthStore(s => s.user)
@@ -536,6 +794,9 @@ export default function DocumentsPage() {
   const [showUpload, setShowUpload] = useState(false)
   const [showDesktopDownload, setShowDesktopDownload] = useState(false)
   const [chunkViewDoc, setChunkViewDoc] = useState<Document | null>(null)
+  const [versionsDoc, setVersionsDoc] = useState<Document | null>(null)
+  const [expiryDoc, setExpiryDoc] = useState<Document | null>(null)
+  const [accessDoc, setAccessDoc] = useState<Document | null>(null)
   const [search, setSearch] = useState('')
   // Division admins are locked to their own division
   const [divisionFilter, setDivisionFilter] = useState<number | null>(
@@ -609,6 +870,9 @@ export default function DocumentsPage() {
       {showUpload && <UploadModal onClose={() => setShowUpload(false)} />}
       {chunkViewDoc && <ChunkViewerModal doc={chunkViewDoc} onClose={() => setChunkViewDoc(null)} />}
       {showDesktopDownload && <DesktopDownloadModal onClose={() => setShowDesktopDownload(false)} />}
+      {versionsDoc && <VersionHistoryModal doc={versionsDoc} onClose={() => setVersionsDoc(null)} />}
+      {expiryDoc && <ExpiryModal doc={expiryDoc} onClose={() => setExpiryDoc(null)} />}
+      {accessDoc && <AccessControlModal doc={accessDoc} onClose={() => setAccessDoc(null)} />}
 
       {/* Model setup guard */}
       {(!settings.default_model || !settings.embedding_model) && (
@@ -829,6 +1093,21 @@ export default function DocumentsPage() {
                           className="p-1.5 rounded-md transition-colors hover:bg-cyan-500/10"
                           style={{ color: 'var(--text-muted)' }} title="View chunks">
                           <Eye size={14} />
+                        </button>
+                        <button onClick={() => setVersionsDoc(doc)}
+                          className="p-1.5 rounded-md transition-colors hover:bg-indigo-500/10"
+                          style={{ color: 'var(--text-muted)' }} title="Version history">
+                          <History size={14} />
+                        </button>
+                        <button onClick={() => setExpiryDoc(doc)}
+                          className="p-1.5 rounded-md transition-colors hover:bg-amber-500/10"
+                          style={{ color: (doc as any).expires_at ? '#f59e0b' : 'var(--text-muted)' }} title="Set expiry">
+                          <CalendarClock size={14} />
+                        </button>
+                        <button onClick={() => setAccessDoc(doc)}
+                          className="p-1.5 rounded-md transition-colors hover:bg-violet-500/10"
+                          style={{ color: 'var(--text-muted)' }} title="Access control">
+                          <ShieldCheck size={14} />
                         </button>
                         <button onClick={() => reindexMutation.mutate(doc.id)}
                           disabled={reindexMutation.isLoading}

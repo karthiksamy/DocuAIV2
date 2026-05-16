@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from 'react-query'
-import { adminApi, adminDivisionsApi, settingsApi, vllmApi, modelsApi, api } from '../services/api'
+import { adminApi, adminDivisionsApi, settingsApi, vllmApi, modelsApi, api, chatApi } from '../services/api'
 import {
   Users, FileText, MessageSquare, Database, Shield,
   CheckCircle2, ToggleLeft, ToggleRight,
@@ -68,10 +68,10 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 type ModalMode = 'create' | 'edit' | 'delete' | 'reset' | null
-type AdminTab = 'users' | 'divisions' | 'branding' | 'ocr' | 'ai_backends'
+type AdminTab = 'users' | 'divisions' | 'branding' | 'ocr' | 'ai_backends' | 'knowledge_gaps'
 
-const CENTRAL_ADMIN_TABS: AdminTab[] = ['users', 'divisions', 'ocr', 'ai_backends', 'branding']
-const DIVISION_ADMIN_TABS: AdminTab[] = ['users']
+const CENTRAL_ADMIN_TABS: AdminTab[] = ['users', 'divisions', 'ocr', 'ai_backends', 'branding', 'knowledge_gaps']
+const DIVISION_ADMIN_TABS: AdminTab[] = ['users', 'knowledge_gaps']
 
 // ─── OCR Engine definitions ───────────────────────────────────────────────────
 const OCR_ENGINES = [
@@ -1808,6 +1808,126 @@ function AiBackendsPanel() {
   )
 }
 
+// ─── Knowledge Gaps Panel ─────────────────────────────────────────────────────
+function KnowledgeGapsPanel() {
+  const qc = useQueryClient()
+  const [showResolved, setShowResolved] = useState(false)
+  const [noteMap, setNoteMap] = useState<Record<number, string>>({})
+
+  const { data: gaps = [], isLoading } = useQuery(
+    ['knowledge-gaps', showResolved],
+    () => chatApi.knowledgeGaps(showResolved).then(r => r.data)
+  )
+
+  const handleResolve = async (id: number) => {
+    try {
+      await chatApi.resolveGap(id, noteMap[id] || undefined)
+      toast.success('Marked as resolved')
+      qc.invalidateQueries(['knowledge-gaps'])
+    } catch {
+      toast.error('Failed to resolve gap')
+    }
+  }
+
+  return (
+    <div className="rounded-xl elevated overflow-hidden">
+      <div className="px-6 py-4 border-b flex items-center justify-between" style={{ borderColor: 'var(--border-subtle)' }}>
+        <div>
+          <h2 className="font-semibold" style={{ fontFamily: 'Syne, sans-serif', color: 'var(--text-primary)' }}>
+            Knowledge Gap Tracker
+          </h2>
+          <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+            Queries that returned low-confidence results — upload documents to address them
+          </p>
+        </div>
+        <button
+          onClick={() => setShowResolved(v => !v)}
+          className="flex items-center gap-2 text-xs px-3 py-1.5 rounded-lg transition-colors"
+          style={{
+            background: showResolved ? 'rgba(52,211,153,0.1)' : 'var(--bg-overlay)',
+            color: showResolved ? '#34d399' : 'var(--text-muted)',
+            border: `1px solid ${showResolved ? 'rgba(52,211,153,0.3)' : 'var(--border)'}`,
+          }}>
+          <CheckCircle size={12} />
+          {showResolved ? 'Showing resolved' : 'Show resolved'}
+        </button>
+      </div>
+
+      {isLoading ? (
+        <div className="p-6 space-y-3">
+          {[...Array(4)].map((_, i) => <div key={i} className="h-14 rounded-xl shimmer" />)}
+        </div>
+      ) : (gaps as any[]).length === 0 ? (
+        <div className="p-12 text-center">
+          <CheckCircle size={40} className="mx-auto mb-3 opacity-30" style={{ color: '#34d399' }} />
+          <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
+            {showResolved ? 'No resolved gaps' : 'No unresolved knowledge gaps'}
+          </p>
+          <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
+            {showResolved ? 'All detected gaps are still open.' : 'All user queries are returning confident results.'}
+          </p>
+        </div>
+      ) : (
+        <div className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+          {(gaps as any[]).map((gap: any) => (
+            <div key={gap.id} className="px-6 py-4 space-y-2">
+              <div className="flex items-start justify-between gap-4">
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm font-medium" style={{ color: 'var(--text-primary)' }}>
+                    "{gap.query}"
+                  </p>
+                  <div className="flex items-center gap-3 mt-1">
+                    <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                      {gap.result_count} chunks matched
+                    </span>
+                    {gap.max_score != null && (
+                      <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                        Best score: {Math.round(gap.max_score * 100)}%
+                      </span>
+                    )}
+                    <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                      {gap.created_at ? format(new Date(gap.created_at), 'MMM d, yyyy') : '—'}
+                    </span>
+                  </div>
+                </div>
+                {!gap.is_resolved && (
+                  <button onClick={() => handleResolve(gap.id)}
+                    className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg flex-shrink-0 transition-colors"
+                    style={{ background: 'rgba(52,211,153,0.1)', color: '#34d399', border: '1px solid rgba(52,211,153,0.3)' }}>
+                    <CheckCircle size={11} /> Resolve
+                  </button>
+                )}
+                {gap.is_resolved && (
+                  <span className="flex items-center gap-1 text-xs px-2.5 py-1 rounded-lg flex-shrink-0"
+                    style={{ background: 'rgba(52,211,153,0.08)', color: '#34d399' }}>
+                    <CheckCircle size={11} /> Resolved
+                  </span>
+                )}
+              </div>
+              {!gap.is_resolved && (
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={noteMap[gap.id] || ''}
+                    onChange={e => setNoteMap(m => ({ ...m, [gap.id]: e.target.value }))}
+                    placeholder="Optional resolution note (e.g. 'Uploaded policy doc')"
+                    className="input-field text-xs flex-1 py-1.5"
+                  />
+                </div>
+              )}
+              {gap.resolution_note && (
+                <p className="text-xs px-3 py-1.5 rounded-lg" style={{ background: 'var(--bg-overlay)', color: 'var(--text-secondary)' }}>
+                  Note: {gap.resolution_note}
+                </p>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
 // ─── Main component ───────────────────────────────────────────────────────────
 export default function AdminPage() {
   const qc = useQueryClient()
@@ -1987,6 +2107,7 @@ export default function AdminPage() {
             ['ocr', ScanText, 'OCR Engine'],
             ['ai_backends', Cpu, 'AI Backends'],
             ['branding', Settings, 'Branding & Security'],
+            ['knowledge_gaps', AlertCircle, 'Knowledge Gaps'],
           ] as const).filter(([tab]) => allowedTabs.includes(tab as AdminTab)).map(([tab, Icon, label]) => (
             <button
               key={tab}
@@ -2014,6 +2135,9 @@ export default function AdminPage() {
 
       {/* Branding & Security tab */}
       {activeTab === 'branding' && <BrandingPanel />}
+
+      {/* Knowledge Gaps tab */}
+      {activeTab === 'knowledge_gaps' && <KnowledgeGapsPanel />}
 
       {/* User table */}
       {activeTab === 'users' && (

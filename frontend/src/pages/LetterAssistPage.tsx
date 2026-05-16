@@ -7,8 +7,10 @@ import {
   Send, Plus, Trash2, Bot, User, Loader2, Copy, Mail,
   FileUp, X as XIcon, Square, CheckCircle2, Paperclip,
   FileText, Download, PenLine, Clipboard, Wand2, ChevronDown,
+  MessageSquareReply, Info, BarChart2, Star, RotateCcw,
+  ArrowLeftRight, Library,
 } from 'lucide-react'
-import { letterAssistApi, streamLetter, exportApi } from '../services/api'
+import { letterAssistApi, streamLetter, streamRephrase, exportApi } from '../services/api'
 import { useAuthStore } from '../store/authStore'
 import toast from 'react-hot-toast'
 import clsx from 'clsx'
@@ -28,6 +30,90 @@ interface DraftFile {
   truncated: boolean
 }
 
+interface SmartReplyOption {
+  strategy: string
+  subject: string
+  opening: string
+}
+
+interface KeyInfo {
+  people: string[]
+  organisations: string[]
+  dates: string[]
+  deadlines: string[]
+  reference_numbers: string[]
+  addresses: string[]
+  amounts: string[]
+  key_facts: string[]
+}
+
+interface ToneResult {
+  formality: { score: number; label: string }
+  sentiment: { label: string; detail: string }
+  reading_grade: { level: string; detail: string }
+  suggestions: string[]
+}
+
+// ── Template library data ─────────────────────────────────────────────────────
+
+const TEMPLATE_LIBRARY: Record<string, { label: string; prompt: string }[]> = {
+  'Immigration & Visa': [
+    { label: 'Visitor Visa Application', prompt: 'Draft a formal visitor visa application letter. I am applying to visit [country] for [purpose] from [start date] to [end date]. My name is [name], passport number [number].' },
+    { label: 'Student Visa Support Letter', prompt: 'Draft a support letter for a student visa application. The applicant is [name], enrolled at [institution] for [course], starting [date].' },
+    { label: 'Sponsor Letter (Family Visit)', prompt: 'Draft a sponsorship letter for a family member visiting. I am [your name], residing at [address], and I am sponsoring [relative name and relationship] to visit from [date] to [date].' },
+    { label: 'Character Reference (Visa)', prompt: 'Draft a character reference letter for a visa application for [name]. I have known them for [duration] in the capacity of [relationship].' },
+  ],
+  'Legal & Government': [
+    { label: 'Statutory Declaration', prompt: 'Draft a formal statutory declaration. I, [full name], residing at [address], solemnly declare the following facts: [key facts].' },
+    { label: 'Freedom of Information Request', prompt: 'Draft a Freedom of Information request letter to [department/authority] requesting access to documents relating to [topic/reference].' },
+    { label: 'Formal Complaint Letter', prompt: 'Draft a formal complaint letter to [organisation] regarding [issue]. The incident occurred on [date]. I have already attempted to resolve this by [previous steps].' },
+    { label: 'Legal Demand / Notice', prompt: 'Draft a formal legal demand letter to [recipient] regarding [matter]. I require [action/payment/remedy] by [deadline].' },
+  ],
+  'Employment': [
+    { label: 'Employment Verification Letter', prompt: 'Draft an employment verification letter confirming that [employee name] is employed at [company] as [position] since [start date] with a salary of [amount].' },
+    { label: 'Resignation Letter', prompt: 'Draft a professional resignation letter from [name] to [manager/company]. Last working day to be [date]. Include thanks for the opportunity.' },
+    { label: 'Job Application Cover Letter', prompt: 'Draft a cover letter applying for the position of [job title] at [company]. My background is in [field] with [years] of experience in [skills].' },
+    { label: 'Reference Letter (Employee)', prompt: 'Draft a reference letter for [employee name] who worked at [company] as [role] from [dates]. Highlight their skills in [skills].' },
+  ],
+  'Tenancy & Property': [
+    { label: 'Rental Application Letter', prompt: 'Draft a rental application letter for [property address]. I am [name], employed as [job] earning [income], and I am looking for a [term] tenancy.' },
+    { label: 'Notice to Vacate (Tenant)', prompt: 'Draft a notice to vacate from tenant [name] to landlord [name] for property [address]. Vacating on [date] as per [notice period] requirement.' },
+    { label: 'Maintenance Request Letter', prompt: 'Draft a formal maintenance request letter to [landlord/agent] for property [address] regarding [issue]. The problem started on [date].' },
+    { label: 'Tenancy Dispute Letter', prompt: 'Draft a formal letter disputing [bond deduction/rent increase/maintenance refusal] from [landlord name] regarding property [address].' },
+  ],
+  'Business': [
+    { label: 'Business Proposal Letter', prompt: 'Draft a business proposal letter to [company name] proposing [service/product/partnership]. Our company [your company] can offer [value proposition].' },
+    { label: 'Invoice Dispute Letter', prompt: 'Draft a formal letter disputing invoice [number] from [supplier] dated [date] for [amount]. The dispute is regarding [reason].' },
+    { label: 'Contract Termination Letter', prompt: 'Draft a contract termination letter to [company] for contract [reference/description]. Termination effective [date] as per clause [clause] of the agreement.' },
+    { label: 'Letter of Intent', prompt: 'Draft a letter of intent for [purpose: purchase/partnership/employment]. The key terms are [terms]. Subject to formal agreement by [date].' },
+  ],
+}
+
+// ── Simple word-diff utility ──────────────────────────────────────────────────
+
+function computeWordDiff(original: string, improved: string): { word: string; status: 'same' | 'removed' | 'added' }[] {
+  const origWords = original.split(/(\s+)/)
+  const impWords  = improved.split(/(\s+)/)
+  // LCS-based diff — keep it lightweight for in-browser use
+  const m = origWords.length, n = impWords.length
+  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0))
+  for (let i = 1; i <= m; i++) for (let j = 1; j <= n; j++) {
+    dp[i][j] = origWords[i - 1] === impWords[j - 1] ? dp[i - 1][j - 1] + 1 : Math.max(dp[i - 1][j], dp[i][j - 1])
+  }
+  const result: { word: string; status: 'same' | 'removed' | 'added' }[] = []
+  let i = m, j = n
+  while (i > 0 || j > 0) {
+    if (i > 0 && j > 0 && origWords[i - 1] === impWords[j - 1]) {
+      result.unshift({ word: origWords[i - 1], status: 'same' }); i--; j--
+    } else if (j > 0 && (i === 0 || dp[i][j - 1] >= dp[i - 1][j])) {
+      result.unshift({ word: impWords[j - 1], status: 'added' }); j--
+    } else {
+      result.unshift({ word: origWords[i - 1], status: 'removed' }); i--
+    }
+  }
+  return result
+}
+
 // ── Typing dots ───────────────────────────────────────────────────────────────
 
 function TypingIndicator() {
@@ -44,11 +130,16 @@ function TypingIndicator() {
 // ── Message bubble ────────────────────────────────────────────────────────────
 
 function MessageBubble({
-  msg, onCopy, onExport,
+  msg, msgIdx, onCopy, onExport, onAnalyzeTone, onStar, onSaveVersion, isStarred,
 }: {
   msg: LocalMessage
+  msgIdx: number
   onCopy: (text: string) => void
   onExport?: (text: string) => void
+  onAnalyzeTone?: (text: string) => void
+  onStar?: (idx: number) => void
+  onSaveVersion?: (text: string) => void
+  isStarred?: boolean
 }) {
   const isUser = msg.role === 'user'
 
@@ -65,13 +156,12 @@ function MessageBubble({
       {/* Bubble */}
       <div className={clsx(
         'max-w-[82%] rounded-2xl px-4 py-3 text-sm relative',
-        isUser
-          ? 'rounded-tr-sm'
-          : 'rounded-tl-sm',
+        isUser ? 'rounded-tr-sm' : 'rounded-tl-sm',
       )} style={{
         background: isUser ? 'var(--accent)' : 'var(--bg-surface)',
         color: isUser ? '#fff' : 'var(--text-primary)',
-        border: isUser ? 'none' : '1px solid var(--border-subtle)',
+        border: isUser ? 'none' : `1px solid ${isStarred ? 'rgba(250,204,21,0.5)' : 'var(--border-subtle)'}`,
+        boxShadow: isStarred ? '0 0 0 2px rgba(250,204,21,0.2)' : undefined,
       }}>
         {/* Attachment badge */}
         {msg.attachment_name && isUser && (
@@ -94,24 +184,41 @@ function MessageBubble({
 
         {/* Action buttons for assistant messages */}
         {!isUser && msg.content && !msg.isStreaming && (
-          <div className="flex items-center gap-1 mt-2 pt-2 border-t"
+          <div className="flex flex-wrap items-center gap-1 mt-2 pt-2 border-t"
             style={{ borderColor: 'var(--border-subtle)' }}>
-            <button
-              onClick={() => onCopy(msg.content)}
-              className="flex items-center gap-1 px-2 py-1 rounded text-xs transition-colors"
-              style={{ color: 'var(--text-muted)' }}
-              title="Copy text"
-            >
+            <button onClick={() => onCopy(msg.content)}
+              className="flex items-center gap-1 px-2 py-1 rounded text-xs transition-colors hover:bg-black/5"
+              style={{ color: 'var(--text-muted)' }} title="Copy text">
               <Copy size={11} /> Copy
             </button>
             {onExport && (
-              <button
-                onClick={() => onExport(msg.content)}
-                className="flex items-center gap-1 px-2 py-1 rounded text-xs transition-colors"
-                style={{ color: 'var(--text-muted)' }}
-                title="Download as Word document"
-              >
-                <Download size={11} /> Download DOCX
+              <button onClick={() => onExport(msg.content)}
+                className="flex items-center gap-1 px-2 py-1 rounded text-xs transition-colors hover:bg-black/5"
+                style={{ color: 'var(--text-muted)' }} title="Download as Word document">
+                <Download size={11} /> DOCX
+              </button>
+            )}
+            {onAnalyzeTone && (
+              <button onClick={() => onAnalyzeTone(msg.content)}
+                className="flex items-center gap-1 px-2 py-1 rounded text-xs transition-colors hover:bg-black/5"
+                style={{ color: 'var(--text-muted)' }} title="Analyze tone & formality">
+                <BarChart2 size={11} /> Tone
+              </button>
+            )}
+            {onSaveVersion && (
+              <button onClick={() => onSaveVersion(msg.content)}
+                className="flex items-center gap-1 px-2 py-1 rounded text-xs transition-colors hover:bg-black/5"
+                style={{ color: 'var(--text-muted)' }} title="Save as version snapshot">
+                <RotateCcw size={11} /> Save ver.
+              </button>
+            )}
+            {onStar && (
+              <button onClick={() => onStar(msgIdx)}
+                className="flex items-center gap-1 px-2 py-1 rounded text-xs transition-colors hover:bg-black/5"
+                style={{ color: isStarred ? '#f59e0b' : 'var(--text-muted)' }}
+                title={isStarred ? 'Unpin message' : 'Pin as final version'}>
+                <Star size={11} fill={isStarred ? '#f59e0b' : 'none'} />
+                {isStarred ? 'Pinned' : 'Pin'}
               </button>
             )}
           </div>
@@ -144,6 +251,36 @@ export default function LetterAssistPage() {
   // Paste & rephrase mode
   const [pasteMode, setPasteMode]     = useState(false)
   const [pasteContent, setPasteContent] = useState('')
+
+  // Smart Reply
+  const [smartReplies, setSmartReplies]       = useState<SmartReplyOption[] | null>(null)
+  const [loadingSmartReply, setLoadingSmartReply] = useState(false)
+
+  // Key Info Extractor
+  const [keyInfo, setKeyInfo]         = useState<KeyInfo | null>(null)
+  const [loadingKeyInfo, setLoadingKeyInfo] = useState(false)
+  const [keyInfoOpen, setKeyInfoOpen] = useState(false)
+
+  // Tone Analyzer
+  const [toneResult, setToneResult]   = useState<ToneResult | null>(null)
+  const [loadingTone, setLoadingTone] = useState(false)
+  const [toneOpen, setToneOpen]       = useState(false)
+
+  // Starred (pinned) messages
+  const [starred, setStarred]         = useState<Set<number>>(new Set())
+
+  // Version history per session: map of index → content snapshots
+  const [versions, setVersions]       = useState<string[]>([])
+  const [showVersions, setShowVersions] = useState(false)
+
+  // Side-by-side diff after rephrase
+  const [diffOriginal, setDiffOriginal]   = useState<string>('')
+  const [diffImproved, setDiffImproved]   = useState<string>('')
+  const [showDiff, setShowDiff]           = useState(false)
+
+  // Template Library
+  const [showTemplates, setShowTemplates] = useState(false)
+  const [templateCategory, setTemplateCategory] = useState<string | null>(null)
 
   const fileInputRef     = useRef<HTMLInputElement>(null)
   const pasteTextareaRef = useRef<HTMLTextAreaElement>(null)
@@ -198,12 +335,21 @@ export default function LetterAssistPage() {
     e.target.value = ''
 
     setUploadingDraft(true)
+    setSmartReplies(null)
+    setKeyInfo(null)
+    setToneResult(null)
     try {
       const res = await letterAssistApi.extractText(file)
       const { text, filename, truncated } = res.data
       setDraft({ name: filename, text, truncated })
       if (truncated) toast('File was truncated to 12 000 characters to fit the context window.', { icon: '⚠️' })
       else toast.success(`Draft loaded: ${filename}`)
+
+      // Auto-run Key Info Extractor in background
+      letterAssistApi.extractInfo(text).then(r => {
+        setKeyInfo(r.data)
+        setKeyInfoOpen(true)
+      }).catch(() => {})
     } catch (err: any) {
       toast.error(err.response?.data?.detail || 'Failed to read file')
     } finally {
@@ -211,28 +357,34 @@ export default function LetterAssistPage() {
     }
   }, [])
 
-  // ── Send with quick rephrase action ──────────────────────────────────────
+  // ── Rephrase quick action — pure LLM, no session history, no RAG ─────────
   const handleQuickAction = useCallback((action: string) => {
     if (!pasteContent.trim() || isStreaming) return
-    // Put the pasted content as draft_text and the action as the message
-    const savedDraft = draft
-    const syntheticDraft: DraftFile = { name: 'pasted content', text: pasteContent.trim(), truncated: false }
 
-    const userMsg: LocalMessage = { role: 'user', content: action, attachment_name: 'pasted content' }
+    const text = pasteContent.trim()
+    setDiffOriginal(text)
+    setDiffImproved('')
+    setShowDiff(false)
+
+    const userMsg: LocalMessage = { role: 'user', content: `**${action}**\n\n${text}`, attachment_name: undefined }
     setMessages(prev => [...prev, userMsg, { role: 'assistant', content: '', isStreaming: true }])
     setIsStreaming(true)
     setPasteMode(false)
     setPasteContent('')
 
-    const ctrl = streamLetter(
-      { session_id: sessionId ?? undefined, message: action, draft_text: syntheticDraft.text, attachment_name: syntheticDraft.name },
-      (token) => setMessages(prev => {
-        const updated = [...prev]
-        const last = updated[updated.length - 1]
-        if (last?.role === 'assistant') updated[updated.length - 1] = { ...last, content: last.content + token, isStreaming: true }
-        return updated
-      }),
-      ({ session_id }) => {
+    let accumulated = ''
+    const ctrl = streamRephrase(
+      { text, instruction: action },
+      (token) => {
+        accumulated += token
+        setMessages(prev => {
+          const updated = [...prev]
+          const last = updated[updated.length - 1]
+          if (last?.role === 'assistant') updated[updated.length - 1] = { ...last, content: last.content + token, isStreaming: true }
+          return updated
+        })
+      },
+      () => {
         setIsStreaming(false)
         setMessages(prev => {
           const updated = [...prev]
@@ -240,11 +392,10 @@ export default function LetterAssistPage() {
           if (last?.role === 'assistant') updated[updated.length - 1] = { ...last, isStreaming: false }
           return updated
         })
-        if (session_id && !sessionId) {
-          setSessionId(session_id)
-          navigate(`/letter-assist/${session_id}`, { replace: true })
+        if (accumulated.trim()) {
+          setDiffImproved(accumulated.trim())
+          setShowDiff(true)
         }
-        refetchSessions()
         setAbortCtrl(null)
       },
       (err) => {
@@ -259,7 +410,7 @@ export default function LetterAssistPage() {
       }
     )
     setAbortCtrl(ctrl)
-  }, [pasteContent, isStreaming, draft, sessionId, navigate, refetchSessions])
+  }, [pasteContent, isStreaming])
 
   // ── Send ──────────────────────────────────────────────────────────────────
   const handleSend = useCallback(() => {
@@ -304,6 +455,14 @@ export default function LetterAssistPage() {
           const last = updated[updated.length - 1]
           if (last?.role === 'assistant') {
             updated[updated.length - 1] = { ...last, isStreaming: false }
+            // Auto-save version for rephrase-style prompts
+            const userMsg = updated[updated.length - 2]
+            const lowerMsg = (userMsg?.content || '').toLowerCase()
+            if (lowerMsg.includes('rephrase') || lowerMsg.includes('improve') ||
+                lowerMsg.includes('rewrite') || lowerMsg.includes('correct') ||
+                lowerMsg.includes('fix grammar')) {
+              setVersions(v => [...v, last.content + (last.content ? '' : '')])
+            }
           }
           return updated
         })
@@ -353,6 +512,91 @@ export default function LetterAssistPage() {
     navigator.clipboard.writeText(text)
     toast.success('Copied to clipboard')
   }
+
+  // ── Smart Reply ───────────────────────────────────────────────────────────
+  const handleSmartReply = useCallback(async () => {
+    if (!draft || loadingSmartReply) return
+    setLoadingSmartReply(true)
+    setSmartReplies(null)
+    try {
+      const res = await letterAssistApi.smartReply(draft.text)
+      setSmartReplies(res.data.replies || [])
+    } catch (err: any) {
+      toast.error(err.response?.data?.detail || 'Smart Reply failed')
+    } finally {
+      setLoadingSmartReply(false)
+    }
+  }, [draft, loadingSmartReply])
+
+  const handleUseReply = useCallback((reply: SmartReplyOption) => {
+    const prompt = `Subject: ${reply.subject}\n\n${reply.opening}`
+    setInput(prompt)
+    setSmartReplies(null)
+    setTimeout(() => textareaRef.current?.focus(), 50)
+  }, [])
+
+  // ── Key Info Extractor ────────────────────────────────────────────────────
+  const handleExtractInfo = useCallback(async () => {
+    if (!draft || loadingKeyInfo) return
+    setLoadingKeyInfo(true)
+    try {
+      const res = await letterAssistApi.extractInfo(draft.text)
+      setKeyInfo(res.data)
+      setKeyInfoOpen(true)
+    } catch (err: any) {
+      toast.error(err.response?.data?.detail || 'Info extraction failed')
+    } finally {
+      setLoadingKeyInfo(false)
+    }
+  }, [draft, loadingKeyInfo])
+
+  const handleInsertInfo = useCallback((item: string) => {
+    setInput(prev => prev ? `${prev} ${item}` : item)
+    setTimeout(() => textareaRef.current?.focus(), 50)
+  }, [])
+
+  // ── Tone Analyzer ─────────────────────────────────────────────────────────
+  const handleAnalyzeTone = useCallback(async (text: string) => {
+    if (loadingTone) return
+    setLoadingTone(true)
+    setToneOpen(false)
+    try {
+      const res = await letterAssistApi.analyzeTone(text)
+      setToneResult(res.data)
+      setToneOpen(true)
+    } catch (err: any) {
+      toast.error(err.response?.data?.detail || 'Tone analysis failed')
+    } finally {
+      setLoadingTone(false)
+    }
+  }, [loadingTone])
+
+  // ── Star / Pin message ────────────────────────────────────────────────────
+  const handleToggleStar = useCallback((idx: number) => {
+    setStarred(prev => {
+      const next = new Set(prev)
+      if (next.has(idx)) next.delete(idx)
+      else next.add(idx)
+      return next
+    })
+  }, [])
+
+  // ── Version History ───────────────────────────────────────────────────────
+  const handleSaveVersion = useCallback((content: string) => {
+    setVersions(prev => [...prev, content])
+    toast.success('Version saved')
+  }, [])
+
+  const handleRestoreVersion = useCallback((content: string) => {
+    setMessages(prev => {
+      const updated = [...prev]
+      // Insert the restored version as a new assistant message
+      updated.push({ role: 'assistant', content, isStreaming: false })
+      return updated
+    })
+    setShowVersions(false)
+    toast.success('Version restored')
+  }, [])
 
   // ── Export as DOCX ────────────────────────────────────────────────────────
   const handleExport = async (content: string) => {
@@ -569,8 +813,13 @@ export default function LetterAssistPage() {
                 <MessageBubble
                   key={i}
                   msg={msg}
+                  msgIdx={i}
                   onCopy={handleCopy}
                   onExport={msg.role === 'assistant' ? handleExport : undefined}
+                  onAnalyzeTone={msg.role === 'assistant' ? handleAnalyzeTone : undefined}
+                  onStar={msg.role === 'assistant' ? handleToggleStar : undefined}
+                  onSaveVersion={msg.role === 'assistant' ? handleSaveVersion : undefined}
+                  isStarred={starred.has(i)}
                 />
               ))}
               <div ref={bottomRef} />
@@ -654,6 +903,304 @@ export default function LetterAssistPage() {
             </div>
           )}
 
+          {/* ── Side-by-side Diff panel ───────────────────────────────────── */}
+          {showDiff && diffOriginal && diffImproved && (
+            <div className="mb-3 rounded-xl overflow-hidden"
+              style={{ border: '1px solid rgba(99,102,241,0.4)', background: 'var(--bg-overlay)' }}>
+              <div className="flex items-center justify-between px-3 py-2 border-b"
+                style={{ borderColor: 'rgba(99,102,241,0.2)', background: 'rgba(99,102,241,0.06)' }}>
+                <div className="flex items-center gap-2">
+                  <ArrowLeftRight size={13} style={{ color: '#6366f1' }} />
+                  <span className="text-xs font-semibold" style={{ color: '#6366f1' }}>Side-by-side Diff — original vs improved</span>
+                </div>
+                <button onClick={() => setShowDiff(false)} style={{ color: 'var(--text-muted)' }}>
+                  <XIcon size={14} />
+                </button>
+              </div>
+              <div className="grid grid-cols-2 divide-x text-xs" style={{ divideColor: 'rgba(99,102,241,0.2)' }}>
+                {/* Original */}
+                <div className="p-3">
+                  <p className="font-semibold mb-2 text-[10px] uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>Original</p>
+                  <p className="leading-relaxed whitespace-pre-wrap" style={{ color: 'var(--text-secondary)' }}>
+                    {computeWordDiff(diffOriginal, diffImproved).map((t, i) =>
+                      t.status === 'same' ? (
+                        <span key={i}>{t.word}</span>
+                      ) : t.status === 'removed' ? (
+                        <span key={i} style={{ background: 'rgba(239,68,68,0.2)', color: '#ef4444', textDecoration: 'line-through', borderRadius: '2px' }}>{t.word}</span>
+                      ) : null
+                    )}
+                  </p>
+                </div>
+                {/* Improved */}
+                <div className="p-3">
+                  <p className="font-semibold mb-2 text-[10px] uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>Improved</p>
+                  <p className="leading-relaxed whitespace-pre-wrap" style={{ color: 'var(--text-primary)' }}>
+                    {computeWordDiff(diffOriginal, diffImproved).map((t, i) =>
+                      t.status === 'same' ? (
+                        <span key={i}>{t.word}</span>
+                      ) : t.status === 'added' ? (
+                        <span key={i} style={{ background: 'rgba(16,185,129,0.2)', color: '#10b981', borderRadius: '2px' }}>{t.word}</span>
+                      ) : null
+                    )}
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* ── Template Library panel ─────────────────────────────────────── */}
+          {showTemplates && (
+            <div className="mb-3 rounded-xl overflow-hidden"
+              style={{ border: '1px solid rgba(234,88,12,0.4)', background: 'var(--bg-overlay)' }}>
+              <div className="flex items-center justify-between px-3 py-2 border-b"
+                style={{ borderColor: 'rgba(234,88,12,0.2)', background: 'rgba(234,88,12,0.06)' }}>
+                <div className="flex items-center gap-2">
+                  <Library size={13} style={{ color: '#ea580c' }} />
+                  <span className="text-xs font-semibold" style={{ color: '#ea580c' }}>
+                    {templateCategory ? templateCategory : 'Template Library — pick a category'}
+                  </span>
+                  {templateCategory && (
+                    <button onClick={() => setTemplateCategory(null)} className="text-[10px] px-1.5 py-0.5 rounded"
+                      style={{ background: 'rgba(234,88,12,0.15)', color: '#ea580c' }}>← Back</button>
+                  )}
+                </div>
+                <button onClick={() => { setShowTemplates(false); setTemplateCategory(null) }} style={{ color: 'var(--text-muted)' }}>
+                  <XIcon size={14} />
+                </button>
+              </div>
+              {!templateCategory ? (
+                /* Category grid */
+                <div className="p-3 grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {Object.keys(TEMPLATE_LIBRARY).map(cat => (
+                    <button key={cat} onClick={() => setTemplateCategory(cat)}
+                      className="flex items-center gap-2 p-3 rounded-xl text-left text-xs transition-all hover:scale-[1.01]"
+                      style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', color: 'var(--text-primary)' }}>
+                      <FileText size={13} style={{ color: '#ea580c', flexShrink: 0 }} />
+                      <span className="font-medium">{cat}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                /* Templates in category */
+                <div className="p-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {(TEMPLATE_LIBRARY[templateCategory] || []).map(tpl => (
+                    <button key={tpl.label}
+                      onClick={() => {
+                        setInput(tpl.prompt)
+                        setShowTemplates(false)
+                        setTemplateCategory(null)
+                        setTimeout(() => textareaRef.current?.focus(), 50)
+                      }}
+                      className="text-left p-3 rounded-xl text-xs transition-all hover:scale-[1.01]"
+                      style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', color: 'var(--text-primary)' }}>
+                      <p className="font-semibold mb-1" style={{ color: '#ea580c' }}>{tpl.label}</p>
+                      <p className="leading-relaxed text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        {tpl.prompt.slice(0, 90)}…
+                      </p>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ── Smart Reply panel ──────────────────────────────────────────── */}
+          {(smartReplies || loadingSmartReply) && (
+            <div className="mb-3 rounded-xl overflow-hidden"
+              style={{ border: '1px solid rgba(59,130,246,0.4)', background: 'var(--bg-overlay)' }}>
+              <div className="flex items-center justify-between px-3 py-2 border-b"
+                style={{ borderColor: 'rgba(59,130,246,0.2)', background: 'rgba(59,130,246,0.06)' }}>
+                <div className="flex items-center gap-2">
+                  <MessageSquareReply size={13} style={{ color: '#3b82f6' }} />
+                  <span className="text-xs font-semibold" style={{ color: '#3b82f6' }}>Smart Reply — choose a starting point</span>
+                </div>
+                <button onClick={() => setSmartReplies(null)} style={{ color: 'var(--text-muted)' }}>
+                  <XIcon size={14} />
+                </button>
+              </div>
+              {loadingSmartReply ? (
+                <div className="flex items-center gap-2 px-4 py-3 text-xs" style={{ color: 'var(--text-muted)' }}>
+                  <Loader2 size={12} className="animate-spin" /> Generating reply options…
+                </div>
+              ) : (
+                <div className="p-3 grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {(smartReplies || []).map(r => (
+                    <button key={r.strategy} onClick={() => handleUseReply(r)}
+                      className="text-left p-3 rounded-xl text-xs transition-all hover:scale-[1.01]"
+                      style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', color: 'var(--text-primary)' }}>
+                      <p className="font-semibold mb-1" style={{ color: '#3b82f6' }}>{r.strategy}</p>
+                      <p className="text-[10px] mb-1.5 italic" style={{ color: 'var(--text-muted)' }}>Re: {r.subject}</p>
+                      <p className="leading-relaxed" style={{ color: 'var(--text-secondary)' }}>{r.opening}</p>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ── Key Info panel ─────────────────────────────────────────────── */}
+          {(keyInfo || loadingKeyInfo) && (
+            <div className="mb-3 rounded-xl overflow-hidden"
+              style={{ border: '1px solid rgba(245,158,11,0.4)', background: 'var(--bg-overlay)' }}>
+              <button className="w-full flex items-center justify-between px-3 py-2 border-b"
+                style={{ borderColor: 'rgba(245,158,11,0.2)', background: 'rgba(245,158,11,0.06)' }}
+                onClick={() => setKeyInfoOpen(o => !o)}>
+                <div className="flex items-center gap-2">
+                  <Info size={13} style={{ color: '#f59e0b' }} />
+                  <span className="text-xs font-semibold" style={{ color: '#f59e0b' }}>
+                    Key Info {loadingKeyInfo ? '— extracting…' : '— click items to insert'}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  {loadingKeyInfo
+                    ? <Loader2 size={11} className="animate-spin" style={{ color: '#f59e0b' }} />
+                    : <button onClick={e => { e.stopPropagation(); handleExtractInfo() }} title="Re-extract" style={{ color: 'var(--text-muted)' }}><RotateCcw size={11} /></button>
+                  }
+                  <ChevronDown size={14} style={{ color: 'var(--text-muted)', transform: keyInfoOpen ? 'rotate(180deg)' : undefined, transition: 'transform 0.2s' }} />
+                  <button onClick={e => { e.stopPropagation(); setKeyInfo(null) }} style={{ color: 'var(--text-muted)' }}>
+                    <XIcon size={13} />
+                  </button>
+                </div>
+              </button>
+              {keyInfoOpen && keyInfo && (
+                <div className="p-3 grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                  {([
+                    ['People', keyInfo.people],
+                    ['Organisations', keyInfo.organisations],
+                    ['Dates', keyInfo.dates],
+                    ['Deadlines', keyInfo.deadlines],
+                    ['Reference Numbers', keyInfo.reference_numbers],
+                    ['Amounts', keyInfo.amounts],
+                    ['Addresses', keyInfo.addresses],
+                    ['Key Facts', keyInfo.key_facts],
+                  ] as [string, string[]][]).map(([label, items]) =>
+                    items && items.length > 0 ? (
+                      <div key={label} className="rounded-lg p-2" style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)' }}>
+                        <p className="font-semibold mb-1" style={{ color: '#f59e0b' }}>{label}</p>
+                        <div className="flex flex-wrap gap-1">
+                          {items.map((item, j) => (
+                            <button key={j} onClick={() => handleInsertInfo(item)}
+                              className="px-2 py-0.5 rounded-full text-[11px] hover:opacity-80 transition-opacity"
+                              style={{ background: 'rgba(245,158,11,0.12)', border: '1px solid rgba(245,158,11,0.3)', color: 'var(--text-primary)' }}>
+                              {item}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ── Tone Analyzer panel ────────────────────────────────────────── */}
+          {(toneResult || loadingTone) && toneOpen && (
+            <div className="mb-3 rounded-xl overflow-hidden"
+              style={{ border: '1px solid rgba(139,92,246,0.4)', background: 'var(--bg-overlay)' }}>
+              <div className="flex items-center justify-between px-3 py-2 border-b"
+                style={{ borderColor: 'rgba(139,92,246,0.2)', background: 'rgba(139,92,246,0.06)' }}>
+                <div className="flex items-center gap-2">
+                  <BarChart2 size={13} style={{ color: '#8b5cf6' }} />
+                  <span className="text-xs font-semibold" style={{ color: '#8b5cf6' }}>Tone Analysis</span>
+                </div>
+                <button onClick={() => setToneOpen(false)} style={{ color: 'var(--text-muted)' }}>
+                  <XIcon size={14} />
+                </button>
+              </div>
+              {loadingTone ? (
+                <div className="flex items-center gap-2 px-4 py-3 text-xs" style={{ color: 'var(--text-muted)' }}>
+                  <Loader2 size={12} className="animate-spin" /> Analyzing…
+                </div>
+              ) : toneResult && (
+                <div className="p-3 space-y-3">
+                  {/* Formality bar */}
+                  <div>
+                    <div className="flex justify-between text-xs mb-1" style={{ color: 'var(--text-secondary)' }}>
+                      <span>Formality</span>
+                      <span className="font-semibold" style={{ color: '#8b5cf6' }}>{toneResult.formality.label} ({toneResult.formality.score}/10)</span>
+                    </div>
+                    <div className="h-2 rounded-full" style={{ background: 'var(--border)' }}>
+                      <div className="h-2 rounded-full transition-all" style={{ width: `${toneResult.formality.score * 10}%`, background: 'linear-gradient(90deg, #8b5cf6, #a78bfa)' }} />
+                    </div>
+                  </div>
+                  {/* Sentiment + Reading */}
+                  <div className="grid grid-cols-2 gap-2 text-xs">
+                    <div className="rounded-lg p-2" style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)' }}>
+                      <p className="font-semibold mb-0.5" style={{ color: '#8b5cf6' }}>Sentiment</p>
+                      <p className="font-medium">{toneResult.sentiment.label}</p>
+                      <p style={{ color: 'var(--text-muted)' }} className="mt-0.5 leading-tight">{toneResult.sentiment.detail}</p>
+                    </div>
+                    <div className="rounded-lg p-2" style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)' }}>
+                      <p className="font-semibold mb-0.5" style={{ color: '#8b5cf6' }}>Reading Grade</p>
+                      <p className="font-medium">{toneResult.reading_grade.level}</p>
+                      <p style={{ color: 'var(--text-muted)' }} className="mt-0.5 leading-tight">{toneResult.reading_grade.detail}</p>
+                    </div>
+                  </div>
+                  {/* Suggestions */}
+                  {toneResult.suggestions.length > 0 && (
+                    <div>
+                      <p className="text-xs font-semibold mb-1" style={{ color: '#8b5cf6' }}>Suggestions</p>
+                      <ul className="space-y-1">
+                        {toneResult.suggestions.map((s, i) => (
+                          <li key={i} className="text-xs flex gap-1.5 items-start" style={{ color: 'var(--text-secondary)' }}>
+                            <span style={{ color: '#8b5cf6' }}>•</span>{s}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {/* Nudge buttons */}
+                  <div className="flex gap-2 pt-1">
+                    <button onClick={() => setInput('Make this letter more formal and professional.')}
+                      className="flex-1 px-2 py-1.5 rounded-lg text-xs font-medium transition-all"
+                      style={{ background: 'rgba(139,92,246,0.1)', border: '1px solid rgba(139,92,246,0.3)', color: '#8b5cf6' }}>
+                      Make More Formal
+                    </button>
+                    <button onClick={() => setInput('Make this letter slightly more conversational and approachable while staying professional.')}
+                      className="flex-1 px-2 py-1.5 rounded-lg text-xs font-medium transition-all"
+                      style={{ background: 'rgba(139,92,246,0.1)', border: '1px solid rgba(139,92,246,0.3)', color: '#8b5cf6' }}>
+                      Make Less Formal
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ── Version History panel ──────────────────────────────────────── */}
+          {showVersions && versions.length > 0 && (
+            <div className="mb-3 rounded-xl overflow-hidden"
+              style={{ border: '1px solid rgba(16,185,129,0.4)', background: 'var(--bg-overlay)' }}>
+              <div className="flex items-center justify-between px-3 py-2 border-b"
+                style={{ borderColor: 'rgba(16,185,129,0.2)', background: 'rgba(16,185,129,0.06)' }}>
+                <div className="flex items-center gap-2">
+                  <RotateCcw size={13} style={{ color: '#10b981' }} />
+                  <span className="text-xs font-semibold" style={{ color: '#10b981' }}>Version History ({versions.length} saved)</span>
+                </div>
+                <button onClick={() => setShowVersions(false)} style={{ color: 'var(--text-muted)' }}>
+                  <XIcon size={14} />
+                </button>
+              </div>
+              <div className="p-3 space-y-2 max-h-48 overflow-y-auto">
+                {versions.slice().reverse().map((v, i) => (
+                  <div key={i} className="flex items-start gap-2 p-2 rounded-lg"
+                    style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)' }}>
+                    <div className="flex-1 min-w-0">
+                      <p className="text-[10px] mb-1" style={{ color: 'var(--text-muted)' }}>Version {versions.length - i}</p>
+                      <p className="text-xs truncate" style={{ color: 'var(--text-secondary)' }}>{v.slice(0, 120)}…</p>
+                    </div>
+                    <button onClick={() => handleRestoreVersion(v)}
+                      className="flex-shrink-0 px-2 py-1 rounded text-[11px] font-medium"
+                      style={{ background: 'rgba(16,185,129,0.15)', color: '#10b981' }}>
+                      Restore
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Draft badge */}
           {draft && (
             <div className="flex items-center gap-2 mb-2 px-3 py-1.5 rounded-lg text-xs"
@@ -702,6 +1249,23 @@ export default function LetterAssistPage() {
               <FileUp size={16} />
             </button>
 
+            {/* Template Library */}
+            <button
+              onClick={() => { setShowTemplates(t => !t); setTemplateCategory(null) }}
+              disabled={isStreaming}
+              className="flex-shrink-0 flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-medium transition-all"
+              style={{
+                background: showTemplates ? 'rgba(234,88,12,0.15)' : 'var(--bg-overlay)',
+                color: showTemplates ? '#ea580c' : 'var(--text-muted)',
+                border: `1px solid ${showTemplates ? 'rgba(234,88,12,0.4)' : 'var(--border)'}`,
+                opacity: isStreaming ? 0.5 : 1,
+              }}
+              title="Choose a letter template"
+            >
+              <Library size={13} />
+              <span className="hidden sm:inline">Templates</span>
+            </button>
+
             {/* Paste & Rephrase toggle */}
             <button
               onClick={() => { setPasteMode(m => !m); setTimeout(() => pasteTextareaRef.current?.focus(), 50) }}
@@ -718,6 +1282,42 @@ export default function LetterAssistPage() {
               <Wand2 size={13} />
               <span className="hidden sm:inline">Rephrase</span>
             </button>
+
+            {/* Smart Reply button — shown when a draft is loaded */}
+            {draft && (
+              <button
+                onClick={handleSmartReply}
+                disabled={isStreaming || loadingSmartReply}
+                className="flex-shrink-0 flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-medium transition-all"
+                style={{
+                  background: smartReplies ? 'rgba(59,130,246,0.15)' : 'var(--bg-overlay)',
+                  color: smartReplies ? '#3b82f6' : 'var(--text-muted)',
+                  border: `1px solid ${smartReplies ? 'rgba(59,130,246,0.4)' : 'var(--border)'}`,
+                  opacity: (isStreaming || loadingSmartReply) ? 0.5 : 1,
+                }}
+                title="Generate 3 smart reply options for this document"
+              >
+                {loadingSmartReply ? <Loader2 size={13} className="animate-spin" /> : <MessageSquareReply size={13} />}
+                <span className="hidden sm:inline">Smart Reply</span>
+              </button>
+            )}
+
+            {/* Version History button */}
+            {versions.length > 0 && (
+              <button
+                onClick={() => setShowVersions(v => !v)}
+                className="flex-shrink-0 flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-medium transition-all"
+                style={{
+                  background: showVersions ? 'rgba(16,185,129,0.15)' : 'var(--bg-overlay)',
+                  color: showVersions ? '#10b981' : 'var(--text-muted)',
+                  border: `1px solid ${showVersions ? 'rgba(16,185,129,0.4)' : 'var(--border)'}`,
+                }}
+                title="View saved version history"
+              >
+                <RotateCcw size={13} />
+                <span className="hidden sm:inline">Versions ({versions.length})</span>
+              </button>
+            )}
 
             {/* Textarea */}
             <div className="flex-1 relative">
