@@ -15,6 +15,65 @@ from pathlib import Path
 from typing import Optional
 
 
+# ── content cleaner ───────────────────────────────────────────────────────────
+
+_WRAPPER_RE = re.compile(
+    r"^===\s*(DRAFT DOCUMENT.*?|END OF DRAFT)\s*===\s*$", re.IGNORECASE
+)
+_NOTE_RE = re.compile(r"^Note\s*:", re.IGNORECASE)
+_MD_HEADING_RE = re.compile(r"^#{1,6}\s+")
+_MD_BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
+_MD_ITALIC_RE = re.compile(r"\*(.+?)\*")
+_MD_BOLD_UNDER_RE = re.compile(r"__(.+?)__")
+_MD_ITALIC_UNDER_RE = re.compile(r"_(.+?)_")
+_MD_HR_RE = re.compile(r"^[-*_]{3,}\s*$")
+_MD_BULLET_RE = re.compile(r"^[-*]\s+")
+_MD_NUMBERED_RE = re.compile(r"^\d+\.\s+")
+
+
+def _clean_content(text: str) -> str:
+    """Strip LLM artefacts and convert markdown to plain readable text."""
+    lines = text.splitlines()
+    cleaned: list[str] = []
+    skip_note_block = False
+
+    for line in lines:
+        # Drop === DRAFT DOCUMENT === / === END OF DRAFT === wrappers
+        if _WRAPPER_RE.match(line.strip()):
+            continue
+
+        # Drop "Note: ..." trailing advisory paragraphs (and continuation lines)
+        if _NOTE_RE.match(line.strip()):
+            skip_note_block = True
+        if skip_note_block:
+            # A blank line after the note block ends it
+            if line.strip() == "" and cleaned and cleaned[-1].strip() != "":
+                skip_note_block = False
+            continue
+
+        # Markdown horizontal rule → keep as empty line (rule drawn by letterhead)
+        if _MD_HR_RE.match(line.strip()):
+            cleaned.append("")
+            continue
+
+        # Strip markdown heading markers (## Subject → Subject)
+        line = _MD_HEADING_RE.sub("", line)
+
+        # Convert **bold** and __bold__ → plain text
+        line = _MD_BOLD_RE.sub(r"\1", line)
+        line = _MD_BOLD_UNDER_RE.sub(r"\1", line)
+
+        # Convert *italic* and _italic_ → plain text
+        line = _MD_ITALIC_RE.sub(r"\1", line)
+        line = _MD_ITALIC_UNDER_RE.sub(r"\1", line)
+
+        cleaned.append(line)
+
+    # Trim leading/trailing blank lines
+    result = "\n".join(cleaned).strip()
+    return result
+
+
 # ── helpers ───────────────────────────────────────────────────────────────────
 
 def _remove_borders(tbl) -> None:
@@ -105,6 +164,9 @@ def generate_letter_docx(
         section.right_margin  = Cm(2.54)
 
     doc.core_properties.title = title
+
+    # Strip LLM artefacts and markdown from the content before rendering
+    content = _clean_content(content)
 
     # ── Logo row ──────────────────────────────────────────────────────────────
     has_logos = any(

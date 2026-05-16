@@ -740,14 +740,16 @@ async def export_letter_docx(
         org_header=tpl.org_header if tpl else None,
         title=req.title or "Letter",
     )
-    safe_title = (req.title or "letter").replace(" ", "_")
+    from datetime import datetime as _dt
+    timestamp = _dt.now().strftime("%Y%m%d_%H%M%S")
+    filename = f"draft_{timestamp}.docx"
     return _Response(
         content=docx_bytes,
         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         headers={
-            "Content-Disposition": f'attachment; filename="{safe_title}.docx"',
+            "Content-Disposition": f'attachment; filename="{filename}"',
             "Content-Length": str(len(docx_bytes)),
-            "X-Filename": f"{safe_title}.docx",
+            "X-Filename": filename,
         },
     )
 
