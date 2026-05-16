@@ -664,7 +664,8 @@ export default function LetterAssistPage() {
   const handleExport = async (content: string) => {
     try {
       const title = sessions.find((s: any) => s.id === sessionId)?.title || 'Letter'
-      const safeName = title.replace(/[^a-z0-9]/gi, '_').toLowerCase()
+      const ts = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 15)
+      const filename = `draft_${ts}.docx`
       let res: any
       if (activeTemplateId) {
         res = await letterAssistApi.exportLetterDocx(content, activeTemplateId, title)
@@ -674,7 +675,7 @@ export default function LetterAssistPage() {
       const url = URL.createObjectURL(new Blob([res.data]))
       const a   = document.createElement('a')
       a.href    = url
-      a.download = `${safeName}.docx`
+      a.download = filename
       a.click()
       URL.revokeObjectURL(url)
       toast.success('DOCX downloaded')
