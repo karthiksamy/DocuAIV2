@@ -8,9 +8,9 @@ import {
   FileUp, X as XIcon, Square, CheckCircle2, Paperclip,
   FileText, Download, PenLine, Clipboard, Wand2, ChevronDown,
   MessageSquareReply, Info, BarChart2, Star, RotateCcw,
-  ArrowLeftRight, Library,
+  ArrowLeftRight, Library, Cpu,
 } from 'lucide-react'
-import { letterAssistApi, streamLetter, streamRephrase, exportApi } from '../services/api'
+import { letterAssistApi, streamLetter, streamRephrase, exportApi, chatApi } from '../services/api'
 import { useAuthStore } from '../store/authStore'
 import toast from 'react-hot-toast'
 import clsx from 'clsx'
@@ -311,6 +311,12 @@ export default function LetterAssistPage() {
   // Tracks which DB template is active for the current session (for official DOCX export)
   const [activeTemplateId, setActiveTemplateId] = useState<number | undefined>(undefined)
 
+  // Model selector
+  const [selectedModel, setSelectedModel]         = useState('')
+  const [modelList, setModelList]                 = useState<string[]>([])
+  const [modelDropdownOpen, setModelDropdownOpen] = useState(false)
+  const modelDropdownRef = useRef<HTMLDivElement>(null)
+
   const fileInputRef     = useRef<HTMLInputElement>(null)
   const pasteTextareaRef = useRef<HTMLTextAreaElement>(null)
   const bottomRef      = useRef<HTMLDivElement>(null)
@@ -335,6 +341,26 @@ export default function LetterAssistPage() {
     ;(acc[t.category] ??= []).push(t)
     return acc
   }, {})
+
+  // ── Fetch available models & set default ──────────────────────────────────
+  useEffect(() => {
+    chatApi.models().then(r => {
+      const data = r.data
+      const list: string[] = data.models?.length ? data.models : (data.default ? [data.default] : [])
+      setModelList(list)
+      if (!selectedModel && data.default) setSelectedModel(data.default)
+    }).catch(() => {})
+  }, [])
+
+  // Close model dropdown on outside click
+  useEffect(() => {
+    const handler = (e: MouseEvent) => {
+      if (modelDropdownRef.current && !modelDropdownRef.current.contains(e.target as Node))
+        setModelDropdownOpen(false)
+    }
+    document.addEventListener('mousedown', handler)
+    return () => document.removeEventListener('mousedown', handler)
+  }, [])
 
   // ── Load messages when sessionId changes ──────────────────────────────────
   useEffect(() => {
@@ -488,6 +514,7 @@ export default function LetterAssistPage() {
         draft_text: draft?.text,
         attachment_name: draft?.name,
         template_id: templateId,
+        model: selectedModel || undefined,
       },
       (token) => {
         setMessages(prev => {
@@ -1485,6 +1512,47 @@ export default function LetterAssistPage() {
                 <RotateCcw size={13} />
                 <span className="hidden sm:inline">Versions ({versions.length})</span>
               </button>
+            )}
+
+            {/* Model selector */}
+            {modelList.length > 0 && (
+              <div className="relative flex-shrink-0" ref={modelDropdownRef}>
+                <button
+                  onClick={() => setModelDropdownOpen(o => !o)}
+                  className="flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-medium transition-all"
+                  style={{
+                    background: 'var(--bg-overlay)',
+                    color: 'var(--text-muted)',
+                    border: `1px solid ${modelDropdownOpen ? 'var(--accent)' : 'var(--border)'}`,
+                  }}
+                  title="Choose model"
+                >
+                  <Cpu size={12} />
+                  <span className="hidden sm:inline max-w-[100px] truncate font-mono">{selectedModel || 'Model'}</span>
+                  <ChevronDown size={10} className={clsx('transition-transform', modelDropdownOpen && 'rotate-180')} />
+                </button>
+                {modelDropdownOpen && (
+                  <div className="absolute bottom-full mb-1 left-0 z-50 min-w-[180px] rounded-xl shadow-xl overflow-hidden"
+                    style={{ background: 'var(--bg-surface)', border: '1px solid var(--border)' }}>
+                    <p className="px-3 pt-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+                      Available models
+                    </p>
+                    {modelList.map(m => (
+                      <button
+                        key={m}
+                        onClick={() => { setSelectedModel(m); setModelDropdownOpen(false) }}
+                        className="w-full text-left px-3 py-2 text-xs font-mono transition-colors"
+                        style={{
+                          background: m === selectedModel ? 'var(--accent)' : 'transparent',
+                          color: m === selectedModel ? '#fff' : 'var(--text-primary)',
+                        }}
+                      >
+                        {m}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             )}
 
             {/* Textarea */}

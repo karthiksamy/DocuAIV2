@@ -7,10 +7,10 @@ import {
   Sparkles, ChevronRight, CheckCircle2, AlertCircle,
   FileDown, Download, History, X, FileUp, Paperclip,
   Copy, Eye, EyeOff, Star, RefreshCw,
-  ChevronDown, Globe, MessageSquare, AlignLeft, Files, List,
+  ChevronDown, Globe, MessageSquare, AlignLeft, Files, List, Cpu,
 } from 'lucide-react'
 import {
-  docGenApi, documentsApi, letterAssistApi,
+  docGenApi, documentsApi, letterAssistApi, chatApi,
   streamDocGen, streamRegenerateSection,
 } from '../services/api'
 import toast from 'react-hot-toast'
@@ -908,13 +908,16 @@ export default function DocGenPage() {
   const [selectedTemplate, setSelectedTemplate] = useState('dark_purple')
   // Advanced panel open
   const [showAdvanced,     setShowAdvanced]     = useState(false)
+  // Model selector
+  const [selectedModel,    setSelectedModel]    = useState('')
+  const [modelList,        setModelList]        = useState<string[]>([])
 
   const abortRef    = useRef<AbortController | null>(null)
   const previewRef  = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
-  // Load history & document list on mount
+  // Load history, document list, and model list on mount
   useEffect(() => {
     docGenApi.history()
       .then(res => setHistory(res.data))
@@ -927,6 +930,13 @@ export default function DocGenPage() {
         setDocsForContext(docs.map(d => ({ id: d.id, filename: d.filename, title: d.title })))
       })
       .catch(() => {})
+
+    chatApi.models().then(r => {
+      const data = r.data
+      const list: string[] = data.models?.length ? data.models : (data.default ? [data.default] : [])
+      setModelList(list)
+      if (data.default) setSelectedModel(data.default)
+    }).catch(() => {})
   }, [])
 
   // Auto-scroll preview
@@ -1004,6 +1014,7 @@ export default function DocGenPage() {
       {
         prompt: effectivePrompt,
         format: selectedFormat,
+        model: selectedModel || undefined,
         attachment_text: attachment?.text,
         attachment_name: attachment?.name,
         pptx_template: selectedFormat === 'pptx' ? selectedTemplate : undefined,
@@ -1180,7 +1191,7 @@ export default function DocGenPage() {
               >
                 <ChevronDown size={13} className={clsx('transition-transform', showAdvanced && 'rotate-180')} />
                 Advanced options
-                {(tone || language !== 'English' || length !== 'medium' || selectedDocIds.length > 0) && (
+                {(tone || language !== 'English' || length !== 'medium' || selectedDocIds.length > 0 || (modelList.length > 0 && selectedModel !== modelList[0])) && (
                   <span className="ml-1 text-xs px-1.5 py-0.5 rounded-full normal-case font-normal"
                     style={{ background: 'rgba(124,106,245,0.15)', color: '#7C6AF5' }}>
                     active
@@ -1215,6 +1226,31 @@ export default function DocGenPage() {
                     </label>
                     <LanguageSelector value={language} onChange={setLanguage} />
                   </div>
+
+                  {/* Model */}
+                  {modelList.length > 0 && (
+                    <div>
+                      <label className="flex items-center gap-1.5 text-xs font-medium mb-2" style={{ color: 'var(--text-secondary)' }}>
+                        <Cpu size={12} /> Model
+                      </label>
+                      <div className="flex flex-wrap gap-1.5">
+                        {modelList.map(m => (
+                          <button
+                            key={m}
+                            onClick={() => setSelectedModel(m)}
+                            className="px-2.5 py-1 rounded-lg text-xs font-mono transition-all"
+                            style={{
+                              background: m === selectedModel ? 'var(--accent)' : 'var(--bg-overlay)',
+                              color: m === selectedModel ? '#fff' : 'var(--text-secondary)',
+                              border: `1px solid ${m === selectedModel ? 'var(--accent)' : 'var(--border)'}`,
+                            }}
+                          >
+                            {m}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Multi-doc context */}
                   <div>

@@ -59,6 +59,12 @@ def _clean_content(text: str) -> str:
         # Strip markdown heading markers (## Subject → Subject)
         line = _MD_HEADING_RE.sub("", line)
 
+        # Convert markdown bullets (- / *) → unicode bullet • (preserve as list item)
+        line = _MD_BULLET_RE.sub("• ", line)
+
+        # Convert numbered list markers to plain numbered form (keep "1. text" as-is)
+        # _MD_NUMBERED_RE matches "1. " etc — no change needed, already readable
+
         # Convert **bold** and __bold__ → plain text
         line = _MD_BOLD_RE.sub(r"\1", line)
         line = _MD_BOLD_UNDER_RE.sub(r"\1", line)
@@ -222,8 +228,17 @@ _RIGHT_LABEL_RE = re.compile(
     r"^(File\s*No[.:]*.*|By\s+Email.*|दिनांक.*|Date[.:]*.*|Copy\s+to[.:]*)",
     re.IGNORECASE,
 )
-_SUBJECT_RE = re.compile(r"^(Subject|विषय)\s*[:\-]", re.IGNORECASE)
-_SIGNATURE_RE = re.compile(r"^\(.*\)$")
+_SUBJECT_RE    = re.compile(r"^(Subject|विषय)\s*[:\-]", re.IGNORECASE)
+_SIGNATURE_RE  = re.compile(r"^\(.*\)$")
+_BULLET_RE     = re.compile(r"^(•\s+|•\s+)")
+_NUMBERED_RE   = re.compile(r"^\d+[\.\)]\s+")
+
+
+def _apply_font(run, size_pt: float = 11, bold: bool = False) -> None:
+    from docx.shared import Pt
+    run.font.name = "Times New Roman"
+    run.font.size = Pt(size_pt)
+    run.bold = bold
 
 
 def _render_letter_body(doc, text: str) -> None:
@@ -244,10 +259,7 @@ def _render_letter_body(doc, text: str) -> None:
         # Subject line → bold
         if _SUBJECT_RE.match(stripped):
             p = doc.add_paragraph()
-            run = p.add_run(stripped)
-            run.bold = True
-            run.font.size = Pt(11)
-            run.font.name = "Times New Roman"
+            _apply_font(p.add_run(stripped), bold=True)
             p.paragraph_format.space_after = Pt(6)
             continue
 
@@ -256,26 +268,37 @@ def _render_letter_body(doc, text: str) -> None:
             p = doc.add_paragraph(stripped)
             p.alignment = WD_ALIGN_PARAGRAPH.RIGHT
             for run in p.runs:
-                run.font.name = "Times New Roman"
-                run.font.size = Pt(11)
-                if _SIGNATURE_RE.match(stripped):
-                    run.bold = True
+                _apply_font(run, bold=bool(_SIGNATURE_RE.match(stripped)))
             continue
 
         # File No / date / copy-to header lines
         if _RIGHT_LABEL_RE.match(stripped):
             p = doc.add_paragraph(stripped)
             for run in p.runs:
-                run.font.name = "Times New Roman"
-                run.font.size = Pt(11)
+                _apply_font(run)
+            continue
+
+        # Bullet point lines (• item)
+        if _BULLET_RE.match(stripped):
+            item_text = _BULLET_RE.sub("", stripped)
+            p = doc.add_paragraph(style="List Bullet")
+            p.paragraph_format.left_indent  = Inches(0.4)
+            p.paragraph_format.space_after  = Pt(2)
+            _apply_font(p.add_run(item_text))
+            continue
+
+        # Numbered list lines (1. item  or  1) item)
+        if _NUMBERED_RE.match(stripped):
+            p = doc.add_paragraph(style="List Number")
+            p.paragraph_format.left_indent  = Inches(0.4)
+            p.paragraph_format.space_after  = Pt(2)
+            _apply_font(p.add_run(stripped))
             continue
 
         # Normal body paragraph
         p = doc.add_paragraph(stripped)
         p.paragraph_format.space_after = Pt(4)
-        # Indent addressee block lines (lines starting with spaces in original)
         if raw.startswith("    ") or raw.startswith("\t"):
             p.paragraph_format.left_indent = Inches(0.5)
         for run in p.runs:
-            run.font.name = "Times New Roman"
-            run.font.size = Pt(11)
+            _apply_font(run)

@@ -61,15 +61,15 @@ template with [PLACEHOLDER] markers):
        format (e.g., 16 May 2026)
      • [SUBJECT_LINE] / [SUBJECT] / [विषय] → derive clearly from the user's request topic
      • [LETTER_BODY_CONTENT] / [BODY] / [CONTENT] → THIS IS THE MOST IMPORTANT FIELD. \
-       Write a complete, fully developed letter body suited to the letter type and topic. \
-       This applies to ALL letter types — government orders, business letters, requests, \
-       complaints, notices, circulars, personal letters, resignation, appreciation, \
-       legal correspondence, and any other kind. \
-       The body must be thorough: minimum 4 to 6 full paragraphs of complete sentences \
-       covering the full scope — purpose, context, the specific matter in detail, \
-       supporting reasons or facts, and the expected outcome or closing sentiment. \
-       Match the tone to the letter type (formal, official, empathetic, assertive, etc.). \
-       NEVER write a one-line summary or a placeholder description — write the actual content.
+       Write a complete, fully developed letter body. Use as many paragraphs as needed \
+       to cover the topic exhaustively — do NOT stop at any fixed paragraph count. \
+       Every relevant angle, background, justification, procedural detail, implication, \
+       and action point must be addressed. Leave nothing implied or abbreviated. \
+       This applies to ALL letter types — government orders, circulars, notices, \
+       requests, complaints, legal correspondence, business letters, personal letters, \
+       resignation, appreciation, and any other kind. \
+       Match the tone to the letter type (formal/official, empathetic, assertive, etc.). \
+       NEVER write a summary or a short placeholder — write the full substantive content.
      • [RECIPIENT_DESIGNATION], [RECIPIENT], [NAME] → use what the user provides; \
        if not given, leave the marker as-is
      • [SIGNATORY_NAME], [SIGNATORY_DESIGNATION] → use what the user provides; \
@@ -114,7 +114,9 @@ STRICT RULES:
 FORMATTING:
 • In MODE 1: reproduce tabs and spaces from the template verbatim — the File No / \
   Date header row uses tab characters to right-align the date; keep them exactly.
-• Do NOT use markdown (**, *, #, ---) — output plain text only.
+• Do NOT use markdown bold (**text**), italic (*text*), or heading markers (#). \
+  Use plain text for prose. Bullet points (- item) and numbered lists (1. item) \
+  are allowed and encouraged where they improve clarity.
 • Use proper formal letter structure when composing from scratch.
 • Clear paragraph breaks between sections.
 """
@@ -844,20 +846,23 @@ async def stream_letter(
             f"=== END OF DRAFT ===\n\n"
             f"USER REQUEST: {request.message}\n\n"
             f"BODY CONTENT INSTRUCTION: When filling [LETTER_BODY_CONTENT] or any body "
-            f"placeholder, write a complete, fully developed letter body appropriate for "
-            f"the type and purpose of this letter. Use your judgement on structure — "
-            f"formal government letters, business letters, personal letters, complaints, "
-            f"requests, circulars, notices, and all other types each have their own natural "
-            f"structure. Follow whichever structure fits.\n"
-            f"Regardless of letter type, the body MUST:\n"
-            f"  - Be thorough and detailed — minimum 4 to 6 full paragraphs of complete sentences.\n"
-            f"  - Cover the full scope of the topic: purpose, relevant background or context, "
-            f"the specific matter or message in detail, any supporting reasons or facts, and "
-            f"the expected outcome, action, or closing sentiment.\n"
-            f"  - Match the tone and language appropriate for this letter type (formal/official, "
-            f"semi-formal, cordial, assertive, empathetic, etc.).\n"
-            f"  - Never reduce the body to a one-line summary or a placeholder description.\n"
-            f"Do not add a 'Note:' or any explanatory text after the letter's closing line."
+            f"placeholder, write the COMPLETE, fully detailed body — as long as the topic "
+            f"demands. Do NOT stop at any paragraph count. Write until every aspect of the "
+            f"subject is thoroughly addressed:\n"
+            f"  - Purpose and objective of the letter\n"
+            f"  - Full background, history, and context\n"
+            f"  - All relevant details, facts, conditions, rules, or procedures\n"
+            f"  - Justification, implications, or supporting rationale\n"
+            f"  - Specific actions, instructions, or decisions communicated\n"
+            f"  - Compliance requirements, timelines, or reporting expectations\n"
+            f"  - Any additional aspects specific to this topic that a thorough letter must cover\n"
+            f"  - A clear, formal closing statement\n"
+            f"Use the appropriate tone and structure for the letter type (formal government, "
+            f"business, legal, personal, complaint, notice, circular, etc.). Use bullet points "
+            f"or numbered lists where they naturally improve clarity (e.g. listing conditions, "
+            f"enclosures, action items, or enumerated instructions). Write in complete formal "
+            f"sentences for prose sections. Never use placeholders or summaries. "
+            f"Do not add any 'Note:' or explanatory text after the letter ends."
         )
     else:
         # No upload — search indexed documents for relevant context (Mode 4)
