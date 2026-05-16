@@ -575,31 +575,45 @@ async def stream_doc_gen(
 
         yield f"data: {json.dumps({'type': 'start', 'format': fmt, 'title': title})}\n\n"
 
-        # Stream LLM tokens with periodic keepalive pings so nginx doesn't
-        # close the connection during long generations (proxy_read_timeout).
-        gen = _stream_gen(messages, model).__aiter__()
-        while True:
+        # Queue + shield keeps the async generator alive across keepalive timeouts.
+        # asyncio.wait_for(gen.__anext__(), timeout=20) would permanently close the
+        # generator on the first timeout (model still loading), producing 0 tokens.
+        queue: asyncio.Queue[str | None] = asyncio.Queue()
+
+        async def _fill() -> None:
             try:
-                chunk = await asyncio.wait_for(gen.__anext__(), timeout=20)
-            except StopAsyncIteration:
-                break
-            except asyncio.TimeoutError:
-                yield ": keepalive\n\n"   # SSE comment — ignored by browser, resets nginx timer
-                continue
-            except Exception as e:
-                yield f"data: {json.dumps({'type': 'error', 'content': str(e)})}\n\n"
-                return
+                async for chunk in _stream_gen(messages, model):
+                    await queue.put(chunk)
+            finally:
+                await queue.put(None)
+
+        fill_task = asyncio.create_task(_fill())
+        try:
+            while True:
+                try:
+                    chunk = await asyncio.wait_for(asyncio.shield(queue.get()), timeout=20.0)
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+                    continue
+                if chunk is None:
+                    break
+                try:
+                    data = json.loads(chunk)
+                    if data["type"] == "token":
+                        full_response += data["content"]
+                        yield f"data: {chunk}\n\n"
+                    elif data["type"] == "done":
+                        response_time = data.get("response_time_ms", 0)
+                    elif data["type"] == "error":
+                        yield f"data: {chunk}\n\n"
+                        return
+                except Exception:
+                    pass
+        finally:
+            fill_task.cancel()
             try:
-                data = json.loads(chunk)
-                if data["type"] == "token":
-                    full_response += data["content"]
-                    yield f"data: {chunk}\n\n"
-                elif data["type"] == "done":
-                    response_time = data.get("response_time_ms", 0)
-                elif data["type"] == "error":
-                    yield f"data: {chunk}\n\n"
-                    return
-            except Exception:
+                await fill_task
+            except (asyncio.CancelledError, Exception):
                 pass
 
         if not full_response.strip():
