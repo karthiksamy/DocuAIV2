@@ -22,7 +22,10 @@ def _remove_borders(tbl) -> None:
     from docx.oxml.ns import qn
     from docx.oxml import OxmlElement
 
-    tbl_pr = tbl._tbl.get_or_add_tblPr()
+    tbl_pr = tbl._tbl.find(qn("w:tblPr"))
+    if tbl_pr is None:
+        tbl_pr = OxmlElement("w:tblPr")
+        tbl._tbl.insert(0, tbl_pr)
     tbl_borders = OxmlElement("w:tblBorders")
     for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
         el = OxmlElement(f"w:{edge}")
