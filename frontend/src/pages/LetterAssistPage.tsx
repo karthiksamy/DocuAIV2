@@ -152,13 +152,12 @@ function TypingIndicator() {
 // ── Message bubble ────────────────────────────────────────────────────────────
 
 function MessageBubble({
-  msg, msgIdx, onCopy, onExport, onExportOfficial, onAnalyzeTone, onStar, onSaveVersion, isStarred,
+  msg, msgIdx, onCopy, onExport, onAnalyzeTone, onStar, onSaveVersion, isStarred,
 }: {
   msg: LocalMessage
   msgIdx: number
   onCopy: (text: string) => void
   onExport?: (text: string) => void
-  onExportOfficial?: (text: string) => void
   onAnalyzeTone?: (text: string) => void
   onStar?: (idx: number) => void
   onSaveVersion?: (text: string) => void
@@ -219,13 +218,6 @@ function MessageBubble({
                 className="flex items-center gap-1 px-2 py-1 rounded text-xs transition-colors hover:bg-black/5"
                 style={{ color: 'var(--text-muted)' }} title="Download as Word document">
                 <Download size={11} /> DOCX
-              </button>
-            )}
-            {onExportOfficial && (
-              <button onClick={() => onExportOfficial(msg.content)}
-                className="flex items-center gap-1 px-2 py-1 rounded text-xs transition-colors hover:bg-black/5"
-                style={{ color: '#ea580c' }} title="Download as official letterhead DOCX">
-                <Download size={11} /> Official DOCX
               </button>
             )}
             {onAnalyzeTone && (
@@ -667,12 +659,14 @@ export default function LetterAssistPage() {
   }, [])
 
   // ── Export as DOCX ────────────────────────────────────────────────────────
-  const handleExport = async (content: string, useLetterhead = false) => {
+  // When a template with letterhead is active, automatically use the official
+  // letterhead export. Otherwise fall back to the generic DocuAI DOCX.
+  const handleExport = async (content: string) => {
     try {
       const title = sessions.find((s: any) => s.id === sessionId)?.title || 'Letter'
       const safeName = title.replace(/[^a-z0-9]/gi, '_').toLowerCase()
       let res: any
-      if (useLetterhead && activeTemplateId) {
+      if (activeTemplateId) {
         res = await letterAssistApi.exportLetterDocx(content, activeTemplateId, title)
       } else {
         res = await exportApi.generate(content, 'docx', title)
@@ -891,7 +885,6 @@ export default function LetterAssistPage() {
                   msgIdx={i}
                   onCopy={handleCopy}
                   onExport={msg.role === 'assistant' ? handleExport : undefined}
-                  onExportOfficial={msg.role === 'assistant' && activeTemplateId ? (c) => handleExport(c, true) : undefined}
                   onAnalyzeTone={msg.role === 'assistant' ? handleAnalyzeTone : undefined}
                   onStar={msg.role === 'assistant' ? handleToggleStar : undefined}
                   onSaveVersion={msg.role === 'assistant' ? handleSaveVersion : undefined}

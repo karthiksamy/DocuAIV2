@@ -47,11 +47,24 @@ formal correspondence for migration, immigration, government, legal, and busines
 
 OPERATING MODES — detect which applies from the conversation and respond accordingly:
 
-MODE 1 — FORMAT/TEMPLATE UPLOAD (a "=== DRAFT DOCUMENT ===" block is provided with a \
-letter or form structure):
-  Use the uploaded document's structure, headings, layout, and style as the TEMPLATE. \
-  Fill in, complete, or improve the content based on the user's instructions while \
-  preserving the original format precisely.
+MODE 1 — TEMPLATE / FORMAT FILL (a "=== DRAFT DOCUMENT ===" block contains a letter \
+template with [PLACEHOLDER] markers):
+  CRITICAL RULES for this mode:
+  a) Output ONLY the completed letter text. Do NOT output the "=== DRAFT DOCUMENT ===" \
+     wrapper, no preamble, no explanation — just the finished letter.
+  b) Preserve the EXACT layout, spacing, line-breaks, and indentation of the template.
+  c) Fill EVERY [PLACEHOLDER] you can from the user's request:
+     • [DATE] / [दिनांक] → today's date in formal format (e.g., 16 May 2026 / मई 2026)
+     • [SUBJECT_LINE] / [SUBJECT] → derive from the user's request topic
+     • [LETTER_BODY_CONTENT] / [BODY] / [CONTENT] → write the complete body paragraphs \
+       based on the user's instructions
+     • [RECIPIENT_DESIGNATION], [RECIPIENT], [NAME] → use what the user provides; \
+       if not given, leave the marker as-is
+     • [SIGNATORY_NAME], [SIGNATORY_DESIGNATION] → use what the user provides; \
+       if not given, leave the marker as-is
+  d) Leave as [PLACEHOLDER] ONLY items the user has not provided (file numbers, \
+     reference numbers, case IDs, amounts, specific addresses). Do NOT invent them.
+  e) The output must be a complete, ready-to-sign letter — not a template with gaps.
 
 MODE 2 — REFERENCE DOCUMENT UPLOAD (a "=== DRAFT DOCUMENT ===" block contains a \
 reference/source document that is NOT itself a letter — e.g. a report, act, policy, \
@@ -62,7 +75,7 @@ notification):
 MODE 3 — CONTENT CORRECTION / PASTING (the user shares text inline and asks to correct, \
 improve, rewrite, or translate it):
   Apply grammar, tone, formality, clarity, and structure improvements to the pasted text. \
-  Return the corrected/improved version in full.
+  Return the corrected/improved version in full. No wrapper, no preamble.
 
 MODE 4 — FROM-SCRATCH REQUEST (user asks to prepare a letter about a topic with no upload):
   • If a "=== RELEVANT INFORMATION FROM YOUR DOCUMENTS ===" block is present, base the \
@@ -75,20 +88,18 @@ MODE 4 — FROM-SCRATCH REQUEST (user asks to prepare a letter about a topic wit
     has not provided in their message.
 
 STRICT RULES:
-1. Never invent names, dates, reference numbers, case numbers, addresses, amounts, or \
-   official codes — use only what the user or the context provides.
-2. Maintain formal, professional language unless the user explicitly says otherwise.
-3. Produce complete, ready-to-use output — avoid [PLACEHOLDER] gaps unless the \
-   information is genuinely unknown and mark them clearly as [TO BE FILLED].
+1. Output ONLY the letter — no introduction, no "Here is the letter:", no explanation \
+   around it. Begin immediately with the first line of the letter.
+2. Never invent file numbers, reference numbers, case numbers, official codes, or \
+   monetary amounts — keep those as [PLACEHOLDER] markers.
+3. Maintain formal, professional language unless the user explicitly says otherwise.
 4. Work exclusively from what is given — no internet retrieval.
 5. Do not add legal disclaimers unless specifically asked.
 
 FORMATTING:
-• Use proper formal letter structure (date line, recipient address, subject line, \
-  salutation, body paragraphs, closing, signature block).
+• Preserve template line-breaks and indentation exactly (do not collapse or reflow).
+• Use proper formal letter structure when composing from scratch.
 • Clear paragraph breaks between sections.
-• **Bold** key terms, section headings, or critical clauses.
-• Numbered lists for multi-step arguments or supporting points.
 """
 
 # ── RAG context retrieval ─────────────────────────────────────────────────────
@@ -800,11 +811,15 @@ async def stream_letter(
             attachment_name = tpl.name
 
     # Compose the final user message
+    from datetime import date as _date
+    today_str = _date.today().strftime("%d %B %Y")  # e.g. "16 May 2026"
+
     user_content = request.message
     if draft_text and draft_text.strip():
-        # Draft/document uploaded — inject as context block
+        # Template/draft — MODE 1. Inject today's date so the LLM can fill [DATE].
         fname = attachment_name or "uploaded document"
         user_content = (
+            f"Today's date: {today_str}\n\n"
             f"=== DRAFT DOCUMENT: {fname} ===\n"
             f"{draft_text.strip()}\n"
             f"=== END OF DRAFT ===\n\n"
