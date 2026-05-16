@@ -57,8 +57,7 @@ RUN --mount=type=cache,target=/root/.cache/pip,id=docuai-cpu-pip,sharing=locked 
     if [ "$USE_GPU" = "1" ]; then \
         pip install \
             torch==2.6.0+cu124 \
-            --index-url https://download.pytorch.org/whl/cu124 \
-            --no-deps \
+            --extra-index-url https://download.pytorch.org/whl/cu124 \
             --force-reinstall; \
     fi
 
