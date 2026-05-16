@@ -61,18 +61,15 @@ template with [PLACEHOLDER] markers):
        format (e.g., 16 May 2026)
      • [SUBJECT_LINE] / [SUBJECT] / [विषय] → derive clearly from the user's request topic
      • [LETTER_BODY_CONTENT] / [BODY] / [CONTENT] → THIS IS THE MOST IMPORTANT FIELD. \
-       Write a fully developed, detailed letter body — at least 4 to 6 substantial \
-       paragraphs. Cover all of the following:
-         1. Opening — state the purpose of the letter clearly and formally.
-         2. Background / Context — explain the situation, history, or reason in detail.
-         3. Core Matter — describe the specific issue, request, or action needed with \
-            precise, formal language appropriate for government correspondence.
-         4. Supporting Details — include relevant facts, regulations, procedures, or \
-            justifications that strengthen the communication.
-         5. Request / Direction — clearly state what action is expected from the recipient.
-         6. Closing — formal closing sentence expressing cooperation or urgency as needed.
-       Do NOT write a one-line or two-line placeholder summary. Write the actual full \
-       body content as a senior officer would draft it.
+       Write a complete, fully developed letter body suited to the letter type and topic. \
+       This applies to ALL letter types — government orders, business letters, requests, \
+       complaints, notices, circulars, personal letters, resignation, appreciation, \
+       legal correspondence, and any other kind. \
+       The body must be thorough: minimum 4 to 6 full paragraphs of complete sentences \
+       covering the full scope — purpose, context, the specific matter in detail, \
+       supporting reasons or facts, and the expected outcome or closing sentiment. \
+       Match the tone to the letter type (formal, official, empathetic, assertive, etc.). \
+       NEVER write a one-line summary or a placeholder description — write the actual content.
      • [RECIPIENT_DESIGNATION], [RECIPIENT], [NAME] → use what the user provides; \
        if not given, leave the marker as-is
      • [SIGNATORY_NAME], [SIGNATORY_DESIGNATION] → use what the user provides; \
@@ -845,7 +842,22 @@ async def stream_letter(
             f"=== DRAFT DOCUMENT: {fname} ===\n"
             f"{draft_text.strip()}\n"
             f"=== END OF DRAFT ===\n\n"
-            f"{request.message}"
+            f"USER REQUEST: {request.message}\n\n"
+            f"BODY CONTENT INSTRUCTION: When filling [LETTER_BODY_CONTENT] or any body "
+            f"placeholder, write a complete, fully developed letter body appropriate for "
+            f"the type and purpose of this letter. Use your judgement on structure — "
+            f"formal government letters, business letters, personal letters, complaints, "
+            f"requests, circulars, notices, and all other types each have their own natural "
+            f"structure. Follow whichever structure fits.\n"
+            f"Regardless of letter type, the body MUST:\n"
+            f"  - Be thorough and detailed — minimum 4 to 6 full paragraphs of complete sentences.\n"
+            f"  - Cover the full scope of the topic: purpose, relevant background or context, "
+            f"the specific matter or message in detail, any supporting reasons or facts, and "
+            f"the expected outcome, action, or closing sentiment.\n"
+            f"  - Match the tone and language appropriate for this letter type (formal/official, "
+            f"semi-formal, cordial, assertive, empathetic, etc.).\n"
+            f"  - Never reduce the body to a one-line summary or a placeholder description.\n"
+            f"Do not add a 'Note:' or any explanatory text after the letter's closing line."
         )
     else:
         # No upload — search indexed documents for relevant context (Mode 4)
