@@ -58,7 +58,7 @@ RUN --mount=type=cache,target=/root/.cache/pip,id=docuai-cpu-pip,sharing=locked 
         pip install \
             torch==2.6.0+cu124 \
             --extra-index-url https://download.pytorch.org/whl/cu124 \
-            --force-reinstall; \
+            --force-reinstall \
             && pip install flash-attn --no-build-isolation; \
     fi
 
