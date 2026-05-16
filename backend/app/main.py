@@ -69,6 +69,15 @@ async def lifespan(app: FastAPI):
             "CREATE TABLE IF NOT EXISTS letter_sessions (id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), title VARCHAR(500), is_active BOOLEAN DEFAULT TRUE, created_at TIMESTAMPTZ DEFAULT NOW(), updated_at TIMESTAMPTZ)",
             "CREATE TABLE IF NOT EXISTS letter_messages (id SERIAL PRIMARY KEY, session_id INTEGER NOT NULL REFERENCES letter_sessions(id) ON DELETE CASCADE, role VARCHAR(20) NOT NULL, content TEXT NOT NULL, attachment_name VARCHAR(500), created_at TIMESTAMPTZ DEFAULT NOW())",
             "CREATE TABLE IF NOT EXISTS letter_templates (id SERIAL PRIMARY KEY, name VARCHAR(200) NOT NULL, category VARCHAR(100) NOT NULL, description VARCHAR(500), body TEXT NOT NULL, is_active BOOLEAN DEFAULT TRUE, created_by INTEGER NOT NULL REFERENCES users(id), created_at TIMESTAMPTZ DEFAULT NOW(), updated_at TIMESTAMPTZ)",
+            # Feature access toggles for user / viewer roles
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS letter_assist_for_user BOOLEAN DEFAULT TRUE",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS letter_assist_for_viewer BOOLEAN DEFAULT TRUE",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS doc_gen_for_user BOOLEAN DEFAULT TRUE",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS doc_gen_for_viewer BOOLEAN DEFAULT TRUE",
+            "ALTER TABLE letter_templates ADD COLUMN IF NOT EXISTS logo_left VARCHAR(500)",
+            "ALTER TABLE letter_templates ADD COLUMN IF NOT EXISTS logo_center VARCHAR(500)",
+            "ALTER TABLE letter_templates ADD COLUMN IF NOT EXISTS logo_right VARCHAR(500)",
+            "ALTER TABLE letter_templates ADD COLUMN IF NOT EXISTS org_header TEXT",
             # DocGen history table
             "CREATE TABLE IF NOT EXISTS doc_gen_history (id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), title VARCHAR(500), prompt TEXT NOT NULL, format VARCHAR(20) NOT NULL, content TEXT, filename VARCHAR(500), created_at TIMESTAMPTZ DEFAULT NOW())",
             "ALTER TABLE doc_gen_history ADD COLUMN IF NOT EXISTS is_pinned BOOLEAN DEFAULT FALSE",

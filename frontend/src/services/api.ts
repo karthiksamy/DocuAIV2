@@ -143,11 +143,26 @@ export const letterAssistApi = {
     api.post('/letter-assist/analyze-tone', { document_text }),
   // Letter templates (admin write, all read)
   listTemplates: () => api.get('/letter-assist/templates'),
-  createTemplate: (data: { name: string; category: string; description?: string; body: string }) =>
+  createTemplate: (data: { name: string; category: string; description?: string; body: string; org_header?: string }) =>
     api.post('/letter-assist/templates', data),
-  updateTemplate: (id: number, data: { name?: string; category?: string; description?: string; body?: string; is_active?: boolean }) =>
+  updateTemplate: (id: number, data: { name?: string; category?: string; description?: string; body?: string; is_active?: boolean; org_header?: string }) =>
     api.put(`/letter-assist/templates/${id}`, data),
   deleteTemplate: (id: number) => api.delete(`/letter-assist/templates/${id}`),
+  // Logo upload / delete (admin only)
+  uploadLogo: (templateId: number, position: 'left' | 'center' | 'right', file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    return api.post(`/letter-assist/templates/${templateId}/logo/${position}`, form, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    })
+  },
+  deleteLogo: (templateId: number, position: 'left' | 'center' | 'right') =>
+    api.delete(`/letter-assist/templates/${templateId}/logo/${position}`),
+  logoUrl: (templateId: number, position: 'left' | 'center' | 'right') =>
+    `${import.meta.env.VITE_API_URL || ''}/letter-assist/templates/${templateId}/logo/${position}`,
+  // Letterhead DOCX export
+  exportLetterDocx: (content: string, templateId?: number, title?: string) =>
+    api.post('/letter-assist/export-docx', { content, template_id: templateId, title }, { responseType: 'blob' }),
 }
 
 export const streamLetter = (

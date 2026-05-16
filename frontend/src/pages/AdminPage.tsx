@@ -6,7 +6,7 @@ import {
   CheckCircle2, ToggleLeft, ToggleRight,
   UserPlus, Pencil, Trash2, KeyRound, X, Eye, EyeOff, Loader2,
   Layers, Plus, ChevronDown, ChevronRight, Settings, Upload, Clock, Tag, LogOut,
-  ScanText, Cpu, Zap, RefreshCw, AlertCircle, CheckCircle, Download, Server, Mail,
+  ScanText, Cpu, Zap, RefreshCw, AlertCircle, CheckCircle, Download, Server, Mail, Wand2,
 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { format } from 'date-fns'
@@ -68,9 +68,9 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 type ModalMode = 'create' | 'edit' | 'delete' | 'reset' | null
-type AdminTab = 'users' | 'divisions' | 'branding' | 'ocr' | 'ai_backends' | 'knowledge_gaps' | 'letter_templates'
+type AdminTab = 'users' | 'divisions' | 'branding' | 'ocr' | 'ai_backends' | 'knowledge_gaps' | 'letter_templates' | 'feature_access'
 
-const CENTRAL_ADMIN_TABS: AdminTab[] = ['users', 'divisions', 'ocr', 'ai_backends', 'branding', 'knowledge_gaps', 'letter_templates']
+const CENTRAL_ADMIN_TABS: AdminTab[] = ['users', 'divisions', 'ocr', 'ai_backends', 'branding', 'knowledge_gaps', 'letter_templates', 'feature_access']
 const DIVISION_ADMIN_TABS: AdminTab[] = ['users', 'knowledge_gaps']
 
 // ─── OCR Engine definitions ───────────────────────────────────────────────────
@@ -1928,6 +1928,119 @@ function KnowledgeGapsPanel() {
   )
 }
 
+// ─── Feature Access Panel ─────────────────────────────────────────────────────
+function FeatureAccessPanel() {
+  const qc = useQueryClient()
+  const { settings, setSettings } = useSettingsStore()
+
+  const features = [
+    {
+      key: 'letter_assist',
+      icon: Mail,
+      label: 'LetterAssist',
+      description: 'AI-powered professional letter drafting with templates, tone analysis, and DOCX export.',
+    },
+    {
+      key: 'doc_gen',
+      icon: Wand2,
+      label: 'DocGen',
+      description: 'Generate Word documents, presentations, and spreadsheets from natural language prompts.',
+    },
+  ] as const
+
+  const saveMutation = useMutation(
+    (patch: Record<string, boolean>) => settingsApi.update(patch).then(r => r.data),
+    {
+      onSuccess: (data) => {
+        setSettings(data)
+        toast.success('Feature access saved')
+        qc.invalidateQueries('settings')
+      },
+      onError: () => toast.error('Failed to save settings'),
+    }
+  )
+
+  const toggle = (featureKey: string, roleKey: string, current: boolean) => {
+    const field = `${featureKey}_for_${roleKey}` as keyof typeof settings
+    saveMutation.mutate({ [field]: !current })
+  }
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <h2 className="font-semibold" style={{ fontFamily: 'Syne, sans-serif', color: 'var(--text-primary)' }}>
+          Feature Access
+        </h2>
+        <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+          Control which features are available to <strong>User</strong> and <strong>Viewer</strong> roles.
+          Admin and Division Admin always have full access.
+        </p>
+      </div>
+
+      {features.map(({ key, icon: Icon, label, description }) => {
+        const userKey   = `${key}_for_user`   as keyof typeof settings
+        const viewerKey = `${key}_for_viewer` as keyof typeof settings
+        const forUser   = settings[userKey]   as boolean
+        const forViewer = settings[viewerKey] as boolean
+
+        return (
+          <div key={key} className="rounded-xl elevated overflow-hidden">
+            {/* Feature header */}
+            <div className="px-4 py-3 border-b flex items-center gap-3"
+              style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-overlay)' }}>
+              <div className="w-8 h-8 rounded-lg flex items-center justify-center"
+                style={{ background: 'color-mix(in srgb, var(--accent) 15%, transparent)' }}>
+                <Icon size={15} style={{ color: 'var(--accent)' }} />
+              </div>
+              <div>
+                <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>{label}</p>
+                <p className="text-xs" style={{ color: 'var(--text-muted)' }}>{description}</p>
+              </div>
+            </div>
+
+            {/* Role toggles */}
+            <div className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+              {([
+                { roleKey: 'user', roleLabel: 'User', roleBadge: '#6366f1', value: forUser },
+                { roleKey: 'viewer', roleLabel: 'Viewer', roleBadge: '#3b82f6', value: forViewer },
+              ] as const).map(({ roleKey, roleLabel, roleBadge, value }) => (
+                <div key={roleKey} className="flex items-center justify-between px-4 py-3">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-semibold px-2 py-0.5 rounded-full"
+                      style={{ background: `${roleBadge}22`, color: roleBadge }}>
+                      {roleLabel}
+                    </span>
+                    <span className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+                      can access <strong>{label}</strong>
+                    </span>
+                  </div>
+                  <button
+                    onClick={() => toggle(key, roleKey, value)}
+                    disabled={saveMutation.isLoading}
+                    className="flex-shrink-0 transition-colors"
+                    title={value ? `Disable ${label} for ${roleLabel}` : `Enable ${label} for ${roleLabel}`}
+                  >
+                    {value
+                      ? <ToggleRight size={28} style={{ color: 'var(--accent)' }} />
+                      : <ToggleLeft  size={28} style={{ color: 'var(--text-muted)' }} />
+                    }
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )
+      })}
+
+      <div className="rounded-xl p-4" style={{ background: 'var(--bg-overlay)', border: '1px solid var(--border-subtle)' }}>
+        <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+          <strong style={{ color: 'var(--text-secondary)' }}>Note:</strong> Changes take effect immediately — affected users will see or lose the feature on their next page navigation.
+        </p>
+      </div>
+    </div>
+  )
+}
+
 // ─── Letter Templates Panel ───────────────────────────────────────────────────
 interface LetterTemplateItem {
   id: number
@@ -1935,17 +2048,121 @@ interface LetterTemplateItem {
   category: string
   description?: string
   body: string
+  org_header?: string
   is_active: boolean
+  has_logo_left: boolean
+  has_logo_center: boolean
+  has_logo_right: boolean
+}
+
+type LogoPosition = 'left' | 'center' | 'right'
+
+function LogoUploadSlot({
+  templateId,
+  position,
+  hasLogo,
+  label,
+  onUploaded,
+}: {
+  templateId: number
+  position: LogoPosition
+  hasLogo: boolean
+  label: string
+  onUploaded: () => void
+}) {
+  const [busy, setBusy] = useState(false)
+  const inputRef = useRef<HTMLInputElement>(null)
+  const token = useAuthStore((s) => s.accessToken)
+  const baseUrl = import.meta.env.VITE_API_URL || ''
+  const imgSrc = `${baseUrl}/letter-assist/templates/${templateId}/logo/${position}`
+
+  const handleFile = async (file: File) => {
+    setBusy(true)
+    try {
+      await letterAssistApi.uploadLogo(templateId, position, file)
+      toast.success(`${label} logo uploaded`)
+      onUploaded()
+    } catch {
+      toast.error('Upload failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleRemove = async () => {
+    setBusy(true)
+    try {
+      await letterAssistApi.deleteLogo(templateId, position)
+      toast.success(`${label} logo removed`)
+      onUploaded()
+    } catch {
+      toast.error('Remove failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="flex flex-col items-center gap-1.5">
+      <span className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>{label}</span>
+      <div
+        className="relative flex items-center justify-center rounded-lg border-2 border-dashed cursor-pointer overflow-hidden"
+        style={{
+          width: 96, height: 72,
+          borderColor: hasLogo ? 'var(--accent)' : 'var(--border)',
+          background: 'var(--bg-overlay)',
+        }}
+        onClick={() => !busy && inputRef.current?.click()}
+        onDragOver={e => e.preventDefault()}
+        onDrop={e => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) handleFile(f) }}
+      >
+        {hasLogo ? (
+          <img
+            src={imgSrc}
+            alt={label}
+            className="object-contain w-full h-full p-1"
+            style={{ maxHeight: 68 }}
+          />
+        ) : (
+          <div className="flex flex-col items-center gap-1">
+            {busy ? <Loader2 size={16} className="animate-spin" style={{ color: 'var(--text-muted)' }} /> : (
+              <>
+                <Upload size={16} style={{ color: 'var(--text-muted)' }} />
+                <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>Upload</span>
+              </>
+            )}
+          </div>
+        )}
+        <input
+          ref={inputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/gif,image/webp"
+          className="hidden"
+          onChange={e => { const f = e.target.files?.[0]; if (f) handleFile(f); e.target.value = '' }}
+        />
+      </div>
+      {hasLogo && (
+        <button
+          onClick={e => { e.stopPropagation(); handleRemove() }}
+          disabled={busy}
+          className="text-[10px] px-2 py-0.5 rounded"
+          style={{ color: '#ef4444', background: 'rgba(239,68,68,0.1)' }}>
+          Remove
+        </button>
+      )}
+    </div>
+  )
 }
 
 function LetterTemplatesPanel() {
   const qc = useQueryClient()
   const [showForm, setShowForm] = useState(false)
   const [editing, setEditing] = useState<LetterTemplateItem | null>(null)
-  const [form, setForm] = useState({ name: '', category: '', description: '', body: '' })
+  const [form, setForm] = useState({ name: '', category: '', description: '', org_header: '', body: '' })
   const [previewId, setPreviewId] = useState<number | null>(null)
+  const [activeTab, setActiveTab] = useState<'details' | 'letterhead'>('details')
 
-  const { data: templates = [], isLoading } = useQuery<LetterTemplateItem[]>(
+  const { data: templates = [], isLoading, refetch } = useQuery<LetterTemplateItem[]>(
     'admin-letter-templates',
     () => letterAssistApi.listTemplates().then(r => r.data),
     { refetchOnWindowFocus: false }
@@ -1961,9 +2178,15 @@ function LetterTemplatesPanel() {
       if (!form.name.trim() || !form.category.trim() || !form.body.trim())
         throw new Error('Name, Category, and Template Body are required.')
       if (editing) {
-        await letterAssistApi.updateTemplate(editing.id, form)
+        await letterAssistApi.updateTemplate(editing.id, {
+          name: form.name, category: form.category,
+          description: form.description, body: form.body, org_header: form.org_header,
+        })
       } else {
-        await letterAssistApi.createTemplate(form)
+        await letterAssistApi.createTemplate({
+          name: form.name, category: form.category,
+          description: form.description, body: form.body, org_header: form.org_header,
+        })
       }
     },
     {
@@ -1971,9 +2194,8 @@ function LetterTemplatesPanel() {
         toast.success(editing ? 'Template updated' : 'Template created')
         qc.invalidateQueries('admin-letter-templates')
         qc.invalidateQueries('letter-templates')
-        setShowForm(false)
-        setEditing(null)
-        setForm({ name: '', category: '', description: '', body: '' })
+        if (!editing) { setShowForm(false); setEditing(null); resetForm() }
+        else { refetch() }
       },
       onError: (err: any) => toast.error(err.message || err.response?.data?.detail || 'Save failed'),
     }
@@ -1991,19 +2213,25 @@ function LetterTemplatesPanel() {
     }
   )
 
+  const resetForm = () => setForm({ name: '', category: '', description: '', org_header: '', body: '' })
+
   const openEdit = (tpl: LetterTemplateItem) => {
     setEditing(tpl)
-    setForm({ name: tpl.name, category: tpl.category, description: tpl.description || '', body: tpl.body })
+    setForm({ name: tpl.name, category: tpl.category, description: tpl.description || '', org_header: tpl.org_header || '', body: tpl.body })
+    setActiveTab('details')
     setShowForm(true)
   }
 
   const openNew = () => {
     setEditing(null)
-    setForm({ name: '', category: '', description: '', body: '' })
+    resetForm()
+    setActiveTab('details')
     setShowForm(true)
   }
 
   const categories = [...new Set(templates.map(t => t.category))]
+  // Find the freshest version of the editing template after logo upload
+  const editingFresh = editing ? (templates.find(t => t.id === editing.id) ?? editing) : null
 
   return (
     <div className="space-y-4">
@@ -2014,7 +2242,7 @@ function LetterTemplatesPanel() {
             Letter Templates
           </h2>
           <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-            Templates are shown to users when they ask to draft a letter. Selecting one injects its format into the generation.
+            Templates are shown to users when they ask to draft a letter. Upload logos to generate official letterhead DOCX.
           </p>
         </div>
         <button onClick={openNew}
@@ -2055,40 +2283,90 @@ function LetterTemplatesPanel() {
           </div>
           <div className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
             {grouped[cat].map(tpl => (
-              <div key={tpl.id} className="flex items-start gap-3 px-4 py-3 group">
-                <div className="flex-1 min-w-0">
-                  <p className="text-sm font-medium" style={{ color: 'var(--text-primary)' }}>{tpl.name}</p>
-                  {tpl.description && (
-                    <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>{tpl.description}</p>
-                  )}
-                  <p className="text-xs mt-1 truncate" style={{ color: 'var(--text-muted)' }}>
-                    {tpl.body.slice(0, 120)}…
-                  </p>
+              <div key={tpl.id}>
+                <div className="flex items-start gap-3 px-4 py-3 group">
+                  {/* Logo thumbnails */}
+                  <div className="flex gap-1 flex-shrink-0 mt-0.5">
+                    {(['left', 'center', 'right'] as LogoPosition[]).map(pos => {
+                      const has = tpl[`has_logo_${pos}` as keyof LetterTemplateItem] as boolean
+                      return has ? (
+                        <img key={pos}
+                          src={`${import.meta.env.VITE_API_URL || ''}/letter-assist/templates/${tpl.id}/logo/${pos}`}
+                          alt={pos}
+                          className="w-7 h-7 object-contain rounded border"
+                          style={{ borderColor: 'var(--border-subtle)' }}
+                        />
+                      ) : (
+                        <div key={pos} className="w-7 h-7 rounded border flex items-center justify-center"
+                          style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-overlay)' }}>
+                          <span className="text-[8px]" style={{ color: 'var(--text-muted)' }}>{pos[0].toUpperCase()}</span>
+                        </div>
+                      )
+                    })}
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <p className="text-sm font-medium" style={{ color: 'var(--text-primary)' }}>{tpl.name}</p>
+                    {tpl.description && (
+                      <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>{tpl.description}</p>
+                    )}
+                    <p className="text-xs mt-1 truncate" style={{ color: 'var(--text-muted)' }}>
+                      {tpl.body.slice(0, 100)}…
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1 flex-shrink-0">
+                    <button onClick={() => setPreviewId(previewId === tpl.id ? null : tpl.id)}
+                      className="px-2 py-1 rounded text-xs transition-colors"
+                      style={{ color: previewId === tpl.id ? 'var(--accent)' : 'var(--text-muted)', background: previewId === tpl.id ? 'color-mix(in srgb, var(--accent) 10%, transparent)' : undefined }}>
+                      Preview
+                    </button>
+                    <button onClick={() => openEdit(tpl)}
+                      className="p-1.5 rounded transition-colors hover:bg-white/5"
+                      style={{ color: 'var(--text-muted)' }} title="Edit">
+                      <Pencil size={13} />
+                    </button>
+                    <button onClick={() => { if (confirm(`Delete "${tpl.name}"?`)) deleteMutation.mutate(tpl.id) }}
+                      className="p-1.5 rounded transition-colors hover:bg-red-500/10"
+                      style={{ color: 'var(--text-muted)' }} title="Delete">
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
                 </div>
-                <div className="flex items-center gap-1 flex-shrink-0">
-                  <button onClick={() => setPreviewId(previewId === tpl.id ? null : tpl.id)}
-                    className="px-2 py-1 rounded text-xs transition-colors"
-                    style={{ color: previewId === tpl.id ? 'var(--accent)' : 'var(--text-muted)', background: previewId === tpl.id ? 'color-mix(in srgb, var(--accent) 10%, transparent)' : undefined }}>
-                    Preview
-                  </button>
-                  <button onClick={() => openEdit(tpl)}
-                    className="p-1.5 rounded transition-colors hover:bg-white/5"
-                    style={{ color: 'var(--text-muted)' }} title="Edit">
-                    <Pencil size={13} />
-                  </button>
-                  <button onClick={() => { if (confirm(`Delete "${tpl.name}"?`)) deleteMutation.mutate(tpl.id) }}
-                    className="p-1.5 rounded transition-colors hover:bg-red-500/10"
-                    style={{ color: 'var(--text-muted)' }} title="Delete">
-                    <Trash2 size={13} />
-                  </button>
-                </div>
-              </div>
-            ))}
-            {/* Preview pane */}
-            {grouped[cat].filter(t => t.id === previewId).map(tpl => (
-              <div key={`preview-${tpl.id}`} className="px-4 py-3 rounded-b-xl text-xs whitespace-pre-wrap font-mono"
-                style={{ background: 'var(--bg-overlay)', color: 'var(--text-secondary)', borderTop: '1px solid var(--border-subtle)' }}>
-                {tpl.body}
+                {previewId === tpl.id && (
+                  <div className="px-4 py-3 rounded-b-xl"
+                    style={{ background: 'var(--bg-overlay)', borderTop: '1px solid var(--border-subtle)' }}>
+                    {/* Mini letterhead preview */}
+                    {(tpl.has_logo_left || tpl.has_logo_center || tpl.has_logo_right || tpl.org_header) && (
+                      <div className="mb-3 p-3 rounded-lg border" style={{ borderColor: 'var(--border-subtle)', background: 'white' }}>
+                        <div className="flex justify-between items-center mb-2">
+                          {(['left', 'center', 'right'] as LogoPosition[]).map(pos => {
+                            const has = tpl[`has_logo_${pos}` as keyof LetterTemplateItem] as boolean
+                            return (
+                              <div key={pos} className={`flex-1 flex ${pos === 'left' ? 'justify-start' : pos === 'right' ? 'justify-end' : 'justify-center'}`}>
+                                {has && (
+                                  <img
+                                    src={`${import.meta.env.VITE_API_URL || ''}/letter-assist/templates/${tpl.id}/logo/${pos}`}
+                                    alt={pos} className="h-10 object-contain"
+                                  />
+                                )}
+                              </div>
+                            )
+                          })}
+                        </div>
+                        {tpl.org_header && (
+                          <div className="text-center border-t pt-1.5 mt-1" style={{ borderColor: '#ccc' }}>
+                            {tpl.org_header.split('\n').map((l, i) => (
+                              <p key={i} className="text-[8px] leading-tight text-gray-700">{l}</p>
+                            ))}
+                          </div>
+                        )}
+                        <div className="border-t mt-1.5" style={{ borderColor: '#333' }} />
+                      </div>
+                    )}
+                    <pre className="text-xs whitespace-pre-wrap font-mono" style={{ color: 'var(--text-secondary)' }}>
+                      {tpl.body}
+                    </pre>
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -2099,9 +2377,10 @@ function LetterTemplatesPanel() {
       {showForm && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4"
           style={{ background: 'rgba(0,0,0,0.6)' }}>
-          <div className="w-full max-w-2xl rounded-2xl overflow-hidden"
-            style={{ background: 'var(--bg-surface)', border: '1px solid var(--border)' }}>
-            <div className="flex items-center justify-between px-5 py-4 border-b"
+          <div className="w-full max-w-2xl rounded-2xl overflow-hidden flex flex-col"
+            style={{ background: 'var(--bg-surface)', border: '1px solid var(--border)', maxHeight: '90vh' }}>
+            {/* Modal header */}
+            <div className="flex items-center justify-between px-5 py-4 border-b flex-shrink-0"
               style={{ borderColor: 'var(--border-subtle)' }}>
               <h3 className="font-bold text-base" style={{ fontFamily: 'Syne, sans-serif', color: 'var(--text-primary)' }}>
                 {editing ? 'Edit Template' : 'New Letter Template'}
@@ -2112,61 +2391,169 @@ function LetterTemplatesPanel() {
                 <X size={16} />
               </button>
             </div>
-            <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-xs font-medium block mb-1" style={{ color: 'var(--text-muted)' }}>Template Name *</label>
-                  <input
-                    className="w-full px-3 py-2 rounded-lg text-sm focus:outline-none"
-                    style={{ background: 'var(--bg-overlay)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
-                    placeholder="e.g. Visitor Visa Application"
-                    value={form.name}
-                    onChange={e => setForm(f => ({ ...f, name: e.target.value }))}
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-medium block mb-1" style={{ color: 'var(--text-muted)' }}>Category *</label>
-                  <input
-                    className="w-full px-3 py-2 rounded-lg text-sm focus:outline-none"
-                    style={{ background: 'var(--bg-overlay)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
-                    placeholder="e.g. Immigration & Visa"
-                    value={form.category}
-                    onChange={e => setForm(f => ({ ...f, category: e.target.value }))}
-                    list="category-suggestions"
-                  />
-                  <datalist id="category-suggestions">
-                    {categories.map(c => <option key={c} value={c} />)}
-                  </datalist>
-                </div>
-              </div>
-              <div>
-                <label className="text-xs font-medium block mb-1" style={{ color: 'var(--text-muted)' }}>Description (shown to users)</label>
-                <input
-                  className="w-full px-3 py-2 rounded-lg text-sm focus:outline-none"
-                  style={{ background: 'var(--bg-overlay)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
-                  placeholder="Brief description of what this template is for"
-                  value={form.description}
-                  onChange={e => setForm(f => ({ ...f, description: e.target.value }))}
-                />
-              </div>
-              <div>
-                <label className="text-xs font-medium block mb-1" style={{ color: 'var(--text-muted)' }}>
-                  Template Body * <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>(use [PLACEHOLDER] for fields to fill)</span>
-                </label>
-                <textarea
-                  className="w-full px-3 py-2 rounded-lg text-sm focus:outline-none font-mono resize-y"
-                  style={{ background: 'var(--bg-overlay)', border: '1px solid var(--border)', color: 'var(--text-primary)', minHeight: '240px' }}
-                  placeholder={`[Date]\n\nTo,\n[Recipient Name]\n[Designation]\n[Organisation]\n[Address]\n\nDear [Sir/Madam],\n\nSubject: [Subject Line]\n\n[Opening paragraph...]\n\n[Body paragraphs...]\n\n[Closing paragraph...]\n\nYours sincerely,\n[Your Name]\n[Designation]\n[Contact Details]`}
-                  value={form.body}
-                  onChange={e => setForm(f => ({ ...f, body: e.target.value }))}
-                />
-              </div>
+
+            {/* Tab switcher */}
+            <div className="flex border-b flex-shrink-0" style={{ borderColor: 'var(--border-subtle)' }}>
+              {(['details', 'letterhead'] as const).map(tab => (
+                <button key={tab} onClick={() => setActiveTab(tab)}
+                  className="px-5 py-2.5 text-sm font-medium capitalize transition-colors"
+                  style={{
+                    color: activeTab === tab ? 'var(--accent)' : 'var(--text-muted)',
+                    borderBottom: activeTab === tab ? '2px solid var(--accent)' : '2px solid transparent',
+                  }}>
+                  {tab === 'details' ? 'Details & Body' : 'Letterhead'}
+                </button>
+              ))}
             </div>
-            <div className="flex gap-3 px-5 py-4 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+
+            <div className="flex-1 overflow-y-auto">
+              {activeTab === 'details' && (
+                <div className="p-5 space-y-4">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-xs font-medium block mb-1" style={{ color: 'var(--text-muted)' }}>Template Name *</label>
+                      <input
+                        className="w-full px-3 py-2 rounded-lg text-sm focus:outline-none"
+                        style={{ background: 'var(--bg-overlay)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+                        placeholder="e.g. DGDE Official Letter"
+                        value={form.name}
+                        onChange={e => setForm(f => ({ ...f, name: e.target.value }))}
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-medium block mb-1" style={{ color: 'var(--text-muted)' }}>Category *</label>
+                      <input
+                        className="w-full px-3 py-2 rounded-lg text-sm focus:outline-none"
+                        style={{ background: 'var(--bg-overlay)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+                        placeholder="e.g. Government / Official"
+                        value={form.category}
+                        onChange={e => setForm(f => ({ ...f, category: e.target.value }))}
+                        list="cat-suggest"
+                      />
+                      <datalist id="cat-suggest">
+                        {categories.map(c => <option key={c} value={c} />)}
+                      </datalist>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="text-xs font-medium block mb-1" style={{ color: 'var(--text-muted)' }}>Description (shown to users)</label>
+                    <input
+                      className="w-full px-3 py-2 rounded-lg text-sm focus:outline-none"
+                      style={{ background: 'var(--bg-overlay)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+                      placeholder="Brief description of what this template is for"
+                      value={form.description}
+                      onChange={e => setForm(f => ({ ...f, description: e.target.value }))}
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-medium block mb-1" style={{ color: 'var(--text-muted)' }}>
+                      Template Body * <span style={{ fontWeight: 400 }}>(use [PLACEHOLDER] for fields the AI fills)</span>
+                    </label>
+                    <textarea
+                      className="w-full px-3 py-2 rounded-lg text-sm focus:outline-none font-mono resize-y"
+                      style={{ background: 'var(--bg-overlay)', border: '1px solid var(--border)', color: 'var(--text-primary)', minHeight: '260px' }}
+                      placeholder={`File No: [FILE_NUMBER]                    By Email/Post\n\n                              Date: [DATE]\n\nTo,\n    [RECIPIENT_DESIGNATION],\n    [ORGANISATION],\n    [LOCATION] .\n\nSubject: [SUBJECT_LINE]\n\n        [LETTER_BODY_CONTENT]\n\n                             ([SIGNATORY_NAME])\n                   [SIGNATORY_DESIGNATION]\n                             Raksha Sampada\n\nCopy to:\n[COPY_TO_LIST]`}
+                      value={form.body}
+                      onChange={e => setForm(f => ({ ...f, body: e.target.value }))}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {activeTab === 'letterhead' && (
+                <div className="p-5 space-y-5">
+                  {/* Logo upload — only available after template is saved */}
+                  {editing ? (
+                    <>
+                      <div>
+                        <label className="text-xs font-semibold uppercase tracking-wide block mb-3"
+                          style={{ color: 'var(--text-muted)' }}>Header Logos</label>
+                        <div className="flex justify-around items-start p-4 rounded-xl border"
+                          style={{ background: 'var(--bg-overlay)', borderColor: 'var(--border-subtle)' }}>
+                          {(['left', 'center', 'right'] as LogoPosition[]).map(pos => (
+                            <LogoUploadSlot
+                              key={pos}
+                              templateId={editing.id}
+                              position={pos}
+                              hasLogo={!!(editingFresh?.[`has_logo_${pos}` as keyof LetterTemplateItem])}
+                              label={{ left: 'Left Logo', center: 'Centre Logo', right: 'Right Logo' }[pos]}
+                              onUploaded={() => { qc.invalidateQueries('admin-letter-templates'); refetch() }}
+                            />
+                          ))}
+                        </div>
+                        <p className="text-xs mt-2" style={{ color: 'var(--text-muted)' }}>
+                          PNG / JPG / GIF / WEBP · Max recommended height 60 px · 3 logos (left, centre, right)
+                        </p>
+                      </div>
+
+                      {/* Live letterhead preview */}
+                      {(editingFresh?.has_logo_left || editingFresh?.has_logo_center || editingFresh?.has_logo_right || form.org_header) && (
+                        <div>
+                          <label className="text-xs font-semibold uppercase tracking-wide block mb-2"
+                            style={{ color: 'var(--text-muted)' }}>Preview</label>
+                          <div className="rounded-lg border p-4 bg-white">
+                            <div className="flex justify-between items-center">
+                              {(['left', 'center', 'right'] as LogoPosition[]).map(pos => {
+                                const has = !!(editingFresh?.[`has_logo_${pos}` as keyof LetterTemplateItem])
+                                return (
+                                  <div key={pos} className={`flex-1 flex ${pos === 'left' ? 'justify-start' : pos === 'right' ? 'justify-end' : 'justify-center'}`}>
+                                    {has && (
+                                      <img
+                                        src={`${import.meta.env.VITE_API_URL || ''}/letter-assist/templates/${editing.id}/logo/${pos}?t=${Date.now()}`}
+                                        alt={pos} className="h-14 object-contain"
+                                      />
+                                    )}
+                                  </div>
+                                )
+                              })}
+                            </div>
+                            {form.org_header && (
+                              <div className="mt-2 text-center border-t pt-2" style={{ borderColor: '#aaa' }}>
+                                {form.org_header.split('\n').map((l, i) => (
+                                  <p key={i} className="text-[9px] leading-snug text-gray-700">{l}</p>
+                                ))}
+                              </div>
+                            )}
+                            <div className="mt-2 border-t" style={{ borderColor: '#333' }} />
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <div className="rounded-xl p-6 text-center"
+                      style={{ background: 'var(--bg-overlay)', border: '1px dashed var(--border)' }}>
+                      <Upload size={20} className="mx-auto mb-2" style={{ color: 'var(--text-muted)' }} />
+                      <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>Save the template first</p>
+                      <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
+                        Create the template then re-open it to upload logos.
+                      </p>
+                    </div>
+                  )}
+
+                  {/* Org header text */}
+                  <div>
+                    <label className="text-xs font-semibold uppercase tracking-wide block mb-1"
+                      style={{ color: 'var(--text-muted)' }}>Organisation Header Text</label>
+                    <p className="text-xs mb-2" style={{ color: 'var(--text-muted)' }}>
+                      Bilingual organisation name, address, phone and email — displayed centred below the logos.
+                    </p>
+                    <textarea
+                      className="w-full px-3 py-2 rounded-lg text-sm focus:outline-none font-mono resize-y"
+                      style={{ background: 'var(--bg-overlay)', border: '1px solid var(--border)', color: 'var(--text-primary)', minHeight: '140px' }}
+                      placeholder={`भारत सरकार, रक्षा मंत्रालय,/ Govt. of India, Ministry of Defence\nमहानिदेशालय रक्षा सम्पदा,/ Directorate General, Defence Estates\nरक्षा सम्पदा भवन/ Raksha Sampada Bhawan\nउलानबटार रोड, दिल्ली कैंट – 10/ Ulaanbaatar Marg, Delhi Cantt. –10\nदूरभाष :011-25674979 │ ई-मेल: itdivision-dgde@gov.in`}
+                      value={form.org_header}
+                      onChange={e => setForm(f => ({ ...f, org_header: e.target.value }))}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex gap-3 px-5 py-4 border-t flex-shrink-0" style={{ borderColor: 'var(--border-subtle)' }}>
               <button onClick={() => { setShowForm(false); setEditing(null) }}
                 className="flex-1 px-4 py-2 rounded-lg text-sm border"
                 style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}>
-                Cancel
+                {editing ? 'Close' : 'Cancel'}
               </button>
               <button onClick={() => saveMutation.mutate()}
                 disabled={saveMutation.isLoading}
@@ -2364,6 +2751,7 @@ export default function AdminPage() {
             ['branding', Settings, 'Branding & Security'],
             ['knowledge_gaps', AlertCircle, 'Knowledge Gaps'],
             ['letter_templates', Mail, 'Letter Templates'],
+            ['feature_access', ToggleRight, 'Feature Access'],
           ] as const).filter(([tab]) => allowedTabs.includes(tab as AdminTab)).map(([tab, Icon, label]) => (
             <button
               key={tab}
@@ -2397,6 +2785,9 @@ export default function AdminPage() {
 
       {/* Letter Templates tab */}
       {activeTab === 'letter_templates' && <LetterTemplatesPanel />}
+
+      {/* Feature Access tab */}
+      {activeTab === 'feature_access' && <FeatureAccessPanel />}
 
       {/* User table */}
       {activeTab === 'users' && (

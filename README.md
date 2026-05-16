@@ -138,7 +138,7 @@ Upload (any file type)
     │  Backend: Ollama | vLLM | AnythingLLM (Admin → AI Backends)
     │
     ▼  Stage 5 — Chunk → Embed → pgvector Store
-       SentenceSplitter (chunk size and overlap auto-tuned per model)
+       SentenceSplitter (chunk size and overlap DB-configured per embedding model)
        Embedding via configured embedding backend (Ollama / vLLM / AnythingLLM)
        PostgreSQL INSERT … ON CONFLICT DO UPDATE
 ```
@@ -181,8 +181,8 @@ Upload (any file type)
 | Search | pgvector ANN + BM25 + cross-encoder rerank (ms-marco / Jina / mxbai) |
 | Auth | JWT (access 60 min + refresh 7 days, session extension × 4); email-or-username login |
 | RBAC | Four-tier: Admin / Division Admin / User / Viewer — division-scoped document and user management |
-| Letter drafting | LetterAssist — persistent AI writing sessions with attachment context |
-| Document generation | DocGen — prompt → PDF / DOCX / DOCX / XLSX / PPTX with tone, language, length, outline-first, section regen, multi-doc RAG, and pin history |
+| Letter drafting | LetterAssist — persistent AI writing sessions, admin-managed templates, intent-driven template picker |
+| Document generation | DocGen — prompt → PDF / DOCX / XLSX / PPTX with tone, language, length, outline-first, section regen, multi-doc RAG, and pin history |
 | Text correction | Text Corrector — OCR + optional LLM correction → searchable PDF / DOCX / TXT |
 | Document versioning | Version snapshots per document; view full version history |
 | Document expiry | Set expiry dates per document; admin list of expired documents |
@@ -476,7 +476,7 @@ docker compose exec backend python -m app.bootstrap
 |---------|-----|-------|
 | Web App | http://localhost | Main application |
 | Chat | http://localhost/chat | RAG document chat |
-| LetterAssist | http://localhost/letter-assist | AI letter drafting |
+| LetterAssist | http://localhost/letter-assist | AI letter drafting with template support |
 | Doc Generator | http://localhost/doc-gen | Prompt → PDF/DOCX/XLSX/PPTX |
 | Text Corrector | http://localhost/text-corrector | OCR + LLM correction |
 | Documents | http://localhost/documents | Admin / Division Admin |
@@ -712,7 +712,7 @@ DocuAI supports four distinct roles with carefully scoped permissions:
 
 | Role | Access |
 |------|--------|
-| **Admin** (`admin`) | Full access to every feature — Models, AI Backends, Branding, OCR Engine, all Divisions, all Documents, all Users |
+| **Admin** (`admin`) | Full access to every feature — Models, AI Backends, Branding, OCR Engine, Letter Templates, all Divisions, all Documents, all Users |
 | **Division Admin** (`division_admin`) | Documents (own division only), Chat, LetterAssist, DocGen, Text Corrector, Web Sources, Cloud Sync, Extraction; create/manage users in own division only |
 | **User** (`user`) | Upload documents, Chat (all division data), LetterAssist, DocGen, Text Corrector, Web Sources; documents scoped to own uploads + public docs |
 | **Viewer** (`viewer`) | Read-only access to public documents and shared chat sessions; cannot upload, generate, or modify content — suitable for auditors and external stakeholders |
@@ -720,7 +720,7 @@ DocuAI supports four distinct roles with carefully scoped permissions:
 **Division Admin scoping rules:**
 - Document list and stats: restricted to documents whose `division_id` matches the admin's own division
 - User management: can create `user` or `viewer` accounts only; cannot promote to `division_admin` or `admin`
-- Admin Panel: shows User Management tab only; Divisions, OCR, AI Backends, and Branding tabs are hidden
+- Admin Panel: shows User Management tab only; Divisions, OCR, AI Backends, Branding, and Letter Templates tabs are hidden
 - Statistics dashboard: counts reflect their division only
 
 **Session management:**
@@ -732,15 +732,62 @@ Central Admins assign users to divisions when creating or editing accounts and c
 
 ### LetterAssist
 
-A dedicated AI writing assistant for drafting formal letters, memos, and correspondence:
+A dedicated AI writing assistant for drafting formal letters, memos, and professional correspondence — fully local, nothing sent online.
+
+#### Core Features
 
 - Persistent sessions with full conversation history — resume any draft at any time
-- Attach supporting documents (PDF, DOCX, TXT, etc.) as context — the LLM reads the attachment and incorporates relevant information into the letter
-- Streaming responses for a responsive writing experience
-- Session list in the sidebar with auto-generated titles
-- Archive/unarchive sessions to keep the workspace tidy
-- Uses the same configurable chat backend as RAG chat (Ollama / vLLM / AnythingLLM)
+- Attach supporting documents (PDF, DOCX, TXT, XLSX, etc.) as context — the LLM reads the attachment and incorporates relevant information into the letter
+- Streaming responses with keepalive — no "Stream interrupted" errors even for long non-English output
+- Session list in the sidebar with auto-generated titles; delete sessions to keep the workspace tidy
+- RAG context injection — when no document is attached, LetterAssist automatically searches your indexed document knowledge base for relevant information to ground the letter
+- Uses the same configurable chat backend as RAG chat (Ollama / vLLM / AnythingLLM / LocalAI / LM Studio / llama.cpp)
 - Available to all roles (admin, division_admin, user, viewer)
+
+#### Admin-Managed Letter Templates
+
+Admins can create and manage a library of reusable letter format templates stored in the database:
+
+- Go to **Admin → Letter Templates** to create, edit, preview, and delete templates
+- Each template has a **name**, **category** (e.g. "Immigration & Visa", "Employment", "Legal & Government"), an optional **description** shown to users, and a **body** — the actual letter format with `[PLACEHOLDER]` fields
+- Templates are organised by category for easy browsing
+- Changes take effect immediately — no restart needed
+
+#### Template-Driven Draft Generation
+
+When a user asks to draft a letter, the system detects the intent and presents matching templates before generating:
+
+1. User types a message like *"Prepare a formal visa application letter"*
+2. System detects the draft intent automatically
+3. A **template selection modal** appears showing all available categories and templates with descriptions and previews
+4. User selects a template — the template body is injected as the letter format; the LLM fills in the content based on the user's instructions (MODE 1: format-fill)
+5. Or user clicks **Skip — Draft from Scratch** to generate without a template (MODE 4: free composition)
+
+Templates can also be accessed explicitly from the **Templates** toolbar button — selecting a template loads its body as a draft document (shown as "Draft loaded: Template Name"), then the user describes what to fill in.
+
+#### Writing Toolkit
+
+| Tool | Description |
+|------|-------------|
+| **Template Library** | Browse and load admin-created letter templates by category |
+| **Smart Reply** | Upload a received letter → get 3 AI-generated reply starter options (Agree, Dispute, Request Info) |
+| **Key Info Extractor** | Automatically extracts names, dates, reference numbers, deadlines, amounts, and addresses from an uploaded document; click any item to insert it into your message |
+| **Tone Analyzer** | Analyzes formality (1–10 scale), sentiment, and reading grade of any assistant-generated letter; includes one-click nudge buttons to make it more or less formal |
+| **Paste & Rephrase** | Paste any text and apply quick actions: Rephrase, Fix Grammar, Make Formal, Make Concise, Expand, Summarise, Improve Tone, Translate to English |
+| **Side-by-side Diff** | After a Paste & Rephrase action, shows original vs improved text with word-level highlighting of additions and removals |
+| **Version History** | Save snapshots of assistant responses; restore any previous version back into the chat as a new message |
+| **Pin / Star** | Pin any assistant message as the "final version" — highlighted with a gold border for easy reference |
+| **Export as DOCX** | Download any assistant letter directly as a Word document with one click |
+| **Copy** | Copy any assistant response to the clipboard |
+
+#### Four Operating Modes (auto-detected)
+
+| Mode | Trigger | Behaviour |
+|------|---------|-----------|
+| **1 — Template/Format Fill** | An admin template is selected, or a letter/form structure is uploaded | Uses the document structure as the template; fills in content based on user instructions while preserving the exact format |
+| **2 — Reference Document** | A non-letter document is uploaded (report, policy, notification) | Extracts relevant facts and uses them to compose a professional letter or reply |
+| **3 — Content Correction** | User pastes text and asks to correct/improve/translate it | Applies grammar, tone, formality, and clarity improvements; returns the corrected version |
+| **4 — From-Scratch** | No document attached; user describes the letter topic | Searches indexed documents for relevant context automatically; composes using professional knowledge with `[TO BE FILLED]` placeholders for unknown specifics |
 
 ### Document Generator (DocGen)
 
@@ -750,13 +797,13 @@ Generate structured multi-page documents from a natural-language prompt:
 - **Prompt-driven generation** — describe the document type, content, and style; the LLM produces the full draft
 - **Tone selector** — five writing registers: Formal, Professional, Simple, Persuasive, Academic
 - **Length control** — Short (400–600 words), Medium (900–1 200 words), Long (2 000–3 000 words)
-- **Output language** — 16 languages including English, Arabic, French, Spanish, German, Hindi, Tamil, Mandarin Chinese, Japanese, and more
+- **Output language** — 16 languages including English, Arabic, French, Spanish, German, Hindi, Tamil, Mandarin Chinese, Japanese, and more; non-Latin scripts stream reliably without "Stream interrupted" errors
 - **Outline-first mode** — generate a structured outline first, review and edit it, then produce the full document from the refined outline
 - **Section regeneration** — in rendered-preview mode, hover any `##`-level section to regenerate it with an optional custom instruction; streamed in-place and spliced back into the document
 - **Rendered preview toggle** — switch between raw markdown (monospace) and a formatted ReactMarkdown view with table and list rendering
 - **Copy as Markdown** — copy the full generated content to the clipboard in one click
 - **Multi-document RAG context** — select specific indexed documents as source material so the LLM grounds the output in your knowledge base
-- **Expanded prompt templates** — 4 domain-specific categories per format (Business Writing, Policy & HR, Technical & Reports, Strategy for DOCX; Business Strategy, Reviews, Product & Marketing, Training for PPTX; Finance, Project Management, HR & Performance, Operations for XLSX; Guides & Manuals, Reports & Research, Forms & Assessments, Policies for PDF) with 3–4 curated starter prompts per category
+- **Expanded prompt templates** — 4 domain-specific categories per format with 3–4 curated starter prompts per category
 - **PPTX slide themes** — 6 visual themes: Executive Dark, Corporate Blue, Clean Light, Ocean Teal, Forest Green, Crimson Pro
 - **Reference document upload** — attach a PDF, DOCX, XLSX, or TXT file; the LLM generates the output directly from its contents
 - **Pin / star history** — star past generations; pinned items sort to the top of the history sidebar
@@ -859,10 +906,11 @@ Scope a chat session to a specific subset of your indexed documents:
 
 ### High-Performance Reindexing & RAG Pipeline
 
-- **Native PDF Fast Path**: PDFs with selectable text skip Stage 1 (OCR) and Stage 4 (LLM correction) entirely. A pdfminer.six pre-flight probe checks char density (≥ 300/page), word density (≥ 60/page), and garbage ratio (≤ 5%) — all three must pass. Digital PDFs index significantly faster with no OCR overhead.
+- **Native PDF Fast Path**: PDFs with selectable text skip Stage 1 (OCR) and Stage 4 (LLM correction) entirely. A pdfminer.six pre-flight probe checks char density (≥ 300/page), word density (≥ 60/page), and garbage ratio (≤ 5%) — all three must pass.
+- **DB-configured context sizes**: Embedding model context length (`embed_context_length`) and reranker context length (`reranker_context_length`) are stored in the database and auto-populated when the model is changed in Admin — no hardcoded values. Chunk size is validated against the embedding model's context window automatically.
 - **Memory-Safe GPU Reindexing**: Uses Celery task isolation, manual garbage collection, and aggressive caching to prevent VRAM exhaustion and OOM crashes during heavy document indexing.
 - **Accurate Retrieval**: Hybrid vector + BM25 search with cross-encoder reranking ensures high-quality, relevant context injection for RAG interactions.
-- **Multilingual Embeddings**: Embedding retry-with-halving handles Indian and CJK scripts where character-to-token ratios are lower than Latin text — automatically retries with progressively shorter text on Ollama context-length errors.
+- **Multilingual Embeddings**: Embedding retry-with-halving handles Indian and CJK scripts where character-to-token ratios are lower than Latin text — automatically retries with progressively shorter text on Ollama context-length errors. The initial truncation ratio is script-aware (0.5× for CJK/Indic, 2.0× for short contexts, 2.5× for long contexts) to avoid overflow on the first attempt.
 - **Flexible Reranker**: Swap the cross-encoder model via `RERANKER_MODEL` env var. Tested with `ms-marco-MiniLM-L-6-v2`, `jinaai/jina-reranker-v2-base-multilingual`, and `mixedbread-ai/mxbai-rerank-large-v1`. Degrades gracefully to RRF order if the model fails to load.
 
 ### OCR Engine Selection
@@ -887,6 +935,15 @@ An optional LLM pass that fixes common OCR character errors (0↔O, 1↔l, rn↔
 - Skipped automatically for documents exceeding `LLM_CORRECTION_MAX_CHARS` (default: ~20 pages)
 - Backend: configured independently in **Admin → AI Backends → OCR Correction**
 - Also applied when saving manual chunk edits (if enabled)
+
+### SSE Streaming Reliability
+
+All three streaming endpoints (Chat, DocGen, LetterAssist) use a hardened SSE pattern:
+
+- A top-level `try/except` wraps the entire generator body — any unhandled exception yields a well-formed `{"type":"error"}` event instead of resetting the TCP connection
+- `done` is always emitted unconditionally at the very end, even after an error — the browser never sees "Stream interrupted — the server may have closed the connection"
+- DB history persistence is isolated in a separate `async with AsyncSessionLocal()` block after `done` is sent, so a commit failure cannot corrupt the client-visible stream
+- Error events use `ensure_ascii=True` serialisation — safe for all Unicode content including Tamil, Arabic, and CJK scripts
 
 ### API Gateway Protection
 
@@ -1075,36 +1132,37 @@ DocuAI/
 │       ├── core/
 │       │   ├── config.py            Settings (reads .env)
 │       │   ├── database.py          Async SQLAlchemy
-│       │   ├── runtime_config.py    30s-cached DB reader (backends, models, OCR engine)
+│       │   ├── runtime_config.py    30s-cached DB reader (backends, models, OCR engine, context sizes)
 │       │   ├── redis_client.py      Redis connection + JTI blocklist
 │       │   └── security.py         JWT + bcrypt + session extension logic
 │       ├── models/
 │       │   ├── user.py              User + UserRole (admin / division_admin / user / viewer)
 │       │   ├── document.py          Document + Chat + Division + Category models
-│       │   ├── settings.py          AppSettings (branding, OCR engine, AI backends, text corrector)
-│       │   ├── letter.py            LetterSession + LetterMessage
+│       │   ├── settings.py          AppSettings (branding, OCR engine, AI backends, context lengths)
+│       │   ├── letter.py            LetterSession + LetterMessage + LetterTemplate
 │       │   ├── doc_gen.py           DocGenHistory
 │       │   └── text_correction.py   TextCorrectionJob (metadata only — no content)
 │       ├── api/
+│       │   ├── _sse.py              Shared SSE helper — err_event() used by all streaming endpoints
 │       │   ├── auth.py              Login, logout, extend-session, /me
 │       │   ├── documents.py         Upload, list, delete, reindex, chunk edit, versioning, expiry, access control
 │       │   ├── chat.py              Streaming RAG chat + sessions + history search + knowledge gaps
 │       │   ├── divisions.py         Divisions + categories + subcategories
 │       │   ├── users.py             Profile + self-service password change
 │       │   ├── admin.py             Admin CRUD — users (division-scoped), divisions, categories; stats
-│       │   ├── settings.py          Branding + OCR engine + AI backend + text corrector backend
-│       │   ├── letter_assist.py     LetterAssist sessions + streaming drafting + attachment upload
+│       │   ├── settings.py          Branding + OCR engine + AI backends + context length overrides
+│       │   ├── letter_assist.py     LetterAssist — sessions, streaming, templates CRUD, rephrase, smart reply, tone
 │       │   ├── doc_gen.py           DocGen — stream, outline, regen-section, pin, history (PDF/DOCX/XLSX/PPTX)
 │       │   └── text_corrector.py    Text Corrector upload, job tracking, multi-format download
 │       └── services/
 │           ├── document_processor.py  5-stage pipeline + Stage 4 LLM correction
 │           ├── ocr_client.py          HTTP client for all OCR microservices
 │           ├── extractor.py           Per-format text extractors
-│           ├── embedding.py           Embedding client (Ollama / vLLM / AnythingLLM)
+│           ├── embedding.py           Embedding client — script-aware truncation, retry-with-halving
 │           ├── vector_store.py        pgvector layer (chunk store + update + search)
 │           ├── pdf_service.py         Indexing entry + hybrid search
 │           ├── web_search.py          Web chunk indexing + search
-│           ├── ai_service.py          RAG stream — query rewrite + chat
+│           ├── ai_service.py          RAG stream — query rewrite + chat; context length catalogue
 │           └── text_correction_service.py  OCR extract + optional LLM correct + PDF/DOCX/TXT export
 │
 └── frontend/
@@ -1116,19 +1174,19 @@ DocuAI/
         │   ├── themeStore.ts
         │   └── settingsStore.ts      App settings + AI backend state
         ├── services/
-        │   └── api.ts                Axios client + 401 interceptor; all API modules
+        │   └── api.ts                Axios client + 401 interceptor; all API modules incl. letter templates
         ├── components/
         │   ├── layout/
-        │   │   └── AppLayout.tsx     Sidebar nav — role-aware visibility (Models hidden from Div Admin)
+        │   │   └── AppLayout.tsx     Sidebar nav — role-aware visibility
         │   └── SessionTimeoutManager.tsx  Warning modal + extend-session
         └── pages/
             ├── LoginPage.tsx
             ├── DocumentsPage.tsx     Upload, chunk viewer + inline editor, versioning, expiry, access control
             ├── ChatPage.tsx          Scoped RAG chat; inline citations, history search, multi-doc mode
-            ├── LetterAssistPage.tsx  AI letter drafting with attachment context
+            ├── LetterAssistPage.tsx  Full letter toolkit — templates, smart reply, rephrase, tone, diff, versions
             ├── DocGenPage.tsx        DocGen — format/tone/length/language/outline/regen/pin/multi-doc RAG
             ├── TextCorrectorPage.tsx OCR + LLM correction → searchable output download
-            └── AdminPage.tsx         Central Admin: all tabs incl. Knowledge Gaps; Division Admin: Users only
+            └── AdminPage.tsx         Central Admin: all tabs incl. Letter Templates; Division Admin: Users only
 ```
 
 ---
@@ -1188,6 +1246,10 @@ docker exec -it docuai_postgres psql -U docuai -d docuai \
 docker exec -it docuai_postgres psql -U docuai -d docuai \
   -c "SELECT chat_backend, embedding_backend, correction_backend, llm_correction_enabled FROM app_settings WHERE id = 1;"
 
+# Check embedding and reranker context lengths
+docker exec -it docuai_postgres psql -U docuai -d docuai \
+  -c "SELECT embedding_model, embed_context_length, reranker_model, reranker_context_length FROM app_settings WHERE id = 1;"
+
 # Check active OCR engine
 docker exec -it docuai_postgres psql -U docuai -d docuai \
   -c "SELECT ocr_engine FROM app_settings WHERE id = 1;"
@@ -1199,6 +1261,10 @@ docker exec -it docuai_postgres psql -U docuai -d docuai \
 # Check Text Corrector jobs
 docker exec -it docuai_postgres psql -U docuai -d docuai \
   -c "SELECT id, original_filename, status, llm_correction_applied, created_at FROM text_correction_jobs ORDER BY created_at DESC LIMIT 20;"
+
+# List letter templates
+docker exec -it docuai_postgres psql -U docuai -d docuai \
+  -c "SELECT id, name, category, is_active FROM letter_templates ORDER BY category, name;"
 
 # List users by role and division
 docker exec -it docuai_postgres psql -U docuai -d docuai \
@@ -1301,10 +1367,15 @@ cp data/postgres.enc /backup/postgres-$(date +%Y%m%d).enc
 | Division Admin redirected to /chat instead of /dashboard | User's `role` field must be exactly `division_admin` — check DB: `SELECT username, role FROM users;` |
 | Viewer can see upload button | Frontend RBAC guard checks `role === 'viewer'` — ensure the user's role in DB is exactly `viewer` |
 | Division Admin sees documents from other divisions | Backend `_doc_access_filter` applies `WHERE division_id = ...` — ensure the user has a `division_id` set in the DB |
-| LetterAssist sessions not saving | Check that `letter_sessions` and `letter_messages` tables exist — they are created automatically on startup |
+| LetterAssist sessions not saving | Check that `letter_sessions`, `letter_messages`, and `letter_templates` tables exist — all created automatically on startup |
+| LetterAssist "Stream interrupted" for non-English | Fixed in current version — `done` event is always sent regardless of output language or encoding |
+| LetterAssist template picker not appearing | Admin must create at least one template in **Admin → Letter Templates** for intent detection to trigger |
+| LetterAssist template not showing in picker | Template may be inactive — check `is_active = true` in the `letter_templates` table |
+| Letter template body not injected | Ensure `template_id` is sent in the stream request and the template `is_active = true` |
 | DocGen download returns 404 | The generated file path may have been cleaned up — regenerate from the history entry |
 | DocGen outline returns empty | Ensure the model supports long-form generation; try a shorter prompt or switch to a larger model |
 | DocGen section regeneration has no effect | Section heading must match exactly — rendered view parses `## Heading` markers; ensure the original generation used `##`-level headings |
+| DocGen "Stream interrupted" for non-English output | Fixed in current version — all streaming endpoints emit `done` unconditionally; ensure you are on the latest build |
 | Document version snapshot not appearing | Ensure `document_versions` table exists — created automatically on startup via `CREATE TABLE IF NOT EXISTS` |
 | Per-document access changes not enforced | Access control is enforced by `_doc_access_filter` in `documents.py` — check that the `document_access` table was created on startup |
 | Knowledge gaps not appearing in admin | Low-score queries are only logged when `result_count == 0` or `max_score < threshold`; try a query that returns no results |
@@ -1316,7 +1387,9 @@ cp data/postgres.enc /backup/postgres-$(date +%Y%m%d).enc
 | Rate limit 429 on login | > 5 login attempts/min per IP — wait 1 min or adjust `login_zone` in `nginx.conf.template` |
 | DNS failure during build | Add `{"dns":["8.8.8.8","8.8.4.4"]}` to `/etc/docker/daemon.json` and restart Docker |
 | Packages re-downloading every build | Use `./build.sh` (BuildKit cache) instead of `docker compose build` |
-| Ollama 500 "context length exceeded" on Indian/CJK text | Expected — embedding retries with half the text up to 4 times automatically. If all retries fail, the chunk is too large; reduce `CHUNK_SIZE` |
+| Ollama 500 "context length exceeded" on Indian/CJK text | Expected — embedding retries with half the text up to 4 times automatically. If all retries fail, the chunk is too large; reduce chunk size in Admin → Settings |
+| Embedding context length wrong for model | Go to **Admin → Settings** → change the embedding model and save — `embed_context_length` is auto-populated from the model catalogue; override manually if needed |
+| Reranker `max_length` wrong | Go to **Admin → Settings** → change the reranker model and save — `reranker_context_length` is auto-populated; override manually if needed |
 | Reranker fails to load (`jina-ai/…` not found) | Correct org name is `jinaai/` (no hyphen): `jinaai/jina-reranker-v2-base-multilingual`. Falls back to RRF order automatically |
 | `No module named 'einops'` in worker | Jina reranker requires einops — rebuild worker: `./build.sh worker` |
 | Login 401 for existing users | Users can log in with email or username. Ensure the password hasn't expired (Admin → Branding & Security) |

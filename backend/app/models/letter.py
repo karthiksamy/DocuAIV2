@@ -17,6 +17,11 @@ class LetterTemplate(Base):
     created_by  = Column(Integer, ForeignKey("users.id"), nullable=False)
     created_at  = Column(DateTime(timezone=True), server_default=func.now())
     updated_at  = Column(DateTime(timezone=True), onupdate=func.now())
+    # Letterhead fields
+    logo_left   = Column(String(500), nullable=True)   # absolute file path
+    logo_center = Column(String(500), nullable=True)
+    logo_right  = Column(String(500), nullable=True)
+    org_header  = Column(Text, nullable=True)           # bilingual org name + address block
 
     creator = relationship("User", backref="letter_templates")
 

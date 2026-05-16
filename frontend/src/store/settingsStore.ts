@@ -44,6 +44,10 @@ const DEFAULTS: AppSettings = {
   text_correction_model: null,
   text_correction_host: null,
   text_correction_api_key: null,
+  letter_assist_for_user: true,
+  letter_assist_for_viewer: true,
+  doc_gen_for_user: true,
+  doc_gen_for_viewer: true,
 }
 
 interface SettingsState {

@@ -156,6 +156,7 @@ class LetterTemplateCreate(BaseModel):
     category: str
     description: Optional[str] = None
     body: str
+    org_header: Optional[str] = None
 
 
 class LetterTemplateUpdate(BaseModel):
@@ -164,6 +165,7 @@ class LetterTemplateUpdate(BaseModel):
     description: Optional[str] = None
     body: Optional[str] = None
     is_active: Optional[bool] = None
+    org_header: Optional[str] = None
 
 
 class LetterTemplateResponse(BaseModel):
@@ -172,9 +174,14 @@ class LetterTemplateResponse(BaseModel):
     category: str
     description: Optional[str]
     body: str
+    org_header: Optional[str]
     is_active: bool
     created_by: int
     created_at: datetime
+    # logo presence flags (actual bytes served via /logo/{position})
+    has_logo_left: bool = False
+    has_logo_center: bool = False
+    has_logo_right: bool = False
 
     class Config:
         from_attributes = True
@@ -512,7 +519,7 @@ async def list_templates(
         .where(LetterTemplate.is_active == True)
         .order_by(LetterTemplate.category, LetterTemplate.name)
     )
-    return result.scalars().all()
+    return [_tpl_response(t) for t in result.scalars().all()]
 
 
 @router.post("/templates", response_model=LetterTemplateResponse, status_code=201)
@@ -528,12 +535,13 @@ async def create_template(
         category=data.category.strip(),
         description=data.description,
         body=data.body.strip(),
+        org_header=data.org_header,
         created_by=current_user.id,
     )
     db.add(tpl)
     await db.commit()
     await db.refresh(tpl)
-    return tpl
+    return _tpl_response(tpl)
 
 
 @router.put("/templates/{template_id}", response_model=LetterTemplateResponse)
@@ -557,9 +565,11 @@ async def update_template(
         tpl.body = data.body.strip()
     if data.is_active is not None:
         tpl.is_active = data.is_active
+    if data.org_header is not None:
+        tpl.org_header = data.org_header
     await db.commit()
     await db.refresh(tpl)
-    return tpl
+    return _tpl_response(tpl)
 
 
 @router.delete("/templates/{template_id}", status_code=204)
@@ -574,6 +584,161 @@ async def delete_template(
         raise HTTPException(404, "Template not found")
     tpl.is_active = False
     await db.commit()
+
+
+# ── Logo upload / serve ───────────────────────────────────────────────────────
+
+import os as _os
+_LOGO_DIR = _os.path.join(str(settings.UPLOAD_DIR), "letter_logos")
+
+_ALLOWED_IMG = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
+_MIME_MAP = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+             ".gif": "image/gif", ".webp": "image/webp"}
+
+
+def _tpl_response(tpl: LetterTemplate) -> LetterTemplateResponse:
+    from pathlib import Path as _P
+    return LetterTemplateResponse(
+        id=tpl.id,
+        name=tpl.name,
+        category=tpl.category,
+        description=tpl.description,
+        body=tpl.body,
+        org_header=tpl.org_header,
+        is_active=tpl.is_active,
+        created_by=tpl.created_by,
+        created_at=tpl.created_at,
+        has_logo_left=bool(tpl.logo_left and _P(tpl.logo_left).exists()),
+        has_logo_center=bool(tpl.logo_center and _P(tpl.logo_center).exists()),
+        has_logo_right=bool(tpl.logo_right and _P(tpl.logo_right).exists()),
+    )
+
+
+@router.post("/templates/{template_id}/logo/{position}", response_model=LetterTemplateResponse)
+async def upload_template_logo(
+    template_id: int,
+    position: str,
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(get_current_admin),
+):
+    """Upload a logo image for a letter template header (position: left | center | right)."""
+    if position not in ("left", "center", "right"):
+        raise HTTPException(400, "position must be left, center, or right")
+    result = await db.execute(select(LetterTemplate).where(LetterTemplate.id == template_id))
+    tpl = result.scalar_one_or_none()
+    if not tpl:
+        raise HTTPException(404, "Template not found")
+
+    from pathlib import Path as _P
+    ext = _P(file.filename or "").suffix.lower()
+    if ext not in _ALLOWED_IMG:
+        raise HTTPException(400, "Only PNG / JPG / GIF / WEBP images are allowed")
+
+    _os.makedirs(_LOGO_DIR, exist_ok=True)
+    fname = f"tpl_{template_id}_{position}{ext}"
+    fpath = _os.path.join(_LOGO_DIR, fname)
+    data = await file.read()
+    with open(fpath, "wb") as fh:
+        fh.write(data)
+
+    setattr(tpl, f"logo_{position}", fpath)
+    await db.commit()
+    await db.refresh(tpl)
+    return _tpl_response(tpl)
+
+
+@router.delete("/templates/{template_id}/logo/{position}", response_model=LetterTemplateResponse)
+async def delete_template_logo(
+    template_id: int,
+    position: str,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(get_current_admin),
+):
+    if position not in ("left", "center", "right"):
+        raise HTTPException(400, "position must be left, center, or right")
+    result = await db.execute(select(LetterTemplate).where(LetterTemplate.id == template_id))
+    tpl = result.scalar_one_or_none()
+    if not tpl:
+        raise HTTPException(404, "Template not found")
+    fpath = getattr(tpl, f"logo_{position}", None)
+    if fpath and _os.path.exists(fpath):
+        _os.remove(fpath)
+    setattr(tpl, f"logo_{position}", None)
+    await db.commit()
+    await db.refresh(tpl)
+    return _tpl_response(tpl)
+
+
+@router.get("/templates/{template_id}/logo/{position}")
+async def get_template_logo(
+    template_id: int,
+    position: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Serve a template logo image."""
+    if position not in ("left", "center", "right"):
+        raise HTTPException(400, "position must be left, center, or right")
+    result = await db.execute(select(LetterTemplate).where(LetterTemplate.id == template_id))
+    tpl = result.scalar_one_or_none()
+    if not tpl:
+        raise HTTPException(404)
+    fpath = getattr(tpl, f"logo_{position}", None)
+    if not fpath or not _os.path.exists(fpath):
+        raise HTTPException(404, "Logo not found")
+    from pathlib import Path as _P
+    from fastapi.responses import FileResponse
+    mime = _MIME_MAP.get(_P(fpath).suffix.lower(), "image/png")
+    return FileResponse(fpath, media_type=mime)
+
+
+# ── Letterhead DOCX export ────────────────────────────────────────────────────
+
+class LetterExportRequest(BaseModel):
+    content: str
+    template_id: Optional[int] = None
+    title: Optional[str] = "Letter"
+
+
+@router.post("/export-docx")
+async def export_letter_docx(
+    req: LetterExportRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Generate a letterhead DOCX using the template's logos and org header."""
+    from fastapi.responses import Response as _Response
+    from app.services.letter_docx import generate_letter_docx
+
+    tpl = None
+    if req.template_id:
+        result = await db.execute(
+            select(LetterTemplate).where(
+                LetterTemplate.id == req.template_id,
+                LetterTemplate.is_active == True,
+            )
+        )
+        tpl = result.scalar_one_or_none()
+
+    docx_bytes = generate_letter_docx(
+        content=req.content,
+        logo_left=tpl.logo_left if tpl else None,
+        logo_center=tpl.logo_center if tpl else None,
+        logo_right=tpl.logo_right if tpl else None,
+        org_header=tpl.org_header if tpl else None,
+        title=req.title or "Letter",
+    )
+    safe_title = (req.title or "letter").replace(" ", "_")
+    return _Response(
+        content=docx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={
+            "Content-Disposition": f'attachment; filename="{safe_title}.docx"',
+            "Content-Length": str(len(docx_bytes)),
+            "X-Filename": f"{safe_title}.docx",
+        },
+    )
 
 
 @router.post("/stream")

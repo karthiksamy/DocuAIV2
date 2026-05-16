@@ -71,4 +71,10 @@ class AppSettings(Base):
     text_correction_host = Column(String(500), nullable=True)
     text_correction_api_key = Column(String(500), nullable=True)
 
+    # ── Feature access per role (user / viewer) ───────────────────────────────
+    letter_assist_for_user   = Column(Boolean, nullable=False, default=True)
+    letter_assist_for_viewer = Column(Boolean, nullable=False, default=True)
+    doc_gen_for_user         = Column(Boolean, nullable=False, default=True)
+    doc_gen_for_viewer       = Column(Boolean, nullable=False, default=True)
+
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())

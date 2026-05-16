@@ -91,6 +91,11 @@ class AppSettingsResponse(BaseModel):
     text_correction_model: Optional[str] = None
     text_correction_host: Optional[str] = None
     text_correction_api_key: Optional[str] = None
+    # Feature access per role
+    letter_assist_for_user: bool = True
+    letter_assist_for_viewer: bool = True
+    doc_gen_for_user: bool = True
+    doc_gen_for_viewer: bool = True
 
     class Config:
         from_attributes = True
@@ -145,6 +150,11 @@ class UpdateSettingsRequest(BaseModel):
     text_correction_model: Optional[str] = None
     text_correction_host: Optional[str] = None
     text_correction_api_key: Optional[str] = None
+    # Feature access per role
+    letter_assist_for_user: Optional[bool] = None
+    letter_assist_for_viewer: Optional[bool] = None
+    doc_gen_for_user: Optional[bool] = None
+    doc_gen_for_viewer: Optional[bool] = None
 
 
 async def _get_or_create_settings(db: AsyncSession) -> AppSettings:
@@ -206,6 +216,11 @@ def _format_settings_response(s: AppSettings) -> dict:
         "text_correction_model":      runtime_cfg.text_correction_model or None,
         "text_correction_host":       runtime_cfg.text_correction_host or None,
         "text_correction_api_key":    s.text_correction_api_key,
+        # Feature access per role
+        "letter_assist_for_user":     s.letter_assist_for_user   if s.letter_assist_for_user   is not None else True,
+        "letter_assist_for_viewer":   s.letter_assist_for_viewer if s.letter_assist_for_viewer is not None else True,
+        "doc_gen_for_user":           s.doc_gen_for_user         if s.doc_gen_for_user         is not None else True,
+        "doc_gen_for_viewer":         s.doc_gen_for_viewer       if s.doc_gen_for_viewer       is not None else True,
     }
 
 
@@ -399,6 +414,16 @@ async def update_settings(
         s.text_correction_host = data.text_correction_host.strip() or None
     if data.text_correction_api_key is not None:
         s.text_correction_api_key = data.text_correction_api_key.strip() or None
+
+    # Feature access per role
+    if data.letter_assist_for_user is not None:
+        s.letter_assist_for_user = data.letter_assist_for_user
+    if data.letter_assist_for_viewer is not None:
+        s.letter_assist_for_viewer = data.letter_assist_for_viewer
+    if data.doc_gen_for_user is not None:
+        s.doc_gen_for_user = data.doc_gen_for_user
+    if data.doc_gen_for_viewer is not None:
+        s.doc_gen_for_viewer = data.doc_gen_for_viewer
 
     s.updated_at = datetime.now(timezone.utc)
     await db.commit()

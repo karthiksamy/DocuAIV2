@@ -3,6 +3,17 @@ import { Routes, Route, Navigate } from 'react-router-dom'
 import { useAuthStore } from './store/authStore'
 import { useSettingsStore } from './store/settingsStore'
 import { settingsApi } from './services/api'
+
+function FeatureRoute({ children, settingKey }: { children: React.ReactNode; settingKey: 'letter_assist' | 'doc_gen' }) {
+  const user = useAuthStore((s) => s.user)
+  const { settings } = useSettingsStore()
+  const role = user?.role ?? 'viewer'
+  const isAdminLike = role === 'admin' || role === 'division_admin'
+  const enabled = isAdminLike
+    || (role === 'user'   && settings[`${settingKey}_for_user`   as keyof typeof settings] as boolean)
+    || (role === 'viewer' && settings[`${settingKey}_for_viewer` as keyof typeof settings] as boolean)
+  return enabled ? <>{children}</> : <Navigate to="/chat" replace />
+}
 import LoginPage from './pages/LoginPage'
 import DashboardPage from './pages/DashboardPage'
 import DocumentsPage from './pages/DocumentsPage'
@@ -46,6 +57,7 @@ function RootRedirect() {
   const isAdminLike = user?.role === 'admin' || user?.role === 'division_admin'
   return <Navigate to={isAdminLike ? '/dashboard' : '/chat'} replace />
 }
+
 
 export default function App() {
   const { setPublicSettings, setSettings } = useSettingsStore()
@@ -107,9 +119,9 @@ export default function App() {
           <Route path="/extraction" element={<AdminOnlyRoute><ExtractionPage /></AdminOnlyRoute>} />
           <Route path="chat" element={<ChatPage />} />
           <Route path="chat/:sessionId" element={<ChatPage />} />
-          <Route path="letter-assist" element={<LetterAssistPage />} />
-          <Route path="letter-assist/:sessionId" element={<LetterAssistPage />} />
-          <Route path="doc-gen" element={<DocGenPage />} />
+          <Route path="letter-assist" element={<FeatureRoute settingKey="letter_assist"><LetterAssistPage /></FeatureRoute>} />
+          <Route path="letter-assist/:sessionId" element={<FeatureRoute settingKey="letter_assist"><LetterAssistPage /></FeatureRoute>} />
+          <Route path="doc-gen" element={<FeatureRoute settingKey="doc_gen"><DocGenPage /></FeatureRoute>} />
           <Route path="text-corrector" element={<TextCorrectorPage />} />
           <Route path="models" element={<AdminOnlyRoute><ModelsPage /></AdminOnlyRoute>} />
           <Route

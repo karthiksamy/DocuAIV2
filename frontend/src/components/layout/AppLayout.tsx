@@ -6,31 +6,43 @@ import {
 } from 'lucide-react'
 import { useAuthStore } from '../../store/authStore'
 import { useThemeStore } from '../../store/themeStore'
+import { useSettingsStore } from '../../store/settingsStore'
 import { authApi } from '../../services/api'
 import { SessionCountdownBadge } from '../SessionTimeoutManager'
 import clsx from 'clsx'
-
-// adminOnly: visible to admin + division_admin
-// centralAdminOnly: visible only to central admin (admin role)
-const navItems = [
-  { to: '/dashboard', icon: LayoutDashboard, label: 'Dashboard', adminOnly: true, centralAdminOnly: false },
-  { to: '/documents', icon: FileText, label: 'Documents', adminOnly: true, centralAdminOnly: false },
-  { to: '/chat', icon: MessageSquare, label: 'Chat', adminOnly: false, centralAdminOnly: false },
-  { to: '/letter-assist', icon: Mail, label: 'LetterAssist', adminOnly: false, centralAdminOnly: false },
-  { to: '/doc-gen', icon: Wand2, label: 'DocGen', adminOnly: false, centralAdminOnly: false },
-  { to: '/text-corrector', icon: ScanText, label: 'Text Corrector', adminOnly: false, centralAdminOnly: false },
-  { to: '/models', icon: Cpu, label: 'Models', adminOnly: true, centralAdminOnly: true },
-  { to: '/web-sources', icon: Globe, label: 'Web Sources', adminOnly: true, centralAdminOnly: true },
-  { to: '/cloud-sync', icon: Cloud, label: 'Cloud Sync', adminOnly: true, centralAdminOnly: true },
-  { to: '/extraction', icon: Database, label: 'Extraction', adminOnly: true, centralAdminOnly: true },
-]
 
 export default function AppLayout() {
   const [collapsed, setCollapsed] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
   const { user, logout } = useAuthStore()
   const { theme, toggleTheme } = useThemeStore()
+  const { settings } = useSettingsStore()
   const navigate = useNavigate()
+
+  // Resolve which features this user's role can access
+  const role = user?.role ?? 'viewer'
+  const isAdminLike = role === 'admin' || role === 'division_admin'
+  const canLetterAssist = isAdminLike
+    || (role === 'user'   && settings.letter_assist_for_user)
+    || (role === 'viewer' && settings.letter_assist_for_viewer)
+  const canDocGen = isAdminLike
+    || (role === 'user'   && settings.doc_gen_for_user)
+    || (role === 'viewer' && settings.doc_gen_for_viewer)
+
+  // adminOnly: visible to admin + division_admin
+  // centralAdminOnly: visible only to central admin (admin role)
+  const navItems = [
+    { to: '/dashboard',     icon: LayoutDashboard, label: 'Dashboard',     adminOnly: true,  centralAdminOnly: false },
+    { to: '/documents',     icon: FileText,        label: 'Documents',     adminOnly: true,  centralAdminOnly: false },
+    { to: '/chat',          icon: MessageSquare,   label: 'Chat',          adminOnly: false, centralAdminOnly: false },
+    { to: '/letter-assist', icon: Mail,            label: 'LetterAssist',  adminOnly: false, centralAdminOnly: false, featureEnabled: canLetterAssist },
+    { to: '/doc-gen',       icon: Wand2,           label: 'DocGen',        adminOnly: false, centralAdminOnly: false, featureEnabled: canDocGen },
+    { to: '/text-corrector',icon: ScanText,        label: 'Text Corrector',adminOnly: false, centralAdminOnly: false },
+    { to: '/models',        icon: Cpu,             label: 'Models',        adminOnly: true,  centralAdminOnly: true  },
+    { to: '/web-sources',   icon: Globe,           label: 'Web Sources',   adminOnly: true,  centralAdminOnly: true  },
+    { to: '/cloud-sync',    icon: Cloud,           label: 'Cloud Sync',    adminOnly: true,  centralAdminOnly: true  },
+    { to: '/extraction',    icon: Database,        label: 'Extraction',    adminOnly: true,  centralAdminOnly: true  },
+  ]
 
   const handleLogout = async () => {
     try { await authApi.logout() } catch {}
@@ -95,8 +107,9 @@ export default function AppLayout() {
         {/* Nav */}
         <nav className="flex-1 p-2 space-y-0.5 overflow-y-auto">
           {navItems.filter(item => {
-            if (item.centralAdminOnly) return user?.role === 'admin'
-            if (item.adminOnly) return user?.role === 'admin' || user?.role === 'division_admin'
+            if (item.centralAdminOnly) return role === 'admin'
+            if (item.adminOnly) return isAdminLike
+            if ('featureEnabled' in item) return item.featureEnabled
             return true
           }).map(({ to, icon: Icon, label }) => (
             <NavLink
@@ -119,7 +132,7 @@ export default function AppLayout() {
             </NavLink>
           ))}
 
-          {(user?.role === 'admin' || user?.role === 'division_admin') && (
+          {isAdminLike && (
             <NavLink
               to="/admin"
               className={({ isActive }) => clsx(

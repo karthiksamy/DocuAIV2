@@ -108,12 +108,13 @@ function TypingIndicator() {
 // ── Message bubble ────────────────────────────────────────────────────────────
 
 function MessageBubble({
-  msg, msgIdx, onCopy, onExport, onAnalyzeTone, onStar, onSaveVersion, isStarred,
+  msg, msgIdx, onCopy, onExport, onExportOfficial, onAnalyzeTone, onStar, onSaveVersion, isStarred,
 }: {
   msg: LocalMessage
   msgIdx: number
   onCopy: (text: string) => void
   onExport?: (text: string) => void
+  onExportOfficial?: (text: string) => void
   onAnalyzeTone?: (text: string) => void
   onStar?: (idx: number) => void
   onSaveVersion?: (text: string) => void
@@ -174,6 +175,13 @@ function MessageBubble({
                 className="flex items-center gap-1 px-2 py-1 rounded text-xs transition-colors hover:bg-black/5"
                 style={{ color: 'var(--text-muted)' }} title="Download as Word document">
                 <Download size={11} /> DOCX
+              </button>
+            )}
+            {onExportOfficial && (
+              <button onClick={() => onExportOfficial(msg.content)}
+                className="flex items-center gap-1 px-2 py-1 rounded text-xs transition-colors hover:bg-black/5"
+                style={{ color: '#ea580c' }} title="Download as official letterhead DOCX">
+                <Download size={11} /> Official DOCX
               </button>
             )}
             {onAnalyzeTone && (
@@ -264,6 +272,8 @@ export default function LetterAssistPage() {
   const [pendingMessage, setPendingMessage] = useState<string | null>(null)
   const [showTemplateModal, setShowTemplateModal] = useState(false)
   const [templateModalCategory, setTemplateModalCategory] = useState<string | null>(null)
+  // Tracks which DB template is active for the current session (for official DOCX export)
+  const [activeTemplateId, setActiveTemplateId] = useState<number | undefined>(undefined)
 
   const fileInputRef     = useRef<HTMLInputElement>(null)
   const pasteTextareaRef = useRef<HTMLTextAreaElement>(null)
@@ -420,6 +430,8 @@ export default function LetterAssistPage() {
   // ── Send (with optional template inject for pending-message flow) ─────────
   const doSend = useCallback((text: string, templateId?: number) => {
     if (!text || isStreaming) return
+
+    if (templateId) setActiveTemplateId(templateId)
 
     const userMsg: LocalMessage = {
       role: 'user',
@@ -610,14 +622,20 @@ export default function LetterAssistPage() {
   }, [])
 
   // ── Export as DOCX ────────────────────────────────────────────────────────
-  const handleExport = async (content: string) => {
+  const handleExport = async (content: string, useLetterhead = false) => {
     try {
       const title = sessions.find((s: any) => s.id === sessionId)?.title || 'Letter'
-      const res = await exportApi.generate(content, 'docx', title)
+      const safeName = title.replace(/[^a-z0-9]/gi, '_').toLowerCase()
+      let res: any
+      if (useLetterhead && activeTemplateId) {
+        res = await letterAssistApi.exportLetterDocx(content, activeTemplateId, title)
+      } else {
+        res = await exportApi.generate(content, 'docx', title)
+      }
       const url = URL.createObjectURL(new Blob([res.data]))
       const a   = document.createElement('a')
       a.href    = url
-      a.download = `${title.replace(/[^a-z0-9]/gi, '_').toLowerCase()}.docx`
+      a.download = `${safeName}.docx`
       a.click()
       URL.revokeObjectURL(url)
       toast.success('DOCX downloaded')
@@ -632,6 +650,7 @@ export default function LetterAssistPage() {
     setMessages([])
     setDraft(null)
     setInput('')
+    setActiveTemplateId(undefined)
     navigate('/letter-assist', { replace: true })
   }
 
@@ -827,6 +846,7 @@ export default function LetterAssistPage() {
                   msgIdx={i}
                   onCopy={handleCopy}
                   onExport={msg.role === 'assistant' ? handleExport : undefined}
+                  onExportOfficial={msg.role === 'assistant' && activeTemplateId ? (c) => handleExport(c, true) : undefined}
                   onAnalyzeTone={msg.role === 'assistant' ? handleAnalyzeTone : undefined}
                   onStar={msg.role === 'assistant' ? handleToggleStar : undefined}
                   onSaveVersion={msg.role === 'assistant' ? handleSaveVersion : undefined}

@@ -156,6 +156,11 @@ export interface AppSettings extends PublicSettings {
   text_correction_model: string | null
   text_correction_host: string | null
   text_correction_api_key: string | null
+  // Feature access per role
+  letter_assist_for_user: boolean
+  letter_assist_for_viewer: boolean
+  doc_gen_for_user: boolean
+  doc_gen_for_viewer: boolean
 }
 
 export interface TextCorrectionJob {
