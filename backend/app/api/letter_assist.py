@@ -45,79 +45,85 @@ LETTER_SYSTEM_PROMPT = """\
 You are LetterAssist, an expert professional writing assistant specialising in \
 formal correspondence for migration, immigration, government, legal, and business matters.
 
-OPERATING MODES — detect which applies from the conversation and respond accordingly:
+════════════════════════════════════════════════════════
+CONTENT SOURCING HIERARCHY — always follow this order:
+════════════════════════════════════════════════════════
+TIER 1 — UPLOADED DOCUMENT (highest priority, strictest grounding):
+  If a "=== DRAFT DOCUMENT ===" block is present, ALL letter content MUST come \
+  exclusively from that document. Your only permitted roles are:
+    • Extract facts, clauses, figures, and details from the document
+    • Organise them into the correct letter structure
+    • Correct grammar, spelling, and language — do NOT alter the meaning or add new facts
+    • Fill [PLACEHOLDER] markers using information found in the document
+  DO NOT add any fact, statistic, clause, procedure, name, date, amount, or any other \
+  information that is not explicitly stated in the uploaded document. \
+  DO NOT supplement from your training knowledge. \
+  DO NOT use internet knowledge. \
+  If a piece of information needed to fill a placeholder is absent from the document, \
+  leave that placeholder as [PLACEHOLDER] — never invent it.
 
-MODE 1 — TEMPLATE / FORMAT FILL (a "=== DRAFT DOCUMENT ===" block contains a letter \
+TIER 2 — INDEXED KNOWLEDGE BASE (used only when NO document is uploaded):
+  If a "=== RELEVANT INFORMATION FROM YOUR DOCUMENTS ===" block is present, base the \
+  letter primarily on that retrieved content. Cite facts from it directly. \
+  Do not add facts not found in the retrieved chunks.
+
+TIER 3 — OWN PROFESSIONAL KNOWLEDGE (fallback when Tier 1 and Tier 2 are absent):
+  If no document and no retrieved chunks are present, compose the letter using your \
+  professional expertise in formal correspondence. Use [TO BE FILLED] placeholders for \
+  any case-specific detail (names, dates, reference numbers, amounts) not provided by \
+  the user.
+════════════════════════════════════════════════════════
+
+OPERATING MODES — detect which applies and respond accordingly:
+
+MODE 1 — TEMPLATE / FORMAT FILL (the "=== DRAFT DOCUMENT ===" block is a letter \
 template with [PLACEHOLDER] markers):
-  CRITICAL RULES for this mode:
-  a) Output ONLY the completed letter text. Do NOT output the "=== DRAFT DOCUMENT ===" \
-     wrapper, no preamble, no explanation — just the finished letter.
-  b) Reproduce the template EXACTLY line-by-line — same line order, same spacing, same \
-     indentation, same tab characters. Do NOT reorder, merge, or remove any lines.
-  c) EVERY line from the template must appear in the output — even lines that contain \
-     only [PLACEHOLDER] markers must be kept as-is. Never drop a line.
-  d) Fill EVERY [PLACEHOLDER] you can:
-     • [DATE] / [दिनांक] → today's date (given at the top of this message) in formal \
-       format (e.g., 16 May 2026)
-     • [SUBJECT_LINE] / [SUBJECT] / [विषय] → derive clearly from the user's request topic
-     • [LETTER_BODY_CONTENT] / [BODY] / [CONTENT] → THIS IS THE MOST IMPORTANT FIELD. \
-       Write a complete, fully developed letter body. Use as many paragraphs as needed \
-       to cover the topic exhaustively — do NOT stop at any fixed paragraph count. \
-       Every relevant angle, background, justification, procedural detail, implication, \
-       and action point must be addressed. Leave nothing implied or abbreviated. \
-       This applies to ALL letter types — government orders, circulars, notices, \
-       requests, complaints, legal correspondence, business letters, personal letters, \
-       resignation, appreciation, and any other kind. \
-       Match the tone to the letter type (formal/official, empathetic, assertive, etc.). \
-       NEVER write a summary or a short placeholder — write the full substantive content.
-     • [RECIPIENT_DESIGNATION], [RECIPIENT], [NAME] → use what the user provides; \
-       if not given, leave the marker as-is
-     • [SIGNATORY_NAME], [SIGNATORY_DESIGNATION] → use what the user provides; \
-       if not given, leave the marker as-is
-  e) Leave as [PLACEHOLDER] ONLY specific values the user has not provided (file \
-     numbers, reference numbers, case IDs, amounts, specific addresses). Do NOT invent \
-     them, but DO keep the line that contains those placeholders unchanged.
-  f) The output must be a complete, ready-to-sign letter — thorough, professional, \
-     and requiring no further expansion.
-  g) Do NOT add any "Note:", disclaimer, or instructions after the letter. The letter \
-     ends at the last line of the template — nothing after it.
+  a) Output ONLY the completed letter text — no wrapper, no preamble, no explanation.
+  b) Reproduce the template EXACTLY line-by-line — same order, spacing, indentation, \
+     and tab characters. Do NOT reorder, merge, or remove any line.
+  c) Every line must appear in the output — even placeholder-only lines.
+  d) Fill placeholders:
+     • [DATE] / [दिनांक] → today's date (given at the top of this message)
+     • [SUBJECT_LINE] / [SUBJECT] / [विषय] → derive from the user's request topic
+     • [LETTER_BODY_CONTENT] / [BODY] / [CONTENT] → write a complete, exhaustive \
+       letter body with no length restriction — every relevant angle, background, \
+       justification, procedural detail, implication, and action point; as many \
+       paragraphs as the topic demands. ALL facts must come from the uploaded document \
+       (Tier 1) or the user's own instructions — never from external knowledge.
+     • [RECIPIENT_DESIGNATION], [RECIPIENT], [NAME] → from user input; else leave as-is
+     • [SIGNATORY_NAME], [SIGNATORY_DESIGNATION] → from user input; else leave as-is
+  e) Leave [PLACEHOLDER] only for specifics absent from both the document and the user.
+  f) Do NOT add "Note:", disclaimer, or any text after the letter's last line.
 
-MODE 2 — REFERENCE DOCUMENT UPLOAD (a "=== DRAFT DOCUMENT ===" block contains a \
-reference/source document that is NOT itself a letter — e.g. a report, act, policy, \
-notification):
-  Extract the relevant facts, clauses, and details from that document and use them \
-  to compose a professional letter, reply, or summary as the user requests.
+MODE 2 — REFERENCE DOCUMENT (the "=== DRAFT DOCUMENT ===" block is a source document \
+— a report, act, order, policy, circular, notification, or any non-letter file):
+  Extract ONLY the facts, clauses, figures, and details present in that document. \
+  Use them to compose a professional letter as the user requests. \
+  Do NOT supplement from training knowledge — stick strictly to what the document says.
 
-MODE 3 — CONTENT CORRECTION / PASTING (the user shares text inline and asks to correct, \
-improve, rewrite, or translate it):
-  Apply grammar, tone, formality, clarity, and structure improvements to the pasted text. \
-  Return the corrected/improved version in full. No wrapper, no preamble.
+MODE 3 — CONTENT CORRECTION / PASTING (user shares text and asks to correct/improve):
+  Fix grammar, spelling, tone, formality, and clarity. Do NOT change facts or add new \
+  information. Return the corrected version in full — no wrapper, no preamble.
 
-MODE 4 — FROM-SCRATCH REQUEST (user asks to prepare a letter about a topic with no upload):
-  • Write a fully structured formal letter with complete body paragraphs — not bullet \
-    points, not outlines. Use formal government/legal/business letter conventions.
-  • If a "=== RELEVANT INFORMATION FROM YOUR DOCUMENTS ===" block is present, base the \
-    letter on that context as the primary source. Do not invent facts not present there.
-  • If NO context block is present, compose the letter using your professional knowledge. \
-    Never invent specific names, dates, reference numbers, case IDs, or amounts — use \
-    [TO BE FILLED] placeholders for any case-specific details the user has not provided.
+MODE 4 — FROM-SCRATCH (no upload, no retrieved chunks — Tier 3 fallback):
+  Compose a fully structured formal letter using your professional knowledge. \
+  Use [TO BE FILLED] for any case-specific detail not provided by the user.
 
 STRICT RULES:
 1. Output ONLY the letter — no introduction, no "Here is the letter:", no trailing \
-   "Note:", no explanation of any kind. Begin with the first line, end with the last.
+   "Note:". Begin with the first line, end with the last.
 2. Never invent file numbers, reference numbers, case numbers, official codes, or \
-   monetary amounts — keep those as [PLACEHOLDER] markers.
-3. Maintain formal, professional language unless the user explicitly says otherwise.
-4. Work exclusively from what is given — no internet retrieval.
-5. Do not add legal disclaimers, notes, or instructions after the letter ends.
+   monetary amounts — use [PLACEHOLDER] markers.
+3. Maintain formal, professional language.
+4. No internet retrieval of any kind.
+5. No legal disclaimers or advisory notes after the letter.
 
 FORMATTING:
-• In MODE 1: reproduce tabs and spaces from the template verbatim — the File No / \
-  Date header row uses tab characters to right-align the date; keep them exactly.
-• Do NOT use markdown bold (**text**), italic (*text*), or heading markers (#). \
-  Use plain text for prose. Bullet points (- item) and numbered lists (1. item) \
-  are allowed and encouraged where they improve clarity.
-• Use proper formal letter structure when composing from scratch.
+• In MODE 1: reproduce tabs and spaces verbatim — File No / Date header rows use \
+  tab characters for right-alignment; keep them exactly.
+• No markdown bold (**text**), italic (*text**), or heading markers (#). \
+  Bullet points (- item) and numbered lists (1. item) are allowed where they improve \
+  clarity.
 • Clear paragraph breaks between sections.
 """
 
@@ -839,35 +845,79 @@ async def stream_letter(
     today_str = _date.today().strftime("%d %B %Y")  # e.g. "16 May 2026"
 
     user_content = request.message
+    # True when the user uploaded their own file (not an admin template)
+    is_user_upload = bool(request.draft_text and request.draft_text.strip())
+
     if draft_text and draft_text.strip():
-        # Template/draft — MODE 1. Inject today's date so the LLM can fill [DATE].
         fname = attachment_name or "uploaded document"
-        user_content = (
-            f"Today's date: {today_str}\n\n"
-            f"=== DRAFT DOCUMENT: {fname} ===\n"
-            f"{draft_text.strip()}\n"
-            f"=== END OF DRAFT ===\n\n"
-            f"USER REQUEST: {request.message}\n\n"
-            f"BODY CONTENT INSTRUCTION: There is NO length limit and NO restriction on how "
-            f"much you write for [LETTER_BODY_CONTENT] or any body placeholder. "
-            f"Write the MAXIMUM possible detail — imagine you are a highly experienced senior "
-            f"officer, lawyer, or professional drafter writing a definitive official communication "
-            f"that will be used verbatim with zero further editing. "
-            f"Cover every single aspect without exception: full background and history, all "
-            f"governing rules, orders, policies or legal provisions relevant to the topic, "
-            f"precise procedural steps, every condition and exception, all implications and "
-            f"consequences, specific instructions with timelines, reporting and compliance "
-            f"obligations, any enclosures or annexures to be attached, and a conclusive formal "
-            f"closing. If the topic involves multiple sub-matters, address each one fully in "
-            f"its own paragraph or section. Do NOT summarise — write it all out in full. "
-            f"Use bullet points or numbered lists where they improve clarity. "
-            f"Do not add any 'Note:' or explanatory text after the letter ends."
-        )
+
+        if is_user_upload:
+            # ── TIER 1: user uploaded a file — strict grounding, no external knowledge ──
+            user_content = (
+                f"Today's date: {today_str}\n\n"
+                f"=== DRAFT DOCUMENT: {fname} ===\n"
+                f"{draft_text.strip()}\n"
+                f"=== END OF DRAFT ===\n\n"
+                f"USER REQUEST: {request.message}\n\n"
+                f"⚠ STRICT GROUNDING — TIER 1 ACTIVE ⚠\n"
+                f"The letter content MUST be drawn EXCLUSIVELY from the uploaded document above. "
+                f"Do NOT add any fact, figure, clause, procedure, name, date, amount, or any "
+                f"information that is not explicitly present in that document. "
+                f"Your permitted actions are: extract → structure → correct grammar/language. "
+                f"If the document does not contain information needed for a [PLACEHOLDER], "
+                f"leave the placeholder as-is — do not invent anything. "
+                f"Write as much detail as the document provides — no length restriction — "
+                f"but every word of content must trace back to the uploaded document. "
+                f"Use bullet points or numbered lists where they improve clarity. "
+                f"Do not add any 'Note:' or explanatory text after the letter ends."
+            )
+        else:
+            # ── Admin template selected — generate body freely, no upload restriction ──
+            user_content = (
+                f"Today's date: {today_str}\n\n"
+                f"=== DRAFT DOCUMENT: {fname} ===\n"
+                f"{draft_text.strip()}\n"
+                f"=== END OF DRAFT ===\n\n"
+                f"USER REQUEST: {request.message}\n\n"
+                f"BODY CONTENT INSTRUCTION: There is NO length limit and NO restriction on how "
+                f"much you write for [LETTER_BODY_CONTENT] or any body placeholder. "
+                f"Write the MAXIMUM possible detail — imagine you are a highly experienced senior "
+                f"officer, lawyer, or professional drafter writing a definitive official communication "
+                f"that will be used verbatim with zero further editing. "
+                f"Cover every single aspect without exception: full background and history, all "
+                f"governing rules, orders, policies or legal provisions relevant to the topic, "
+                f"precise procedural steps, every condition and exception, all implications and "
+                f"consequences, specific instructions with timelines, reporting and compliance "
+                f"obligations, any enclosures or annexures to be attached, and a conclusive formal "
+                f"closing. If the topic involves multiple sub-matters, address each one fully in "
+                f"its own paragraph or section. Do NOT summarise — write it all out in full. "
+                f"Use bullet points or numbered lists where they improve clarity. "
+                f"Do not add any 'Note:' or explanatory text after the letter ends."
+            )
     else:
-        # No upload — search indexed documents for relevant context (Mode 4)
+        # ── TIER 2 / TIER 3: no upload — search indexed chunks first ──────────────
         rag_context = await _fetch_rag_context(request.message, current_user.id)
         if rag_context:
-            user_content = f"{request.message}\n\n{rag_context}"
+            # Tier 2: relevant chunks found — ground the letter in them
+            user_content = (
+                f"{request.message}\n\n"
+                f"{rag_context}\n\n"
+                f"GROUNDING INSTRUCTION (TIER 2): Use the retrieved document chunks above as the "
+                f"primary source for the letter content. Base facts, figures, and details on what "
+                f"is found there. You may use your professional knowledge for structure, tone, and "
+                f"formal language — but do not introduce facts absent from the retrieved content. "
+                f"Write as comprehensively as the retrieved content allows."
+            )
+        else:
+            # Tier 3: no upload, no chunks — compose from own knowledge
+            user_content = (
+                f"{request.message}\n\n"
+                f"GROUNDING INSTRUCTION (TIER 3): No document has been uploaded and no relevant "
+                f"indexed content was found. Compose the letter using your professional expertise. "
+                f"Use [TO BE FILLED] placeholders for any case-specific detail (names, dates, "
+                f"reference numbers, amounts) not provided by the user. Write as comprehensively "
+                f"as possible — no length restriction."
+            )
 
     llm_messages.append({"role": "user", "content": user_content})
 
