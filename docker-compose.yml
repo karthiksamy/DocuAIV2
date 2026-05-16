@@ -97,7 +97,9 @@ services:
       timeout: 5s
       retries: 5
 
-  # ── API server (FastAPI) — CPU only ──────────────────────────────────────────
+  # ── API server (FastAPI) — built from Dockerfile.cpu with USE_GPU=1 on GPU systems
+  # On CPU-only systems docker-compose.cpu.yml overrides USE_GPU to 0 and removes
+  # the GPU device reservation.
   backend:
     image: docuai-backend:latest
     build:
@@ -105,6 +107,7 @@ services:
       dockerfile: Dockerfile.cpu
       args:
         BUILDKIT_INLINE_CACHE: "1"     # embeds cache metadata in the image
+        USE_GPU: "1"                   # installs CUDA torch; overridden to 0 by docker-compose.cpu.yml
       cache_from:
         - docuai-backend:latest        # reuse layers from the last built image
     container_name: docuai_backend
@@ -118,7 +121,15 @@ services:
     environment:
       <<: *app-env
       REDIS_URL: redis://redis:6379
+      NVIDIA_VISIBLE_DEVICES: all
     volumes: *app-volumes
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
 
   # ── Celery worker (OCR + ML) — GPU, builds FROM docuai-worker-base ───────────
   # Build with: bash build.sh  (or bash build.sh --base for first run)

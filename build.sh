@@ -156,11 +156,21 @@ build_base() {
 
 # ── Core app services ─────────────────────────────────────────────────────────
 build_services() {
-    echo "[1/3] Building CPU image (backend)..."
-    docker build \
-        -f backend/Dockerfile.cpu \
-        -t docuai-backend:latest \
-        backend/ || exit 1
+    if [[ $GPU_AVAILABLE -eq 1 ]]; then
+        echo "[1/3] Building GPU-enabled backend image (Dockerfile.cpu + USE_GPU=1 → CUDA torch for reranker)..."
+        docker build \
+            -f backend/Dockerfile.cpu \
+            --build-arg USE_GPU=1 \
+            -t docuai-backend:latest \
+            backend/ || exit 1
+    else
+        echo "[1/3] Building CPU backend image (Dockerfile.cpu + USE_GPU=0)..."
+        docker build \
+            -f backend/Dockerfile.cpu \
+            --build-arg USE_GPU=0 \
+            -t docuai-backend:latest \
+            backend/ || exit 1
+    fi
 
     if [[ $GPU_AVAILABLE -eq 1 ]]; then
         echo "[2/3] Building GPU worker image (FROM docuai-worker-base)..."

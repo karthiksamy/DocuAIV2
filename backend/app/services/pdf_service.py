@@ -52,12 +52,17 @@ def _get_reranker():
     if not _RERANKER_AVAILABLE:
         return None
     try:
+        import torch as _torch
+        device = "cuda" if _torch.cuda.is_available() else "cpu"
+    except Exception:
+        device = "cpu"
+    try:
         from app.core.runtime_config import runtime_cfg
         model_name = runtime_cfg.reranker_model
         trust_remote = "jina" in model_name.lower()
         import os as _os
         hf_token = _os.getenv("HF_TOKEN") or _os.getenv("HUGGING_FACE_HUB_TOKEN") or None
-        kwargs: dict = {"trust_remote_code": trust_remote}
+        kwargs: dict = {"trust_remote_code": trust_remote, "device": device}
         if hf_token:
             kwargs["model_kwargs"] = {"token": hf_token}
             kwargs["processor_kwargs"] = {"token": hf_token}
@@ -67,7 +72,7 @@ def _get_reranker():
             warnings.filterwarnings("ignore", category=FutureWarning)
             warnings.filterwarnings("ignore", category=DeprecationWarning)
             _reranker_model = _CrossEncoder(model_name, max_length=512, **kwargs)
-        structlog.get_logger().info("Reranker ready", model=model_name)
+        structlog.get_logger().info("Reranker ready", model=model_name, device=device)
         return _reranker_model
     except Exception as e:
         structlog.get_logger().warning("Reranker load failed — RRF order will be used",
@@ -335,7 +340,12 @@ async def search_documents(
     if reranker is not None and len(rerank_pool) > 1:
         try:
             pairs = [(query, c["content"][:2000]) for c in rerank_pool]
-            scores = await asyncio.to_thread(reranker.predict, pairs)
+            # 30-second ceiling: on CPU-only hardware the cross-encoder can take
+            # minutes for 30 pairs, which stalls the entire SSE stream.
+            scores = await asyncio.wait_for(
+                asyncio.to_thread(reranker.predict, pairs),
+                timeout=30.0,
+            )
             for i, c in enumerate(rerank_pool):
                 c["ce_score"] = float(scores[i])
             rerank_pool.sort(key=lambda x: x["ce_score"], reverse=True)
@@ -343,6 +353,8 @@ async def search_documents(
             reranked = True
             logger.info("mxbai reranked", n=RERANK_CAP,
                         top_score=round(rerank_pool[0]["ce_score"], 3) if rerank_pool else 0)
+        except asyncio.TimeoutError:
+            logger.warning("Reranking timed out (>30s) — using RRF order")
         except Exception as e:
             logger.warning("Reranking failed — using RRF order", error=str(e))
 

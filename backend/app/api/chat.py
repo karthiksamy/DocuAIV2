@@ -532,13 +532,19 @@ async def stream_chat(
 
         fill_task = asyncio.create_task(_fill_queue())
         error_occurred = False
+        # One persistent task per slot — reuse it across keepalive timeouts so we
+        # never accumulate N competing queue.get() tasks (which would let orphans
+        # steal the None sentinel and leave the consumer hanging forever).
+        pending = asyncio.ensure_future(queue.get())
         try:
             while True:
                 try:
-                    chunk = await asyncio.wait_for(asyncio.shield(queue.get()), timeout=20.0)
+                    chunk = await asyncio.wait_for(asyncio.shield(pending), timeout=20.0)
                 except asyncio.TimeoutError:
                     yield ": keepalive\n\n"
-                    continue
+                    continue  # reuse same pending task — no orphan created
+
+                pending = asyncio.ensure_future(queue.get())  # advance only after receipt
 
                 if chunk is None:
                     break
@@ -564,6 +570,8 @@ async def stream_chat(
                 await fill_task
             except (asyncio.CancelledError, Exception):
                 pass
+            if not pending.done():
+                pending.cancel()
 
         if error_occurred:
             return

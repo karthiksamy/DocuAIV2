@@ -558,13 +558,15 @@ async def stream_letter(
                 await queue.put(None)
 
         fill_task = asyncio.create_task(_fill())
+        pending = asyncio.ensure_future(queue.get())
         try:
             while True:
                 try:
-                    chunk = await asyncio.wait_for(asyncio.shield(queue.get()), timeout=20.0)
+                    chunk = await asyncio.wait_for(asyncio.shield(pending), timeout=20.0)
                 except asyncio.TimeoutError:
                     yield ": keepalive\n\n"
-                    continue
+                    continue  # reuse same pending task — no orphan accumulation
+                pending = asyncio.ensure_future(queue.get())
                 if chunk is None:
                     break
                 try:
@@ -585,6 +587,8 @@ async def stream_letter(
                 await fill_task
             except (asyncio.CancelledError, Exception):
                 pass
+            if not pending.done():
+                pending.cancel()
 
         yield f"data: {json.dumps({'type': 'done', 'response_time_ms': response_time})}\n\n"
 
@@ -661,13 +665,15 @@ async def stream_rephrase(
                 await queue.put(None)
 
         fill_task = asyncio.create_task(_fill())
+        pending = asyncio.ensure_future(queue.get())
         try:
             while True:
                 try:
-                    chunk = await asyncio.wait_for(asyncio.shield(queue.get()), timeout=20.0)
+                    chunk = await asyncio.wait_for(asyncio.shield(pending), timeout=20.0)
                 except asyncio.TimeoutError:
                     yield ": keepalive\n\n"
                     continue
+                pending = asyncio.ensure_future(queue.get())
                 if chunk is None:
                     break
                 try:
@@ -690,6 +696,8 @@ async def stream_rephrase(
                 await fill_task
             except (asyncio.CancelledError, Exception):
                 pass
+            if not pending.done():
+                pending.cancel()
 
         if not done_sent:
             if not full_response.strip():

@@ -529,51 +529,52 @@ async def stream_doc_gen(
     model  = request.model or runtime_cfg.default_model
     prompt = request.prompt
 
-    # Prefer a directly-uploaded file over RAG search
-    if request.attachment_text and request.attachment_text.strip():
-        fname = request.attachment_name or "uploaded document"
-        local_context = (
-            f"\n---CONTEXT START---\n"
-            f"=== UPLOADED DOCUMENT: {fname} ===\n"
-            f"{request.attachment_text.strip()[:14000]}\n"
-            f"---CONTEXT END---"
-        )
-    else:
-        # Fall back to RAG search from indexed documents (optionally filtered to specific doc IDs)
-        local_context = await _fetch_local_context(prompt, current_user.id, request.document_ids)
-
-    user_content = prompt
-    if local_context:
-        user_content = (
-            f"{prompt}\n\n"
-            f"Use ONLY the following source material to write the document:\n"
-            f"{local_context}"
-        )
-
-    sys_prompt = FORMAT_SYSTEM_PROMPTS[fmt] + _build_modifiers(request.tone, request.language, request.length)
-
-    # For PPTX: if user requested a specific slide count, enforce it with a hard override
-    if fmt == "pptx":
-        slide_count = _extract_slide_count(prompt)
-        if slide_count:
-            sys_prompt += (
-                f"\n\nOVERRIDE — SLIDE COUNT IS FIXED: The user wants EXACTLY {slide_count} slides. "
-                f"You MUST output EXACTLY {slide_count} `##` sections in total "
-                f"(this includes ALL content slides AND the final `## Thank You` closing slide). "
-                f"Count your `##` headings carefully before finishing — there must be exactly {slide_count}. "
-                f"Do NOT produce {slide_count - 1} or {slide_count + 1} — only {slide_count}."
-            )
-
-    messages = [
-        {"role": "system", "content": sys_prompt},
-        {"role": "user",   "content": user_content},
-    ]
-
     async def event_generator() -> AsyncGenerator[str, None]:
         full_response = ""
         response_time = 0
 
+        # Yield start immediately so HTTP 200 + SSE headers reach the browser
+        # before any heavy work (RAG embedding, pgvector search) begins.
+        # This prevents fetch() from timing out waiting for the first byte.
         yield f"data: {json.dumps({'type': 'start', 'format': fmt, 'title': title})}\n\n"
+
+        # ── RAG context (runs inside the stream so connection is already open) ──
+        if request.attachment_text and request.attachment_text.strip():
+            fname = request.attachment_name or "uploaded document"
+            local_context = (
+                f"\n---CONTEXT START---\n"
+                f"=== UPLOADED DOCUMENT: {fname} ===\n"
+                f"{request.attachment_text.strip()[:14000]}\n"
+                f"---CONTEXT END---"
+            )
+        else:
+            local_context = await _fetch_local_context(prompt, current_user.id, request.document_ids)
+
+        user_content = prompt
+        if local_context:
+            user_content = (
+                f"{prompt}\n\n"
+                f"Use ONLY the following source material to write the document:\n"
+                f"{local_context}"
+            )
+
+        sys_prompt = FORMAT_SYSTEM_PROMPTS[fmt] + _build_modifiers(request.tone, request.language, request.length)
+
+        if fmt == "pptx":
+            slide_count = _extract_slide_count(prompt)
+            if slide_count:
+                sys_prompt += (
+                    f"\n\nOVERRIDE — SLIDE COUNT IS FIXED: The user wants EXACTLY {slide_count} slides. "
+                    f"You MUST output EXACTLY {slide_count} `##` sections in total "
+                    f"(this includes ALL content slides AND the final `## Thank You` closing slide). "
+                    f"Count your `##` headings carefully before finishing — there must be exactly {slide_count}. "
+                    f"Do NOT produce {slide_count - 1} or {slide_count + 1} — only {slide_count}."
+                )
+
+        messages = [
+            {"role": "system", "content": sys_prompt},
+            {"role": "user",   "content": user_content},
+        ]
 
         # Queue + shield keeps the async generator alive across keepalive timeouts.
         # asyncio.wait_for(gen.__anext__(), timeout=20) would permanently close the
@@ -588,13 +589,15 @@ async def stream_doc_gen(
                 await queue.put(None)
 
         fill_task = asyncio.create_task(_fill())
+        pending = asyncio.ensure_future(queue.get())
         try:
             while True:
                 try:
-                    chunk = await asyncio.wait_for(asyncio.shield(queue.get()), timeout=20.0)
+                    chunk = await asyncio.wait_for(asyncio.shield(pending), timeout=20.0)
                 except asyncio.TimeoutError:
                     yield ": keepalive\n\n"
                     continue
+                pending = asyncio.ensure_future(queue.get())
                 if chunk is None:
                     break
                 try:
@@ -615,6 +618,8 @@ async def stream_doc_gen(
                 await fill_task
             except (asyncio.CancelledError, Exception):
                 pass
+            if not pending.done():
+                pending.cancel()
 
         if not full_response.strip():
             yield f"data: {json.dumps({'type': 'error', 'content': 'No content was generated. Please try again.'})}\n\n"

@@ -10,8 +10,20 @@
 #   - All services still function; OCR and ML tasks run on CPU (slower).
 #   - EasyOCR is explicitly set to CPU mode via EASYOCR_GPU=false.
 #   - The worker is built from Dockerfile.worker.cpu (requirements.gpu.txt + CPU torch, no CUDA).
+#   - The backend is built from Dockerfile.cpu with USE_GPU=0 (CPU torch, no CUDA reinstall).
 
 services:
+  backend:
+    build:
+      args:
+        USE_GPU: "0"
+    environment:
+      NVIDIA_VISIBLE_DEVICES: ""
+    deploy:
+      resources:
+        reservations:
+          devices: []
+
   worker:
     image: docuai-worker:latest
     build:

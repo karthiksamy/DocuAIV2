@@ -42,13 +42,25 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 WORKDIR /app
 
 # ── Python requirements ───────────────────────────────────────────────────────
-# COPY the requirements file first so this layer is only invalidated when the
-# file actually changes, not on every code edit.
-# No CUDA pinning needed — CPU build from PyPI is correct for this service.
 COPY requirements.cpu.txt /app/requirements.cpu.txt
 RUN --mount=type=cache,target=/root/.cache/pip,id=docuai-cpu-pip,sharing=locked \
     pip install --upgrade pip && \
     pip install -r /app/requirements.cpu.txt
+
+# ── Optional CUDA torch (GPU systems only) ────────────────────────────────────
+# On GPU systems build.sh passes --build-arg USE_GPU=1, which replaces the CPU
+# torch (pulled by sentence-transformers above) with the CUDA 12.4 wheel.
+# The CUDA wheel bundles cuBLAS/cuDNN — no extra system CUDA packages needed.
+# On CPU-only systems this ARG defaults to 0 and this layer is a no-op.
+ARG USE_GPU=0
+RUN --mount=type=cache,target=/root/.cache/pip,id=docuai-cpu-pip,sharing=locked \
+    if [ "$USE_GPU" = "1" ]; then \
+        pip install \
+            torch==2.6.0+cu124 \
+            --index-url https://download.pytorch.org/whl/cu124 \
+            --no-deps \
+            --force-reinstall; \
+    fi
 
 # ── Application code — last so code changes only invalidate this layer ────────
 COPY . /app
