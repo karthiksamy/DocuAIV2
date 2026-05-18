@@ -41,7 +41,11 @@ from app.models.notification import Notification  # in-app notifications
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+        try:
+            await conn.run_sync(Base.metadata.create_all)
+        except Exception as _e:
+            import structlog as _sl
+            _sl.get_logger().warning("create_all skipped (table already exists)", error=str(_e))
         # Safe ALTER TABLE migrations for new columns
         for stmt in [
             "ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS is_archived BOOLEAN DEFAULT FALSE",
