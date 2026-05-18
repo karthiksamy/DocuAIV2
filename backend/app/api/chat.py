@@ -554,6 +554,8 @@ async def stream_chat(
                             full_response += data["content"]
                             if not export_fmt:
                                 yield f"data: {chunk}\n\n"
+                        elif data["type"] == "status":
+                            yield f"data: {chunk}\n\n"
                         elif data["type"] == "done":
                             sources       = data.get("sources", [])
                             response_time = data.get("response_time_ms", 0)

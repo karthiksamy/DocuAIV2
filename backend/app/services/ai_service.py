@@ -51,7 +51,7 @@ def _make_streaming_transport() -> httpx.AsyncHTTPTransport:
     try:
         opts = [
             (socket.SOL_SOCKET,  socket.SO_KEEPALIVE,   1),
-            (socket.IPPROTO_TCP, socket.TCP_KEEPIDLE,  15),
+            (socket.IPPROTO_TCP, socket.TCP_KEEPIDLE,   5),
             (socket.IPPROTO_TCP, socket.TCP_KEEPINTVL,  5),
             (socket.IPPROTO_TCP, socket.TCP_KEEPCNT,    6),
         ]
@@ -459,11 +459,13 @@ async def browse_ollama_hub(
     if query:
         q = query.lower()
         static = [m for m in static if q in m["name"].lower() or q in m.get("display_name", "").lower()]
+    result = []
     for m in static:
         base = m["name"].split(":")[0]
-        m = dict(m)
-        m["installed"] = m["name"] in installed_names or base in installed_base
-    return static[:limit]
+        m_copy = dict(m)
+        m_copy["installed"] = m_copy["name"] in installed_names or base in installed_base
+        result.append(m_copy)
+    return result[:limit]
 
 
 async def browse_huggingface_hub(
@@ -1290,6 +1292,35 @@ async def chat_stream(
             return
         else:
             # ── Ollama streaming ─────────────────────────────────────────────
+            # Emit a status ping immediately so the browser/Nginx connection
+            # doesn't time out during model loading or KV-cache prefill.
+            yield json.dumps({"type": "status", "content": "Thinking..."})
+
+            # Pre-warm: if the model isn't yet loaded, a streaming request sits
+            # idle for several seconds (load_duration).  That idle gap can be
+            # killed by Docker's conntrack or WSL2's NAT before our keepalive
+            # probes fire.  A quick non-streaming generate with an empty prompt
+            # blocks here until the model is resident in VRAM, so the
+            # subsequent streaming request sees the first token almost instantly.
+            try:
+                async with httpx.AsyncClient(
+                    timeout=httpx.Timeout(connect=5, read=120),
+                ) as wc:
+                    ps_resp = await wc.get(f"{settings.OLLAMA_HOST}/api/ps")
+                    loaded = {m.get("name", "") for m in ps_resp.json().get("models", [])} \
+                             if ps_resp.status_code == 200 else set()
+                if model not in loaded:
+                    async with httpx.AsyncClient(
+                        timeout=httpx.Timeout(connect=5, read=120),
+                        transport=_make_streaming_transport(),
+                    ) as wc:
+                        await wc.post(
+                            f"{settings.OLLAMA_HOST}/api/generate",
+                            json={"model": model, "prompt": "", "keep_alive": -1, "stream": False},
+                        )
+            except Exception:
+                pass  # best-effort — proceed even if warmup fails
+
             url = f"{settings.OLLAMA_HOST}/api/chat"
             last_err: Exception | None = None
             tokens_yielded = False

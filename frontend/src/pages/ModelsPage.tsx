@@ -690,6 +690,8 @@ export default function ModelsPage() {
     chunking_strategy: string
     llm_context_size: number
     system_prompt: string
+    embed_context_length: number | null
+    reranker_context_length: number | null
   }
 
   const [modelConfig, setModelConfig] = useState<ModelConfig>({
@@ -701,6 +703,8 @@ export default function ModelsPage() {
     chunking_strategy: (settings as any).chunking_strategy || 'recursive',
     llm_context_size: (settings as any).llm_context_size || 8192,
     system_prompt: (settings as any).system_prompt || '',
+    embed_context_length: (settings as any).embed_context_length ?? null,
+    reranker_context_length: (settings as any).reranker_context_length ?? null,
   })
 
   useEffect(() => {
@@ -713,6 +717,8 @@ export default function ModelsPage() {
       chunking_strategy: (settings as any).chunking_strategy || 'recursive',
       llm_context_size: (settings as any).llm_context_size || 8192,
       system_prompt: (settings as any).system_prompt || '',
+      embed_context_length: (settings as any).embed_context_length ?? null,
+      reranker_context_length: (settings as any).reranker_context_length ?? null,
     })
   }, [settings, installedList.length, activeReranker])
 
@@ -888,6 +894,8 @@ export default function ModelsPage() {
             { label: 'Chunk overlap',    value: settings.chunk_overlap   ?? '—' },
             { label: 'Chunk strategy',   value: (settings as any).chunking_strategy || 'recursive' },
             { label: 'Context size',     value: (settings as any).llm_context_size  || 8192 },
+            { label: 'Embed ctx length', value: (settings as any).embed_context_length   ?? 'auto' },
+            { label: 'Reranker ctx len', value: (settings as any).reranker_context_length ?? 'auto' },
           ].map(({ label, value }) => (
             <div key={label}>
               <p className="text-xs mb-0.5" style={{ color: 'var(--text-muted)' }}>{label}</p>
@@ -1060,6 +1068,40 @@ export default function ModelsPage() {
                 />
               </div>
             </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                  Embed context length (tokens)
+                  <span className="ml-1 font-normal" style={{ color: 'var(--text-muted)' }}>(embedding model's max)</span>
+                </label>
+                <input
+                  type="number" min={64} max={131072} step={64}
+                  placeholder="e.g. 512"
+                  className="input-field text-sm"
+                  value={modelConfig.embed_context_length ?? ''}
+                  onChange={(e: any) => setModelConfig({ ...modelConfig, embed_context_length: e.target.value ? parseInt(e.target.value) : null })}
+                />
+                <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
+                  Max tokens the embedding model can process per chunk. Leave blank to use auto-detected value.
+                </p>
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                  Reranker context length (tokens)
+                  <span className="ml-1 font-normal" style={{ color: 'var(--text-muted)' }}>(reranker model's max)</span>
+                </label>
+                <input
+                  type="number" min={64} max={131072} step={64}
+                  placeholder="e.g. 512"
+                  className="input-field text-sm"
+                  value={modelConfig.reranker_context_length ?? ''}
+                  onChange={(e: any) => setModelConfig({ ...modelConfig, reranker_context_length: e.target.value ? parseInt(e.target.value) : null })}
+                />
+                <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
+                  Max tokens for the reranker. Leave blank to use auto-detected value.
+                </p>
+              </div>
+            </div>
             <div>
               <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
                 System prompt
@@ -1112,6 +1154,8 @@ export default function ModelsPage() {
                     chunking_strategy: modelConfig.chunking_strategy,
                     llm_context_size: modelConfig.llm_context_size,
                     system_prompt: modelConfig.system_prompt || undefined,
+                    embed_context_length: modelConfig.embed_context_length ?? undefined,
+                    reranker_context_length: modelConfig.reranker_context_length ?? undefined,
                   })
                   setSettings(res.data)
                   toast.success('Model settings updated. Reindexing has been queued.')

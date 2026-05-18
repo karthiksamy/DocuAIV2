@@ -778,9 +778,8 @@ async def get_template_logo(
     template_id: int,
     position: str,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
 ):
-    """Serve a template logo image."""
+    """Serve a template logo image (public — required for <img> src tags)."""
     if position not in ("left", "center", "right"):
         raise HTTPException(400, "position must be left, center, or right")
     result = await db.execute(select(LetterTemplate).where(LetterTemplate.id == template_id))
