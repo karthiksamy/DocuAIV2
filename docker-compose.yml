@@ -427,12 +427,14 @@ services:
 
   # ── llama.cpp — Lightweight local inference server ───────────────────────────
   # Fast inference for GGUF models. Access at http://localhost:8081/v1
-  # Place a GGUF model in the volume and set: command: -m /models/your.gguf -c 4096 --host 0.0.0.0 --port 8080 -ngl 99
+  # Place a GGUF model in the volume and update command:
+  #   command: -m /models/your-model.gguf -c 4096 --host 0.0.0.0 --port 8080 -ngl 99
   #
-  # Image tags: server (CPU) | server-cuda (GPU)
-  # Versioned: ghcr.io/ggerganov/llama.cpp:server-cuda-cu<ver>-ubuntu22.04
+  # Registry: ghcr.io/ggml-org/llama.cpp  (moved from ggerganov → ggml-org)
+  # Tags: server (CPU) | server-cuda (CUDA 12) | server-cuda13 (CUDA 13)
+  # Docs: https://github.com/ggml-org/llama.cpp/blob/master/docs/docker.md
   svc-llamacpp:
-    image: ghcr.io/ggerganov/llama.cpp:server-cuda
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda
     container_name: docuai_svc_llamacpp
     restart: unless-stopped
     ports:
