@@ -5,7 +5,7 @@ import {
   Upload, FileText, Trash2, RefreshCw, Search,
   CheckCircle2, Clock, X, Plus, MessageSquare, Loader2, Layers, Tag, AlertTriangle,
   Eye, ChevronLeft, ChevronRight, Edit3, Save, RotateCcw, Monitor, Download,
-  History, CalendarClock, ShieldCheck, UserPlus, UserMinus,
+  History, CalendarClock, ShieldCheck, UserPlus, UserMinus, Mail, Heart,
 } from 'lucide-react'
 import { documentsApi, divisionsApi, adminApi } from '../services/api'
 import { useNavigate, Link } from 'react-router-dom'
@@ -787,12 +787,77 @@ function AccessControlModal({ doc, onClose }: { doc: Document; onClose: () => vo
   )
 }
 
+// ── Email Import Modal ────────────────────────────────────────────────────────
+function EmailImportModal({ onClose }: { onClose: () => void }) {
+  const [file, setFile] = useState<File | null>(null)
+  const [uploading, setUploading] = useState(false)
+  const qc = useQueryClient()
+
+  const handleImport = async () => {
+    if (!file) return
+    setUploading(true)
+    try {
+      const form = new FormData()
+      form.append('file', file)
+      await import('../services/api').then(({ api }) =>
+        api.post('/documents/import-email', form, { headers: { 'Content-Type': 'multipart/form-data' } })
+      )
+      toast.success('Email imported and queued for indexing.')
+      qc.invalidateQueries('documents')
+      onClose()
+    } catch (err: any) {
+      toast.error(err?.response?.data?.detail || 'Import failed.')
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div className="absolute inset-0 bg-black/60" onClick={onClose} />
+      <div className="relative w-full max-w-md rounded-2xl border p-6 space-y-4"
+        style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+        <div className="flex items-center justify-between">
+          <h2 className="font-semibold" style={{ color: 'var(--text-primary)' }}>Import Email</h2>
+          <button onClick={onClose} style={{ color: 'var(--text-muted)' }}><X size={16} /></button>
+        </div>
+        <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+          Upload a <strong>.eml</strong> or <strong>.msg</strong> email file to index it alongside your documents.
+        </p>
+        <label className="flex flex-col items-center justify-center gap-2 border-2 border-dashed rounded-xl p-6 cursor-pointer transition-colors"
+          style={{ borderColor: file ? 'var(--accent)' : 'var(--border-subtle)' }}>
+          <input type="file" accept=".eml,.msg" className="hidden"
+            onChange={e => setFile(e.target.files?.[0] ?? null)} />
+          <Mail size={24} style={{ color: file ? 'var(--accent)' : 'var(--text-muted)' }} />
+          <span className="text-sm" style={{ color: file ? 'var(--text-primary)' : 'var(--text-muted)' }}>
+            {file ? file.name : 'Click to select .eml or .msg file'}
+          </span>
+        </label>
+        <div className="flex justify-end gap-2">
+          <button onClick={onClose} className="px-4 py-2 text-sm rounded-lg border"
+            style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}>
+            Cancel
+          </button>
+          <button onClick={handleImport} disabled={!file || uploading}
+            className="flex items-center gap-1.5 px-4 py-2 text-sm rounded-lg text-white disabled:opacity-50"
+            style={{ background: 'var(--accent)' }}>
+            {uploading ? <Loader2 size={13} className="animate-spin" /> : <Mail size={13} />}
+            Import
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export default function DocumentsPage() {
   const { settings } = useSettingsStore()
   const currentUser = useAuthStore(s => s.user)
   const isDivisionAdmin = currentUser?.role === 'division_admin'
+  const isAdminLike = currentUser?.role === 'admin' || currentUser?.role === 'division_admin'
   const [showUpload, setShowUpload] = useState(false)
   const [showDesktopDownload, setShowDesktopDownload] = useState(false)
+  const [showEmailImport, setShowEmailImport] = useState(false)
   const [chunkViewDoc, setChunkViewDoc] = useState<Document | null>(null)
   const [versionsDoc, setVersionsDoc] = useState<Document | null>(null)
   const [expiryDoc, setExpiryDoc] = useState<Document | null>(null)
@@ -868,6 +933,7 @@ export default function DocumentsPage() {
   return (
     <div className="p-6 max-w-7xl mx-auto space-y-6 animate-fade-in">
       {showUpload && <UploadModal onClose={() => setShowUpload(false)} />}
+      {showEmailImport && <EmailImportModal onClose={() => setShowEmailImport(false)} />}
       {chunkViewDoc && <ChunkViewerModal doc={chunkViewDoc} onClose={() => setChunkViewDoc(null)} />}
       {showDesktopDownload && <DesktopDownloadModal onClose={() => setShowDesktopDownload(false)} />}
       {versionsDoc && <VersionHistoryModal doc={versionsDoc} onClose={() => setVersionsDoc(null)} />}
@@ -905,6 +971,11 @@ export default function DocumentsPage() {
           <button onClick={() => setShowDesktopDownload(true)} className="btn-secondary flex items-center gap-2 text-sm">
             <Monitor size={15} /> Desktop Utility
           </button>
+          {isAdminLike && (
+            <button onClick={() => setShowEmailImport(true)} className="btn-secondary flex items-center gap-2 text-sm">
+              <Mail size={15} /> Import Email
+            </button>
+          )}
           <button onClick={() => setShowUpload(true)} className="btn-primary flex items-center gap-2 text-sm">
             <Plus size={15} /> Upload Documents
           </button>
@@ -1069,15 +1140,23 @@ export default function DocumentsPage() {
                       {doc.file_size ? `${(doc.file_size / 1024 / 1024).toFixed(1)} MB` : '—'}
                     </td>
                     <td className="px-4 py-3">
-                      {doc.is_indexed ? (
-                        <span className="flex items-center gap-1 text-xs" style={{ color: 'var(--success)' }}>
-                          <CheckCircle2 size={12} /> Indexed
-                        </span>
-                      ) : (
-                        <span className="flex items-center gap-1 text-xs" style={{ color: 'var(--warning)' }}>
-                          <Clock size={12} /> {doc.index_status || 'Pending'}
-                        </span>
-                      )}
+                      <div className="flex flex-col gap-1">
+                        {doc.is_indexed ? (
+                          <span className="flex items-center gap-1 text-xs" style={{ color: 'var(--success)' }}>
+                            <CheckCircle2 size={12} /> Indexed
+                          </span>
+                        ) : (
+                          <span className="flex items-center gap-1 text-xs" style={{ color: 'var(--warning)' }}>
+                            <Clock size={12} /> {doc.index_status || 'Pending'}
+                          </span>
+                        )}
+                        {(doc as any).health_score != null && (
+                          <span className="flex items-center gap-1 text-xs"
+                            style={{ color: (doc as any).health_score >= 70 ? 'var(--success)' : (doc as any).health_score >= 40 ? '#f59e0b' : '#f87171' }}>
+                            <Heart size={11} /> {(doc as any).health_score}%
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="px-4 py-3 text-xs" style={{ color: 'var(--text-muted)' }}>
                       {format(new Date(doc.created_at), 'MMM d, yyyy')}

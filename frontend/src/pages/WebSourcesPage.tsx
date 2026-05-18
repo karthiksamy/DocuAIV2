@@ -27,6 +27,8 @@ interface WebSource {
   is_indexed: boolean
   tags: string[]
   created_at: string
+  recrawl_interval_hours: number | null
+  last_crawled_at: string | null
 }
 
 interface WebPage {
@@ -213,6 +215,41 @@ function StatusBadge({ status }: { status: WebSource['status'] }) {
 }
 
 // ─── Source card ──────────────────────────────────────────────────────────────
+function RecrawlIntervalSelector({ source }: { source: WebSource }) {
+  const qc = useQueryClient()
+  const [saving, setSaving] = useState(false)
+
+  const handleChange = async (val: string) => {
+    setSaving(true)
+    try {
+      const hours = val ? parseInt(val) : null
+      await api.patch(`/web-sources/${source.id}`, { recrawl_interval_hours: hours })
+      qc.invalidateQueries('web-sources')
+    } catch {}
+    finally { setSaving(false) }
+  }
+
+  return (
+    <span className="flex items-center gap-1 text-xs">
+      <RefreshCw size={10} style={{ color: 'var(--text-muted)' }} />
+      <select
+        value={source.recrawl_interval_hours ?? ''}
+        onChange={e => handleChange(e.target.value)}
+        disabled={saving}
+        className="text-xs px-1 py-0.5 rounded border focus:outline-none"
+        style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
+        title="Auto-recrawl interval"
+      >
+        <option value="">No auto-recrawl</option>
+        <option value="6">Every 6 h</option>
+        <option value="12">Every 12 h</option>
+        <option value="24">Daily</option>
+        <option value="168">Weekly</option>
+      </select>
+    </span>
+  )
+}
+
 function SourceCard({
   source,
   onDelete,
@@ -275,6 +312,12 @@ function SourceCard({
             <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
               {formatDistanceToNow(new Date(source.created_at), { addSuffix: true })}
             </span>
+            {source.last_crawled_at && (
+              <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                Last crawled {formatDistanceToNow(new Date(source.last_crawled_at), { addSuffix: true })}
+              </span>
+            )}
+            <RecrawlIntervalSelector source={source} />
           </div>
 
           {/* Progress bar while crawling */}

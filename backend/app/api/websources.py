@@ -47,6 +47,8 @@ class WebSourceResponse(BaseModel):
     is_indexed: bool
     tags: list
     created_at: datetime
+    recrawl_interval_hours: Optional[int] = None
+    last_crawled_at: Optional[datetime] = None
 
     class Config:
         from_attributes = True
@@ -323,6 +325,35 @@ async def recrawl_source(
 
     background_tasks.add_task(run_crawl_bg, source.id, current_user.id)
     return {"message": "Recrawl started"}
+
+
+class WebSourceUpdate(BaseModel):
+    recrawl_interval_hours: Optional[int] = None   # None = disable auto-recrawl
+
+
+@router.patch("/{source_id}", response_model=WebSourceResponse)
+async def update_source(
+    source_id: int,
+    payload: WebSourceUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Update web source settings (e.g. auto-recrawl interval)."""
+    result = await db.execute(
+        select(WebSource).where(WebSource.id == source_id, WebSource.owner_id == current_user.id)
+    )
+    source = result.scalar_one_or_none()
+    if not source:
+        raise HTTPException(404, "Web source not found")
+
+    if payload.recrawl_interval_hours is not None:
+        source.recrawl_interval_hours = payload.recrawl_interval_hours if payload.recrawl_interval_hours > 0 else None
+    elif 'recrawl_interval_hours' in payload.model_fields_set:
+        source.recrawl_interval_hours = None
+
+    await db.commit()
+    await db.refresh(source)
+    return WebSourceResponse.model_validate(source)
 
 
 @router.delete("/{source_id}", status_code=204)

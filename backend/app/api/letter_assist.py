@@ -253,6 +253,8 @@ class KeyInfoRequest(BaseModel):
 class SessionResponse(BaseModel):
     id: int
     title: Optional[str]
+    draft_name: Optional[str] = None
+    session_template_id: Optional[int] = None
     created_at: datetime
 
     class Config:
@@ -353,6 +355,7 @@ async def _get_ollama_model_ctx(model: str) -> int:
     return fallback
 
 
+
 async def _stream_letter(
     messages: List[dict],
     model: str,
@@ -361,45 +364,41 @@ async def _stream_letter(
 ) -> AsyncGenerator[str, None]:
     """Stream a letter response from whichever backend is configured."""
 
-    from app.services.ai_service import _stream_openai_compat_chat  # reuse helper
+    from app.services.ai_service import _stream_openai_compat_chat, _make_streaming_transport
 
-    # -1 = let the model generate until its natural EOS — no artificial length cap
-    # for OpenAI-compatible backends we use a very high ceiling instead of -1
-    ollama_num_predict = -1
+    # max_tokens is respected for Ollama (num_predict) to avoid runaway generation
+    # on short-response endpoints (extractInfo, smartReply, analyzeTone).
+    # Pass None / omit to allow unlimited generation for full letter drafts.
+    ollama_num_predict = max_tokens if max_tokens else -1
     openai_max_tokens  = max_tokens or 16384
 
-    backend  = runtime_cfg.chat_backend
-    # Fetch the model's actual context window from Ollama so num_ctx is always correct
-    # regardless of which model is active (llama3.2=131072, mistral=32768, etc.)
+    backend   = runtime_cfg.chat_backend
     model_ctx = await _get_ollama_model_ctx(model) if backend == "ollama" else 0
-    start   = time.time()
+    start     = time.time()
+
+    _BACKEND_LABELS = {
+        "vllm":       ("vLLM",        lambda: runtime_cfg.vllm_host),
+        "anythingllm":("AnythingLLM", lambda: runtime_cfg.anythingllm_host),
+        "localai":    ("LocalAI",     lambda: runtime_cfg.localai_host),
+        "lmstudio":   ("LM Studio",   lambda: runtime_cfg.lmstudio_host),
+        "llamacpp":   ("llama.cpp",   lambda: runtime_cfg.llamacpp_host),
+    }
 
     try:
         if backend in ("vllm", "localai", "lmstudio", "llamacpp"):
             if backend == "vllm":
-                host  = _strip_v1(runtime_cfg.vllm_host)
-                mdl   = runtime_cfg.vllm_chat_model or model
-                key   = ""
+                host = _strip_v1(runtime_cfg.vllm_host);  mdl = runtime_cfg.vllm_chat_model or model;   key = ""
             elif backend == "localai":
-                host  = _strip_v1(runtime_cfg.localai_host)
-                mdl   = runtime_cfg.localai_chat_model or model
-                key   = runtime_cfg.localai_api_key
+                host = _strip_v1(runtime_cfg.localai_host); mdl = runtime_cfg.localai_chat_model or model; key = runtime_cfg.localai_api_key
             elif backend == "lmstudio":
-                host  = _strip_v1(runtime_cfg.lmstudio_host)
-                mdl   = runtime_cfg.lmstudio_chat_model or model
-                key   = runtime_cfg.lmstudio_api_key
-            else:  # llamacpp
-                host  = _strip_v1(runtime_cfg.llamacpp_host)
-                mdl   = runtime_cfg.llamacpp_chat_model or model
-                key   = ""
+                host = _strip_v1(runtime_cfg.lmstudio_host); mdl = runtime_cfg.lmstudio_chat_model or model; key = runtime_cfg.lmstudio_api_key
+            else:
+                host = _strip_v1(runtime_cfg.llamacpp_host); mdl = runtime_cfg.llamacpp_chat_model or model; key = ""
             url = f"{host}/v1/chat/completions"
-            full = ""
             async for chunk in _stream_openai_compat_chat(url, mdl, messages, temperature, openai_max_tokens, key):
                 data = json.loads(chunk)
                 if data["type"] == "error":
-                    yield chunk
-                    return
-                full += data["content"]
+                    yield chunk; return
                 yield chunk
 
         elif backend == "anythingllm":
@@ -407,72 +406,103 @@ async def _stream_letter(
             mdl  = runtime_cfg.anythingllm_chat_model or model
             key  = runtime_cfg.anythingllm_api_key
             url  = f"{host}/chat/completions"
-            full = ""
             async for chunk in _stream_openai_compat_chat(url, mdl, messages, temperature, openai_max_tokens, key):
                 data = json.loads(chunk)
                 if data["type"] == "error":
-                    yield chunk
-                    return
-                full += data["content"]
+                    yield chunk; return
                 yield chunk
 
         else:
-            # Ollama — num_predict: -1 means generate until natural end-of-sequence
-            url  = f"{settings.OLLAMA_HOST}/api/chat"
-            full = ""
-            async with httpx.AsyncClient(timeout=600) as client:
-                async with client.stream(
-                    "POST", url,
-                    json={
-                        "model":    model,
-                        "messages": messages,
-                        "stream":   True,
-                        "options":  {
-                            "temperature": temperature,
-                            "num_predict": ollama_num_predict,
-                            "num_ctx": model_ctx,
-                        },
-                    },
-                ) as response:
-                    if response.status_code == 404:
-                        yield json.dumps({"type": "error",
-                            "content": f"Model '{model}' is not installed. Go to Models page to pull it."})
-                        return
-                    if response.status_code != 200:
-                        yield json.dumps({"type": "error",
-                            "content": f"Ollama returned HTTP {response.status_code}."})
-                        return
-                    async for line in response.aiter_lines():
-                        if not line:
-                            continue
-                        try:
-                            d = json.loads(line)
-                            if "message" in d and "content" in d["message"]:
-                                token = d["message"]["content"]
-                                full += token
-                                yield json.dumps({"type": "token", "content": token})
-                            if d.get("done"):
-                                break
-                        except json.JSONDecodeError:
-                            continue
+            # ── Ollama ───────────────────────────────────────────────────────
+            url = f"{settings.OLLAMA_HOST}/api/chat"
+
+            # Retry up to 3 times on transient connect errors ONLY.
+            # We must NOT retry after tokens have been yielded — that would send
+            # duplicate content to the client.  ConnectError always happens before
+            # any data arrives, so it is always safe to retry.
+            # RemoteProtocolError (mid-stream drop) is NOT retried here; the SSE
+            # keepalive layer will surface a clean error to the user instead.
+            last_err: Exception | None = None
+            tokens_yielded = False
+            for attempt in range(3):
+                if attempt:
+                    await asyncio.sleep(2 ** attempt)   # 2 s → 4 s back-off
+                try:
+                    async with httpx.AsyncClient(
+                        timeout=httpx.Timeout(connect=10, read=300, write=30, pool=10),
+                        transport=_make_streaming_transport(),
+                    ) as client:
+                        async with client.stream(
+                            "POST", url,
+                            json={
+                                "model":    model,
+                                "messages": messages,
+                                "stream":   True,
+                                "options":  {
+                                    "temperature": temperature,
+                                    "num_predict": ollama_num_predict,
+                                    "num_ctx":     model_ctx,
+                                },
+                            },
+                        ) as response:
+                            if response.status_code == 404:
+                                yield json.dumps({"type": "error",
+                                    "content": f"Model '{model}' is not installed. Go to Models page to pull it."})
+                                return
+                            if response.status_code != 200:
+                                yield json.dumps({"type": "error",
+                                    "content": f"Ollama returned HTTP {response.status_code}."})
+                                return
+                            async for line in response.aiter_lines():
+                                if not line:
+                                    continue
+                                try:
+                                    d = json.loads(line)
+                                    if "message" in d and "content" in d["message"]:
+                                        token = d["message"]["content"]
+                                        tokens_yielded = True
+                                        yield json.dumps({"type": "token", "content": token})
+                                    if d.get("done"):
+                                        break
+                                except json.JSONDecodeError:
+                                    continue
+                    last_err = None
+                    break   # success — exit retry loop
+                except httpx.ConnectError as exc:
+                    # Only retry connect errors (no data sent yet — safe to restart)
+                    last_err = exc
+                    logger.warning("Ollama connect error, retrying",
+                                   attempt=attempt + 1, error=str(exc))
+                    continue
+                except httpx.RemoteProtocolError as exc:
+                    # Mid-stream drop — do not retry (would duplicate already-sent tokens)
+                    logger.warning("Ollama dropped connection mid-stream", error=str(exc))
+                    if not tokens_yielded:
+                        last_err = exc
+                        continue   # safe to retry — nothing was sent yet
+                    # Some tokens were already sent; surface a clean error
+                    yield json.dumps({"type": "error",
+                        "content": "Ollama dropped the connection mid-generation. "
+                                   "The partial response above is what was received. "
+                                   "Try again or ask for the rest explicitly."})
+                    return
+
+            if last_err is not None:
+                yield json.dumps({"type": "error",
+                    "content": f"Cannot reach Ollama at {settings.OLLAMA_HOST} after 3 attempts. "
+                               "Check that Ollama is running and try again."})
+                return
 
         elapsed = int((time.time() - start) * 1000)
         yield json.dumps({"type": "done", "response_time_ms": elapsed})
 
     except httpx.ConnectError:
-        _labels = {
-            "vllm": ("vLLM", runtime_cfg.vllm_host),
-            "anythingllm": ("AnythingLLM", runtime_cfg.anythingllm_host),
-            "localai": ("LocalAI", runtime_cfg.localai_host),
-            "lmstudio": ("LM Studio", runtime_cfg.lmstudio_host),
-            "llamacpp": ("llama.cpp", runtime_cfg.llamacpp_host),
-        }
-        label, host_val = _labels.get(backend, ("Ollama", settings.OLLAMA_HOST))
+        name, host_fn = _BACKEND_LABELS.get(backend, ("Ollama", lambda: settings.OLLAMA_HOST))
         yield json.dumps({"type": "error",
-            "content": f"Cannot reach {label} at {host_val}. Make sure the service is running."})
+            "content": f"Cannot reach {name} at {host_fn()}. Make sure the service is running."})
     except httpx.TimeoutException:
         yield json.dumps({"type": "error",
-            "content": "Request timed out. The model may still be loading — try again."})
+            "content": "Request timed out. The model may still be loading — try again in a moment."})
     except Exception as e:
         logger.error("Letter stream error", error=str(e))
         yield json.dumps({"type": "error", "content": f"An error occurred: {str(e)}"})
@@ -771,6 +801,7 @@ async def get_template_logo(
 class LetterExportRequest(BaseModel):
     content: str
     template_id: Optional[int] = None
+    session_id: Optional[int] = None   # auto-resolve template from session if template_id absent
     title: Optional[str] = "Letter"
 
 
@@ -784,11 +815,24 @@ async def export_letter_docx(
     from fastapi.responses import Response as _Response
     from app.services.letter_docx import generate_letter_docx
 
+    # Resolve template_id: explicit > session's stored template
+    template_id = req.template_id
+    if not template_id and req.session_id:
+        sess_res = await db.execute(
+            select(LetterSession).where(
+                LetterSession.id == req.session_id,
+                LetterSession.user_id == current_user.id,
+            )
+        )
+        sess = sess_res.scalar_one_or_none()
+        if sess:
+            template_id = sess.session_template_id
+
     tpl = None
-    if req.template_id:
+    if template_id:
         result = await db.execute(
             select(LetterTemplate).where(
-                LetterTemplate.id == req.template_id,
+                LetterTemplate.id == template_id,
                 LetterTemplate.is_active == True,
             )
         )
@@ -859,9 +903,14 @@ async def stream_letter(
     for msg in history:
         llm_messages.append({"role": msg.role, "content": msg.content})
 
-    # Resolve template_id → inject body as draft_text (MODE 1)
+    is_first_message = len(history) == 0
+
+    # ── Resolve draft for this message ───────────────────────────────────────
+    # Priority: request payload → session storage → template from DB
     draft_text = request.draft_text
     attachment_name = request.attachment_name
+
+    # Resolve template_id → load body from DB
     if request.template_id and not draft_text:
         tpl_result = await db.execute(
             select(LetterTemplate).where(
@@ -873,6 +922,23 @@ async def stream_letter(
         if tpl:
             draft_text = tpl.body
             attachment_name = tpl.name
+
+    # First message with a draft → persist to session so follow-ups never need it again
+    if is_first_message and draft_text and not session.draft_text:
+        session.draft_text = draft_text
+        session.draft_name = attachment_name
+        if request.template_id and not session.session_template_id:
+            session.session_template_id = request.template_id
+        await db.commit()
+
+    # Follow-up message with no draft from frontend → inject from session (first message only)
+    # Follow-ups beyond the first rely on conversation history — no re-injection needed
+    if is_first_message and not draft_text and session.draft_text:
+        draft_text = session.draft_text
+        attachment_name = session.draft_name
+
+    # Sync activeTemplateId from session if not in the request
+    effective_template_id = request.template_id or session.session_template_id
 
     # Compose the final user message
     from datetime import date as _date
@@ -969,7 +1035,7 @@ async def stream_letter(
         session_id=session.id,
         role="user",
         content=request.message,
-        attachment_name=attachment_name,
+        attachment_name=attachment_name if is_first_message else None,
     )
     db.add(user_db_msg)
     await db.commit()
@@ -1360,3 +1426,163 @@ async def analyze_tone(
         return json.loads(m.group())
     except json.JSONDecodeError:
         raise HTTPException(502, "Could not parse LLM response as JSON. Try again.")
+
+
+# ── Template Variable Wizard ──────────────────────────────────────────────────
+
+import re as _re
+
+_PLACEHOLDER_RE = _re.compile(r'\[([A-Z][A-Z0-9_ ]{0,60})\]')
+
+# Placeholders that the system fills automatically — don't show in the wizard
+_AUTO_FILLED = {
+    "DATE", "दिनांक", "SUBJECT", "SUBJECT_LINE", "विषय",
+    "LETTER_BODY_CONTENT", "BODY", "CONTENT",
+}
+
+
+@router.get("/templates/{template_id}/variables")
+async def get_template_variables(
+    template_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Parse a template body and return the list of unique [PLACEHOLDER] markers
+    that a user must fill in (auto-filled system placeholders are excluded).
+    Used by the frontend Form Wizard to build the variable input form.
+    """
+    result = await db.execute(
+        select(LetterTemplate).where(
+            LetterTemplate.id == template_id,
+            LetterTemplate.is_active == True,
+        )
+    )
+    tpl = result.scalar_one_or_none()
+    if not tpl:
+        raise HTTPException(404, "Template not found.")
+
+    found = _PLACEHOLDER_RE.findall(tpl.body)
+    # Preserve order, deduplicate, exclude auto-filled ones
+    seen: set = set()
+    variables = []
+    for name in found:
+        upper = name.upper()
+        if upper not in _AUTO_FILLED and upper not in seen:
+            seen.add(upper)
+            variables.append({
+                "name": name,
+                "label": name.replace("_", " ").title(),
+                "required": True,
+            })
+
+    return {
+        "template_id": template_id,
+        "template_name": tpl.name,
+        "variables": variables,
+    }
+
+
+# ── Mail Merge / Bulk Letter Generation ──────────────────────────────────────
+
+class MailMergeRow(BaseModel):
+    variables: dict[str, str]   # e.g. {"RECIPIENT_NAME": "John Smith", "DATE": "01 Jan 2026"}
+
+
+class MailMergeRequest(BaseModel):
+    template_id: int
+    rows: List[MailMergeRow]
+    model: Optional[str] = None
+
+
+class MailMergeResultItem(BaseModel):
+    index: int
+    variables: dict
+    content: str
+    error: Optional[str] = None
+
+
+@router.post("/mail-merge", response_model=List[MailMergeResultItem])
+async def mail_merge(
+    req: MailMergeRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Bulk letter generation (Mail Merge).
+
+    For each row of variables, substitute the [PLACEHOLDER] markers in the
+    template and generate a complete letter via the LLM.
+
+    Returns a list of generated letters — one per input row.
+    Capped at 50 rows per request to avoid runaway generation.
+    """
+    MAX_ROWS = 50
+    if len(req.rows) == 0:
+        raise HTTPException(400, "rows cannot be empty.")
+    if len(req.rows) > MAX_ROWS:
+        raise HTTPException(400, f"Maximum {MAX_ROWS} rows per mail-merge request.")
+
+    result = await db.execute(
+        select(LetterTemplate).where(
+            LetterTemplate.id == req.template_id,
+            LetterTemplate.is_active == True,
+        )
+    )
+    tpl = result.scalar_one_or_none()
+    if not tpl:
+        raise HTTPException(404, "Template not found.")
+
+    model = req.model or runtime_cfg.default_model
+    from datetime import date as _date
+    today_str = _date.today().strftime("%d %B %Y")
+
+    results: List[MailMergeResultItem] = []
+
+    for idx, row in enumerate(req.rows):
+        # Apply variable substitutions to template body
+        body = tpl.body
+        for key, val in row.variables.items():
+            body = body.replace(f"[{key}]", val)
+            body = body.replace(f"[{key.upper()}]", val)
+
+        user_content = (
+            f"Today's date: {today_str}\n\n"
+            f"=== DRAFT DOCUMENT: {tpl.name} ===\n"
+            f"{body}\n"
+            f"=== END OF DRAFT ===\n\n"
+            f"USER REQUEST: Generate the complete letter using this template. "
+            f"Fill any remaining [PLACEHOLDER] markers with the supplied variables or leave as-is.\n\n"
+            f"BODY CONTENT INSTRUCTION: Write comprehensive letter body content. "
+            f"Cover all relevant aspects thoroughly."
+        )
+
+        llm_messages = [
+            {"role": "system", "content": LETTER_SYSTEM_PROMPT},
+            {"role": "user", "content": user_content},
+        ]
+
+        content = ""
+        error = None
+        try:
+            async for raw in _stream_letter(llm_messages, model, temperature=0.2):
+                try:
+                    d = json.loads(raw)
+                    if d["type"] == "token":
+                        content += d["content"]
+                    elif d["type"] == "error":
+                        error = d["content"]
+                        break
+                except (json.JSONDecodeError, KeyError):
+                    pass
+        except Exception as exc:
+            error = str(exc)
+
+        results.append(MailMergeResultItem(
+            index=idx,
+            variables=row.variables,
+            content=content,
+            error=error,
+        ))
+
+    return results

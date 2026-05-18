@@ -29,12 +29,16 @@ class LetterTemplate(Base):
 class LetterSession(Base):
     __tablename__ = "letter_sessions"
 
-    id         = Column(Integer, primary_key=True, index=True)
-    user_id    = Column(Integer, ForeignKey("users.id"), nullable=False)
-    title      = Column(String(500), nullable=True)
-    is_active  = Column(Boolean, default=True)
-    created_at = Column(DateTime(timezone=True), server_default=func.now())
-    updated_at = Column(DateTime(timezone=True), onupdate=func.now())
+    id                  = Column(Integer, primary_key=True, index=True)
+    user_id             = Column(Integer, ForeignKey("users.id"), nullable=False)
+    title               = Column(String(500), nullable=True)
+    is_active           = Column(Boolean, default=True)
+    # Session-level document context — saved on first message, never re-sent by frontend
+    draft_text          = Column(Text, nullable=True)
+    draft_name          = Column(String(500), nullable=True)
+    session_template_id = Column(Integer, ForeignKey("letter_templates.id", ondelete="SET NULL"), nullable=True)
+    created_at          = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at          = Column(DateTime(timezone=True), onupdate=func.now())
 
     user     = relationship("User", backref="letter_sessions")
     messages = relationship("LetterMessage", back_populates="session", cascade="all, delete-orphan")

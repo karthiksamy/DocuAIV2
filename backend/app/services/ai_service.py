@@ -31,6 +31,35 @@ from app.services.embedding import embed_texts
 
 logger = structlog.get_logger()
 
+
+def _make_streaming_transport() -> httpx.AsyncHTTPTransport:
+    """
+    httpx transport with TCP SO_KEEPALIVE enabled for all LLM backends.
+
+    Any long-running streaming connection can be silently dropped by:
+      • WSL2 (dev)     — Hyper-V virtual NIC NATs idle flows away
+      • Ubuntu+Docker  — iptables conntrack expires idle Docker bridge flows
+      • Network gear   — firewalls / load balancers with idle-timeout rules
+    This applies to Ollama AND every OpenAI-compat backend (vLLM, LocalAI,
+    LM Studio, llama.cpp, AnythingLLM).
+    Keepalive probes (every 15 s, up to 6 missed probes) let the OS detect a
+    dead socket quickly so we get a real exception instead of hanging until the
+    httpx read-timeout fires.
+    """
+    import socket
+    opts: list = []
+    try:
+        opts = [
+            (socket.SOL_SOCKET,  socket.SO_KEEPALIVE,   1),
+            (socket.IPPROTO_TCP, socket.TCP_KEEPIDLE,  15),
+            (socket.IPPROTO_TCP, socket.TCP_KEEPINTVL,  5),
+            (socket.IPPROTO_TCP, socket.TCP_KEEPCNT,    6),
+        ]
+    except AttributeError:
+        opts = [(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)]
+    return httpx.AsyncHTTPTransport(socket_options=opts)
+
+
 # ── Indian language support ───────────────────────────────────────────────────
 
 # Each entry: (unicode_start, unicode_end, language_name)
@@ -939,40 +968,79 @@ async def _stream_openai_compat_chat(
     max_tokens: int,
     api_key: str = "",
 ) -> AsyncGenerator[str, None]:
-    """Stream SSE tokens from any /v1/chat/completions compatible endpoint."""
+    """
+    Stream SSE tokens from any /v1/chat/completions compatible endpoint.
+    Applies TCP keepalive, per-operation timeouts, and connect-error retry so
+    that all backends (vLLM, LocalAI, LM Studio, llama.cpp, AnythingLLM) are
+    as resilient as the Ollama path.
+    """
     headers: dict = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
-    async with httpx.AsyncClient(timeout=600) as client:
-        async with client.stream(
-            "POST", url,
-            headers=headers,
-            json={
-                "model":       chat_model,
-                "messages":    messages,
-                "stream":      True,
-                "temperature": temperature,
-                "max_tokens":  max_tokens,
-            },
-        ) as response:
-            if response.status_code != 200:
-                body = await response.aread()
-                yield json.dumps({"type": "error",
-                    "content": f"Backend returned HTTP {response.status_code}: {body[:200].decode()}"})
-                return
-            async for line in response.aiter_lines():
-                if not line or not line.startswith("data: "):
-                    continue
-                raw = line[6:]
-                if raw.strip() == "[DONE]":
-                    return
-                try:
-                    data = json.loads(raw)
-                    token = data["choices"][0].get("delta", {}).get("content", "")
-                    if token:
-                        yield json.dumps({"type": "token", "content": token})
-                except (json.JSONDecodeError, KeyError, IndexError):
-                    continue
+
+    last_err: Exception | None = None
+    tokens_yielded = False
+    for attempt in range(3):
+        if attempt:
+            await asyncio.sleep(2 ** attempt)   # 2 s → 4 s backoff
+        try:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(connect=10, read=300, write=30, pool=10),
+                transport=_make_streaming_transport(),
+            ) as client:
+                async with client.stream(
+                    "POST", url,
+                    headers=headers,
+                    json={
+                        "model":       chat_model,
+                        "messages":    messages,
+                        "stream":      True,
+                        "temperature": temperature,
+                        "max_tokens":  max_tokens,
+                    },
+                ) as response:
+                    if response.status_code != 200:
+                        body = await response.aread()
+                        yield json.dumps({"type": "error",
+                            "content": f"Backend returned HTTP {response.status_code}: {body[:200].decode()}"})
+                        return
+                    async for line in response.aiter_lines():
+                        if not line or not line.startswith("data: "):
+                            continue
+                        raw = line[6:]
+                        if raw.strip() == "[DONE]":
+                            return
+                        try:
+                            data = json.loads(raw)
+                            token = data["choices"][0].get("delta", {}).get("content", "")
+                            if token:
+                                tokens_yielded = True
+                                yield json.dumps({"type": "token", "content": token})
+                        except (json.JSONDecodeError, KeyError, IndexError):
+                            continue
+            last_err = None
+            break   # success
+        except httpx.ConnectError as exc:
+            last_err = exc
+            logger.warning("LLM backend connect error, retrying",
+                           url=url, attempt=attempt + 1, error=str(exc))
+            continue
+        except httpx.RemoteProtocolError as exc:
+            logger.warning("LLM backend dropped connection mid-stream",
+                           url=url, error=str(exc))
+            if not tokens_yielded:
+                last_err = exc
+                continue
+            yield json.dumps({"type": "error",
+                "content": "The AI backend dropped the connection mid-generation. "
+                           "The partial response above is what was received. "
+                           "Try again or ask for the rest explicitly."})
+            return
+
+    if last_err is not None:
+        yield json.dumps({"type": "error",
+            "content": f"Cannot reach AI backend at {url} after 3 attempts. "
+                       "Check that the service is running and try again."})
 
 
 # ── Main streaming chat ───────────────────────────────────────────────────────
@@ -1223,53 +1291,85 @@ async def chat_stream(
         else:
             # ── Ollama streaming ─────────────────────────────────────────────
             url = f"{settings.OLLAMA_HOST}/api/chat"
-            async with httpx.AsyncClient(timeout=600) as client:
-                async with client.stream(
-                    "POST", url,
-                    json={
-                        "model":      model,
-                        "messages":   ollama_messages,
-                        "stream":     True,
-                        "keep_alive": -1,    # keep model in GPU — avoids reload delay
-                        "options":  {
-                            "temperature": temperature,
-                            "top_p":       0.9,
-                            "num_predict": max_tokens,
-                            "num_ctx":     _runtime_cfg.llm_context_size,
-                        },
-                    },
-                ) as response:
-                    if response.status_code == 404:
-                        logger.error("Ollama model not found", model=model)
-                        yield json.dumps({"type": "error",
-                            "content": f"Model '{model}' is not installed. Go to Models page to pull it."})
-                        return
-                    if response.status_code != 200:
-                        body = await response.aread()
-                        logger.error("Ollama returned error status",
-                                     status=response.status_code, body=body[:300].decode(errors="replace"))
-                        yield json.dumps({"type": "error",
-                            "content": f"Ollama returned HTTP {response.status_code}."})
-                        return
-                    async for line in response.aiter_lines():
-                        if line:
-                            try:
-                                data = json.loads(line)
-                                if "message" in data and "content" in data["message"]:
-                                    token = data["message"]["content"]
-                                    full_response += token
-                                    yield json.dumps({"type": "token", "content": token})
-                                if data.get("done"):
-                                    elapsed_ms = int((time.time() - start_time) * 1000)
-                                    yield json.dumps({
-                                        "type": "done",
-                                        "response_time_ms": elapsed_ms,
-                                        "total_content": full_response,
-                                        **done_payload,
-                                    })
-                                    return
-                            except json.JSONDecodeError:
-                                continue
+            last_err: Exception | None = None
+            tokens_yielded = False
+            for attempt in range(3):
+                if attempt:
+                    await asyncio.sleep(2 ** attempt)
+                try:
+                    async with httpx.AsyncClient(
+                        timeout=httpx.Timeout(connect=10, read=300, write=30, pool=10),
+                        transport=_make_streaming_transport(),
+                    ) as client:
+                        async with client.stream(
+                            "POST", url,
+                            json={
+                                "model":      model,
+                                "messages":   ollama_messages,
+                                "stream":     True,
+                                "keep_alive": -1,
+                                "options":  {
+                                    "temperature": temperature,
+                                    "top_p":       0.9,
+                                    "num_predict": max_tokens,
+                                    "num_ctx":     _runtime_cfg.llm_context_size,
+                                },
+                            },
+                        ) as response:
+                            if response.status_code == 404:
+                                logger.error("Ollama model not found", model=model)
+                                yield json.dumps({"type": "error",
+                                    "content": f"Model '{model}' is not installed. Go to Models page to pull it."})
+                                return
+                            if response.status_code != 200:
+                                body = await response.aread()
+                                logger.error("Ollama returned error status",
+                                             status=response.status_code, body=body[:300].decode(errors="replace"))
+                                yield json.dumps({"type": "error",
+                                    "content": f"Ollama returned HTTP {response.status_code}."})
+                                return
+                            async for line in response.aiter_lines():
+                                if line:
+                                    try:
+                                        data = json.loads(line)
+                                        if "message" in data and "content" in data["message"]:
+                                            token = data["message"]["content"]
+                                            full_response += token
+                                            tokens_yielded = True
+                                            yield json.dumps({"type": "token", "content": token})
+                                        if data.get("done"):
+                                            elapsed_ms = int((time.time() - start_time) * 1000)
+                                            yield json.dumps({
+                                                "type": "done",
+                                                "response_time_ms": elapsed_ms,
+                                                "total_content": full_response,
+                                                **done_payload,
+                                            })
+                                            return
+                                    except json.JSONDecodeError:
+                                        continue
+                    last_err = None
+                    break
+                except httpx.ConnectError as exc:
+                    last_err = exc
+                    logger.warning("Ollama connect error, retrying",
+                                   attempt=attempt + 1, error=str(exc))
+                    continue
+                except httpx.RemoteProtocolError as exc:
+                    logger.warning("Ollama dropped connection mid-stream", error=str(exc))
+                    if not tokens_yielded:
+                        last_err = exc
+                        continue
+                    yield json.dumps({"type": "error",
+                        "content": "Ollama dropped the connection mid-generation. "
+                                   "The partial response above is what was received. "
+                                   "Try again or ask for the rest explicitly."})
+                    return
+            if last_err is not None:
+                yield json.dumps({"type": "error",
+                    "content": f"Cannot reach Ollama at {settings.OLLAMA_HOST} after 3 attempts. "
+                               "Check that Ollama is running and try again."})
+                return
 
     except httpx.ConnectError as e:
         _backend_map = {

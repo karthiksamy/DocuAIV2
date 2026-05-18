@@ -161,8 +161,14 @@ export const letterAssistApi = {
   logoUrl: (templateId: number, position: 'left' | 'center' | 'right') =>
     `${import.meta.env.VITE_API_URL || ''}/letter-assist/templates/${templateId}/logo/${position}`,
   // Letterhead DOCX export
-  exportLetterDocx: (content: string, templateId?: number, title?: string) =>
-    api.post('/letter-assist/export-docx', { content, template_id: templateId, title }, { responseType: 'blob' }),
+  exportLetterDocx: (content: string, templateId?: number, title?: string, sessionId?: number) =>
+    api.post('/letter-assist/export-docx', { content, template_id: templateId, session_id: sessionId, title }, { responseType: 'blob' }),
+  // Template variable wizard
+  templateVariables: (templateId: number) =>
+    api.get(`/letter-assist/templates/${templateId}/variables`),
+  // Mail merge / bulk generation
+  mailMerge: (data: { template_id: number; rows: { variables: Record<string, string> }[]; model?: string }) =>
+    api.post('/letter-assist/mail-merge', data),
 }
 
 export const streamLetter = (
@@ -649,6 +655,74 @@ export const webSourcesApi = {
   add: (data: any) => api.post('/web-sources/', data),
   recrawl: (id: number) => api.post(`/web-sources/${id}/recrawl`),
   delete: (id: number) => api.delete(`/web-sources/${id}`),
+  setRecrawlInterval: (id: number, hours: number | null) =>
+    api.patch(`/web-sources/${id}`, { recrawl_interval_hours: hours }),
+}
+
+// Semantic Search
+export const searchApi = {
+  search: (params: { query: string; doc_type?: string; division_id?: number; limit?: number }) =>
+    api.post('/search', params),
+  docTypes: () => api.get('/search/doc-types'),
+}
+
+// Analytics (admin only)
+export const analyticsApi = {
+  summary: () => api.get('/analytics/summary'),
+  documentsOverTime: (days = 30) => api.get('/analytics/documents-over-time', { params: { days } }),
+  chatsOverTime: (days = 30) => api.get('/analytics/chats-over-time', { params: { days } }),
+  topDocuments: (limit = 10) => api.get('/analytics/top-documents', { params: { limit } }),
+  topUsers: (limit = 10) => api.get('/analytics/top-users', { params: { limit } }),
+  knowledgeGaps: (limit = 20) => api.get('/analytics/knowledge-gaps', { params: { limit } }),
+  storage: () => api.get('/analytics/storage'),
+  docTypes: () => api.get('/analytics/doc-types'),
+}
+
+// Audit Log (admin only)
+export const auditApi = {
+  list: (params?: { page?: number; page_size?: number; action?: string; username?: string }) =>
+    api.get('/audit', { params }),
+  actions: () => api.get('/audit/actions'),
+  clear: (older_than_days = 90) =>
+    api.delete('/audit/clear', { params: { older_than_days } }),
+}
+
+// Knowledge Base
+export const kbApi = {
+  list: (params?: { search?: string; page?: number; page_size?: number; division_id?: number; tag?: string }) =>
+    api.get('/kb', { params }),
+  get: (id: number) => api.get(`/kb/${id}`),
+  create: (data: { question: string; answer: string; tags?: string[]; division_id?: number }) =>
+    api.post('/kb', data),
+  update: (id: number, data: any) => api.put(`/kb/${id}`, data),
+  delete: (id: number) => api.delete(`/kb/${id}`),
+  promote: (data: { session_id: number; question: string; answer: string; tags?: string[]; division_id?: number }) =>
+    api.post('/kb/promote', data),
+  tags: () => api.get('/kb/tags/all'),
+}
+
+// Notifications
+export const notificationsApi = {
+  list: (params?: { unread_only?: boolean; page?: number }) =>
+    api.get('/notifications', { params }),
+  markRead: (id: number) => api.post(`/notifications/${id}/read`),
+  markAllRead: () => api.post('/notifications/read-all'),
+  delete: (id: number) => api.delete(`/notifications/${id}`),
+  push: (data: { user_ids?: number[]; type?: string; title: string; message: string; link?: string }) =>
+    api.post('/notifications/push', data),
+  clearOld: (days = 30) => api.delete('/notifications/clear-old', { params: { older_than_days: days } }),
+}
+
+// Document compare (streaming)
+export const compareApi = {
+  compare: (data: { document_id_a: number; document_id_b: number; aspects?: string[]; model?: string }) =>
+    api.post('/compare', data, { responseType: 'stream' }),
+}
+
+// Document health score
+export const documentHealthApi = {
+  get: (docId: number, refresh = false) =>
+    api.get(`/documents/${docId}/health`, { params: { refresh } }),
 }
 
 

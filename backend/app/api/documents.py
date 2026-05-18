@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 
 from app.core.database import get_db
-from app.core.security import get_current_user
+from app.core.security import get_current_user, get_current_admin
 from app.core.config import settings
 from app.models.user import User
 from app.models.document import Document, DocumentVersion, DocumentAccess
@@ -604,3 +604,146 @@ async def revoke_access(
         raise HTTPException(404, "Access grant not found")
     await db.delete(grant)
     await db.commit()
+
+
+# ── Document Health Score ─────────────────────────────────────────────────────
+
+class HealthScoreResponse(BaseModel):
+    document_id: int
+    score: int                    # 0-100
+    issues: list
+    checked_at: Optional[datetime]
+    classification: Optional[str]
+    classification_confidence: Optional[float]
+
+
+@router.get("/{doc_id}/health", response_model=HealthScoreResponse)
+async def get_health_score(
+    doc_id: int,
+    refresh: bool = False,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Return the document health score (0-100).
+    Pass ?refresh=true to re-compute it immediately via the Celery worker.
+    """
+    result = await db.execute(
+        _doc_access_filter(
+            select(Document).where(Document.id == doc_id, Document.is_expired == False),
+            current_user,
+        )
+    )
+    doc = result.scalar_one_or_none()
+    if not doc:
+        raise HTTPException(404, "Document not found.")
+
+    if refresh or doc.health_score is None:
+        from app.worker import compute_health_score as celery_health
+        celery_health.delay(doc_id)
+
+    return HealthScoreResponse(
+        document_id=doc.id,
+        score=doc.health_score or 0,
+        issues=doc.health_issues or [],
+        checked_at=doc.health_checked_at,
+        classification=doc.doc_classification,
+        classification_confidence=doc.classification_confidence,
+    )
+
+
+# ── Email Import ──────────────────────────────────────────────────────────────
+
+_ALLOWED_EMAIL_EXTS = {".eml", ".msg"}
+
+
+@router.post("/import-email", response_model=DocumentResponse, status_code=201)
+async def import_email(
+    file: UploadFile = File(...),
+    division_id: Optional[int] = Form(None),
+    category_id: Optional[int] = Form(None),
+    subcategory_id: Optional[int] = Form(None),
+    is_public: bool = Form(False),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_admin),   # admin only
+):
+    """
+    Import an email file (.eml or .msg) as a document.
+    The email is saved to the uploads folder and queued for indexing
+    just like a regular PDF/DOCX upload.
+    """
+    ext = Path(file.filename or "").suffix.lower()
+    if ext not in _ALLOWED_EMAIL_EXTS:
+        raise HTTPException(400, "Only .eml and .msg files are supported for email import.")
+
+    content = await file.read()
+    max_bytes = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
+    if len(content) > max_bytes:
+        raise HTTPException(400, f"File too large. Maximum {settings.MAX_UPLOAD_SIZE_MB} MB.")
+
+    # Extract subject + sender for use as title/description
+    subject = ""
+    sender = ""
+    try:
+        if ext == ".eml":
+            import email as _email
+            msg = _email.message_from_bytes(content)
+            subject = msg.get("Subject", "") or ""
+            sender = msg.get("From", "") or ""
+        elif ext == ".msg":
+            try:
+                import extract_msg
+                msg_obj = extract_msg.Message(content)
+                subject = msg_obj.subject or ""
+                sender = msg_obj.sender or ""
+            except ImportError:
+                pass   # extract_msg optional — fall back to filename
+    except Exception:
+        pass
+
+    title = subject.strip() or file.filename
+    description = f"Imported email from: {sender.strip()}" if sender.strip() else None
+
+    unique_filename = f"{uuid.uuid4()}{ext}"
+    user_dir = os.path.join(settings.UPLOAD_DIR, str(current_user.id))
+    os.makedirs(user_dir, exist_ok=True)
+    file_path = os.path.join(user_dir, unique_filename)
+
+    with open(file_path, "wb") as fh:
+        fh.write(content)
+
+    doc = Document(
+        owner_id=current_user.id,
+        filename=unique_filename,
+        original_filename=file.filename,
+        file_path=file_path,
+        file_size=len(content),
+        file_type="email",
+        doc_type="email",
+        title=title,
+        description=description,
+        division_id=division_id,
+        category_id=category_id,
+        subcategory_id=subcategory_id,
+        tags=[],
+        is_public=is_public,
+        is_indexed=False,
+        index_status="pending",
+    )
+    db.add(doc)
+    await db.commit()
+    await db.refresh(doc)
+
+    celery_process_document.delay(
+        document_id=doc.id,
+        file_path=file_path,
+        filename=file.filename,
+        owner_id=current_user.id,
+        division_id=division_id,
+        category_id=category_id,
+        subcategory_id=subcategory_id,
+        tags=[],
+        auto_categorize=True,
+    )
+
+    return doc

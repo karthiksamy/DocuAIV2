@@ -333,16 +333,20 @@ def stage_categorize(self, data, auto_categorize=False):
         import json
         
         prompt = (
-            "You are a document analyzer. Analyze the following document text and extract the title, a short summary (1-2 sentences), "
-            "and a list of 3-5 relevant tags. "
-            "Return ONLY a valid JSON object in the exact format below, with no other text, markdown, or explanation.\n"
-            '{"title": "Extracted Document Title", "summary": "Short summary of the document", "tags": ["tag1", "tag2", "tag3"]}\n\n'
+            "You are a document analyzer. Analyze the following document text and extract:\n"
+            "- title: a concise document title\n"
+            "- summary: 1-2 sentence summary\n"
+            "- tags: list of 3-5 relevant keyword tags\n"
+            "- classification: one of [Policy, Circular, Order, Notice, Report, Contract, Letter, Form, Manual, Act, Notification, Tender, Invoice, Email, Other]\n"
+            "- confidence: a number 0.0-1.0 indicating how confident you are in the classification\n"
+            "Return ONLY a valid JSON object in the exact format below, with no other text:\n"
+            '{"title": "...", "summary": "...", "tags": ["tag1", "tag2"], "classification": "Report", "confidence": 0.85}\n\n'
             f"Document Text:\n{data['text'][:3000]}"
         )
-        
+
         result = _run(chat_simple([{"role": "user", "content": prompt}], model=None, document_id=None, owner_id=None))
         result_text = result.get("content", "{}")
-            
+
         # Clean up possible markdown code blocks around JSON
         result_text = result_text.strip()
         if result_text.startswith("```json"):
@@ -352,15 +356,17 @@ def stage_categorize(self, data, auto_categorize=False):
         if result_text.endswith("```"):
             result_text = result_text[:-3]
         result_text = result_text.strip()
-            
+
         try:
             parsed = json.loads(result_text)
-            data["auto_title"] = parsed.get("title")
-            data["auto_summary"] = parsed.get("summary")
-            data["auto_tags"] = parsed.get("tags", [])
+            data["auto_title"]          = parsed.get("title")
+            data["auto_summary"]        = parsed.get("summary")
+            data["auto_tags"]           = parsed.get("tags", [])
+            data["auto_classification"] = parsed.get("classification")
+            data["auto_confidence"]     = parsed.get("confidence")
         except json.JSONDecodeError:
             logger.warning("Stage Categorize: Failed to parse LLM JSON output", output=result_text)
-            
+
         _cleanup()
         return data
     except Exception as e:
@@ -478,7 +484,13 @@ def stage_store(self, data, owner_id, division_id, category_id, subcategory_id, 
                         update_fields.append("tags=%s")
                         import json
                         update_values.append(json.dumps(combined_tags))
-                        
+                    if data.get("auto_classification"):
+                        update_fields.append("doc_classification=%s")
+                        update_values.append(data["auto_classification"])
+                    if data.get("auto_confidence") is not None:
+                        update_fields.append("classification_confidence=%s")
+                        update_values.append(float(data["auto_confidence"]))
+
                     if update_fields:
                         update_values.append(data["document_id"])
                         cur.execute(f"UPDATE documents SET {', '.join(update_fields)} WHERE id=%s", update_values)
@@ -1156,6 +1168,24 @@ def recrawl_web_source(source_id: int):
                     "UPDATE web_sources SET status='indexed', last_crawled_at=NOW() WHERE id=%s",
                     (source_id,)
                 )
+                # Push a notification to the source owner
+                cur.execute(
+                    "SELECT owner_id, title, url FROM web_sources WHERE id=%s",
+                    (source_id,)
+                )
+                row = cur.fetchone()
+                if row:
+                    owner_id, ws_title, ws_url = row
+                    label = ws_title or ws_url or f"source #{source_id}"
+                    cur.execute("""
+                        INSERT INTO notifications (user_id, type, title, message, link, is_read, created_at)
+                        VALUES (%s, 'recrawl_done', %s, %s, %s, FALSE, NOW())
+                    """, (
+                        owner_id,
+                        "Web source re-crawled",
+                        f'"{label}" has been successfully re-crawled and re-indexed.',
+                        "/web-sources",
+                    ))
         conn.close()
         logger.info("recrawl_web_source complete", source_id=source_id)
         return {"success": True}
@@ -1199,11 +1229,201 @@ def scheduled_cloud_sync():
         return {"error": str(e)}
 
 
+# ── Expiry Notification Beat Task ────────────────────────────────────────────
+
+@celery_app.task(name="app.worker.notify_expiry_soon")
+def notify_expiry_soon():
+    """
+    Create in-app notifications for documents expiring within 7 or 30 days.
+    Runs daily via beat.  One notification per document per window per owner.
+    """
+    logger.info("Task started: notify_expiry_soon")
+    import psycopg2
+    try:
+        conn = psycopg2.connect(
+            host=settings.POSTGRES_HOST, port=int(settings.POSTGRES_PORT),
+            dbname=settings.POSTGRES_DB, user=settings.POSTGRES_USER,
+            password=settings.POSTGRES_PASSWORD,
+        )
+        inserted = 0
+        with conn:
+            with conn.cursor() as cur:
+                # Fetch docs expiring within 30 days that haven't been notified yet today
+                cur.execute("""
+                    SELECT d.id, d.owner_id, d.original_filename, d.expires_at,
+                           EXTRACT(DAY FROM d.expires_at - NOW())::int AS days_left
+                    FROM documents d
+                    WHERE d.is_expired = FALSE
+                      AND d.expires_at IS NOT NULL
+                      AND d.expires_at > NOW()
+                      AND d.expires_at <= NOW() + INTERVAL '30 days'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM notifications n
+                          WHERE n.user_id = d.owner_id
+                            AND n.type = 'expiry_warning'
+                            AND n.message LIKE '%' || d.original_filename || '%'
+                            AND n.created_at > NOW() - INTERVAL '20 hours'
+                      )
+                """)
+                rows = cur.fetchall()
+
+                for doc_id, owner_id, filename, expires_at, days_left in rows:
+                    if days_left <= 7:
+                        title = f"Document expiring in {days_left} day(s)"
+                        urgency = "urgent"
+                    else:
+                        title = f"Document expiring in {days_left} days"
+                        urgency = "reminder"
+
+                    cur.execute("""
+                        INSERT INTO notifications (user_id, type, title, message, link, is_read, created_at)
+                        VALUES (%s, 'expiry_warning', %s, %s, %s, FALSE, NOW())
+                    """, (
+                        owner_id,
+                        title,
+                        f'"{filename}" will expire on {expires_at.strftime("%d %b %Y")}. '
+                        f'Please renew or archive it.',
+                        f"/documents?filter=expiring",
+                    ))
+                    inserted += 1
+
+        conn.close()
+        logger.info("notify_expiry_soon: notifications created", count=inserted)
+        return {"inserted": inserted}
+    except Exception as e:
+        logger.error("notify_expiry_soon failed", error=str(e))
+        return {"error": str(e)}
+
+
+# ── Document Health Score Celery Task ────────────────────────────────────────
+
+@celery_app.task(name="app.worker.compute_health_score")
+def compute_health_score(document_id: int):
+    """
+    Compute a document health score (0–100) and persist it.
+    Called on-demand from the /health endpoint or after indexing.
+
+    Checks:
+    - Is indexed (20 pts)
+    - Has title (10 pts)
+    - Has tags (10 pts)
+    - Has description/summary (10 pts)
+    - Has division assigned (10 pts)
+    - Page count > 0 (10 pts)
+    - Chunk count > 0 (10 pts)
+    - Not expiring soon (10 pts)
+    - Has doc_type (10 pts)
+    """
+    logger.info("Task started: compute_health_score", document_id=document_id)
+    import psycopg2
+    from datetime import datetime as _dt, timezone as _tz
+
+    try:
+        conn = psycopg2.connect(
+            host=settings.POSTGRES_HOST, port=int(settings.POSTGRES_PORT),
+            dbname=settings.POSTGRES_DB, user=settings.POSTGRES_USER,
+            password=settings.POSTGRES_PASSWORD,
+        )
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    SELECT is_indexed, title, tags, description, summary,
+                           division_id, page_count, chunk_count, expires_at, doc_type
+                    FROM documents WHERE id = %s
+                """, (document_id,))
+                row = cur.fetchone()
+                if not row:
+                    conn.close()
+                    return {"error": "document not found"}
+
+                (is_indexed, title, tags, description, summary,
+                 division_id, page_count, chunk_count, expires_at, doc_type) = row
+
+                score = 0
+                issues = []
+
+                if is_indexed:
+                    score += 20
+                else:
+                    issues.append("Document is not yet indexed.")
+
+                if title and title.strip():
+                    score += 10
+                else:
+                    issues.append("Missing title.")
+
+                if tags:
+                    score += 10
+                else:
+                    issues.append("No tags assigned.")
+
+                if (description and description.strip()) or (summary and summary.strip()):
+                    score += 10
+                else:
+                    issues.append("No description or summary.")
+
+                if division_id:
+                    score += 10
+                else:
+                    issues.append("Not assigned to a division.")
+
+                if page_count and page_count > 0:
+                    score += 10
+                else:
+                    issues.append("Page count unavailable.")
+
+                if chunk_count and chunk_count > 0:
+                    score += 10
+                else:
+                    issues.append("No content chunks stored.")
+
+                if doc_type and doc_type.strip():
+                    score += 10
+                else:
+                    issues.append("Document type not set.")
+
+                if expires_at:
+                    import json as _json
+                    from datetime import timedelta
+                    now = _dt.now(_tz.utc)
+                    if expires_at.tzinfo is None:
+                        expires_at = expires_at.replace(tzinfo=_tz.utc)
+                    days_left = (expires_at - now).days
+                    if days_left > 30:
+                        score += 10
+                    elif days_left > 7:
+                        issues.append(f"Expiring in {days_left} days.")
+                    else:
+                        issues.append(f"Expiring very soon ({days_left} days).")
+                else:
+                    score += 10   # no expiry set = not at risk
+
+                import json as _json
+                cur.execute("""
+                    UPDATE documents
+                    SET health_score = %s,
+                        health_issues = %s::jsonb,
+                        health_checked_at = NOW()
+                    WHERE id = %s
+                """, (score, _json.dumps(issues), document_id))
+
+        conn.close()
+        logger.info("compute_health_score complete", document_id=document_id, score=score)
+        return {"score": score, "issues": issues}
+    except Exception as e:
+        logger.error("compute_health_score failed", document_id=document_id, error=str(e))
+        return {"error": str(e)}
+
+
 # ── Celery Beat schedule ──────────────────────────────────────────────────────
 
 celery_app.conf.beat_schedule = {
     "expire-documents-daily": {
         "task": "app.worker.expire_documents",
+        "schedule": 86400,  # every 24 hours
+    },
+    "notify-expiry-soon-daily": {
+        "task": "app.worker.notify_expiry_soon",
         "schedule": 86400,  # every 24 hours
     },
     "scheduled-web-recrawl-hourly": {

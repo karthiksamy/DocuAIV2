@@ -21,12 +21,21 @@ from app.api.settings import router as settings_router
 from app.api.letter_assist import router as letter_assist_router
 from app.api.doc_gen import router as doc_gen_router
 from app.api.text_corrector import router as text_corrector_router
+from app.api.search import router as search_router
+from app.api.analytics import router as analytics_router
+from app.api.audit_log import router as audit_log_router
+from app.api.knowledge_base import router as knowledge_base_router
+from app.api.notifications import router as notifications_router
+from app.api.compare import router as compare_router
 from app.models.settings import AppSettings  # ensure table is created
 from app.models.graph import Entity, Relationship  # ensure graph tables are created
 from app.models.letter import LetterSession, LetterMessage, LetterTemplate  # ensure letter tables are created
 from app.models.doc_gen import DocGenHistory  # ensure doc_gen_history table is created
 from app.models.text_correction import TextCorrectionJob  # ensure table is created
 from app.models.document import DocumentVersion, DocumentAccess, KnowledgeGap  # new models
+from app.models.audit import AuditLog  # audit log
+from app.models.knowledge_base import KBArticle  # knowledge base
+from app.models.notification import Notification  # in-app notifications
 
 
 @asynccontextmanager
@@ -78,6 +87,10 @@ async def lifespan(app: FastAPI):
             "ALTER TABLE letter_templates ADD COLUMN IF NOT EXISTS logo_center VARCHAR(500)",
             "ALTER TABLE letter_templates ADD COLUMN IF NOT EXISTS logo_right VARCHAR(500)",
             "ALTER TABLE letter_templates ADD COLUMN IF NOT EXISTS org_header TEXT",
+            # LetterAssist session-level document/template context
+            "ALTER TABLE letter_sessions ADD COLUMN IF NOT EXISTS draft_text TEXT",
+            "ALTER TABLE letter_sessions ADD COLUMN IF NOT EXISTS draft_name VARCHAR(500)",
+            "ALTER TABLE letter_sessions ADD COLUMN IF NOT EXISTS session_template_id INTEGER REFERENCES letter_templates(id) ON DELETE SET NULL",
             # DocGen history table
             "CREATE TABLE IF NOT EXISTS doc_gen_history (id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), title VARCHAR(500), prompt TEXT NOT NULL, format VARCHAR(20) NOT NULL, content TEXT, filename VARCHAR(500), created_at TIMESTAMPTZ DEFAULT NOW())",
             "ALTER TABLE doc_gen_history ADD COLUMN IF NOT EXISTS is_pinned BOOLEAN DEFAULT FALSE",
@@ -153,6 +166,54 @@ async def lifespan(app: FastAPI):
                 resolution_note TEXT,
                 created_at TIMESTAMPTZ DEFAULT NOW()
             )""",
+            # ── Audit Log (Feature 8) ─────────────────────────────────────────────
+            """CREATE TABLE IF NOT EXISTS audit_logs (
+                id SERIAL PRIMARY KEY,
+                user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                username VARCHAR(100),
+                action VARCHAR(100) NOT NULL,
+                resource_type VARCHAR(50),
+                resource_id INTEGER,
+                resource_name VARCHAR(500),
+                details JSONB,
+                ip_address VARCHAR(50),
+                created_at TIMESTAMPTZ DEFAULT NOW()
+            )""",
+            "CREATE INDEX IF NOT EXISTS ix_audit_logs_action ON audit_logs(action)",
+            "CREATE INDEX IF NOT EXISTS ix_audit_logs_created_at ON audit_logs(created_at DESC)",
+            # ── Knowledge Base (Feature 7) ────────────────────────────────────────
+            """CREATE TABLE IF NOT EXISTS kb_articles (
+                id SERIAL PRIMARY KEY,
+                question TEXT NOT NULL,
+                answer TEXT NOT NULL,
+                tags JSONB DEFAULT '[]',
+                division_id INTEGER REFERENCES divisions(id) ON DELETE SET NULL,
+                source_session_id INTEGER REFERENCES chat_sessions(id) ON DELETE SET NULL,
+                is_active BOOLEAN DEFAULT TRUE,
+                view_count INTEGER DEFAULT 0,
+                created_by INTEGER NOT NULL REFERENCES users(id),
+                created_at TIMESTAMPTZ DEFAULT NOW(),
+                updated_at TIMESTAMPTZ
+            )""",
+            # ── Notifications (Feature 9) ─────────────────────────────────────────
+            """CREATE TABLE IF NOT EXISTS notifications (
+                id SERIAL PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                type VARCHAR(50) NOT NULL,
+                title VARCHAR(200) NOT NULL,
+                message TEXT NOT NULL,
+                link VARCHAR(500),
+                is_read BOOLEAN DEFAULT FALSE,
+                created_at TIMESTAMPTZ DEFAULT NOW()
+            )""",
+            "CREATE INDEX IF NOT EXISTS ix_notifications_user_id ON notifications(user_id)",
+            # ── Document auto-classification columns (Feature 2) ──────────────────
+            "ALTER TABLE documents ADD COLUMN IF NOT EXISTS doc_classification VARCHAR(100)",
+            "ALTER TABLE documents ADD COLUMN IF NOT EXISTS classification_confidence FLOAT",
+            # ── Document health score columns (Feature 3) ─────────────────────────
+            "ALTER TABLE documents ADD COLUMN IF NOT EXISTS health_score INTEGER",
+            "ALTER TABLE documents ADD COLUMN IF NOT EXISTS health_issues JSONB",
+            "ALTER TABLE documents ADD COLUMN IF NOT EXISTS health_checked_at TIMESTAMPTZ",
         ]:
             try:
                 await conn.execute(__import__('sqlalchemy').text(stmt))
@@ -282,6 +343,12 @@ app.include_router(extraction.router,     prefix="/api/extraction",    tags=["Ex
 app.include_router(letter_assist_router,  prefix="/api/letter-assist",   tags=["LetterAssist"])
 app.include_router(doc_gen_router,        prefix="/api/doc-gen",         tags=["DocGen"])
 app.include_router(text_corrector_router, prefix="/api/text-corrector",  tags=["TextCorrector"])
+app.include_router(search_router,         prefix="/api/search",          tags=["Search"])
+app.include_router(analytics_router,      prefix="/api/analytics",       tags=["Analytics"])
+app.include_router(audit_log_router,      prefix="/api/audit",           tags=["Audit"])
+app.include_router(knowledge_base_router, prefix="/api/kb",              tags=["Knowledge Base"])
+app.include_router(notifications_router,  prefix="/api/notifications",   tags=["Notifications"])
+app.include_router(compare_router,        prefix="/api/compare",         tags=["Compare"])
 
 
 @app.get("/api/health")

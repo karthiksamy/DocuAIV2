@@ -376,12 +376,26 @@ export default function LetterAssistPage() {
     }).catch(() => {})
   }, [sessionId])
 
-  // ── Sync URL param → state ─────────────────────────────────────────────────
+  // ── Sync URL param → state; restore session context (document/template) ────
   useEffect(() => {
     const id = paramSessionId ? parseInt(paramSessionId, 10) : null
     setSessionId(id)
-    setDraft(null)
-  }, [paramSessionId])
+    if (!id) {
+      setDraft(null)
+      setActiveTemplateId(undefined)
+      return
+    }
+    // Restore document/template badge from session metadata (works after page reload)
+    const session = (sessions as any[]).find(s => s.id === id)
+    if (session?.draft_name) {
+      // Keep draft.text empty — backend stored the full text; frontend only needs the name for display
+      setDraft({ name: session.draft_name, text: '', truncated: false })
+      if (session.session_template_id) setActiveTemplateId(session.session_template_id)
+    } else {
+      setDraft(null)
+      setActiveTemplateId(undefined)
+    }
+  }, [paramSessionId, sessions])
 
   // ── Auto-scroll ────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -414,10 +428,15 @@ export default function LetterAssistPage() {
       else toast.success(`Draft loaded: ${filename}`)
 
       // Auto-run Key Info Extractor in background
+      setLoadingKeyInfo(true)
       letterAssistApi.extractInfo(text).then(r => {
         setKeyInfo(r.data)
         setKeyInfoOpen(true)
-      }).catch(() => {})
+      }).catch(() => {
+        toast('Could not extract key info from document.', { icon: '⚠️' })
+      }).finally(() => {
+        setLoadingKeyInfo(false)
+      })
     } catch (err: any) {
       toast.error(err.response?.data?.detail || 'Failed to read file')
     } finally {
@@ -494,26 +513,42 @@ export default function LetterAssistPage() {
   const doSend = useCallback((text: string, templateId?: number) => {
     if (!text || isStreaming) return
 
-    if (templateId) setActiveTemplateId(templateId)
+    // Resolve the active draft: prefer existing draft, else hydrate from selected template
+    let activeDraft = draft
+    if (templateId) {
+      setActiveTemplateId(templateId)
+      if (!activeDraft) {
+        const tpl = dbTemplates.find(t => t.id === templateId)
+        if (tpl) {
+          activeDraft = { name: tpl.name, text: tpl.body, truncated: false }
+          setDraft(activeDraft)
+        }
+      }
+    }
 
     const userMsg: LocalMessage = {
       role: 'user',
       content: text,
-      attachment_name: draft?.name,
+      attachment_name: activeDraft?.name,
     }
     setMessages(prev => [...prev, userMsg])
     setMessages(prev => [...prev, { role: 'assistant', content: '', isStreaming: true }])
     setInput('')
-    setDraft(null)
+    // Draft is intentionally NOT cleared — it persists as session context so the
+    // user never needs to re-upload or re-select the template for follow-up messages.
     setIsStreaming(true)
+
+    // Only include draft_text on the FIRST message — backend saves it to the session.
+    // Follow-up messages use conversation history; backend re-injects from session when needed.
+    const isFirstMessage = messages.length === 0
 
     const ctrl = streamLetter(
       {
         session_id: sessionId ?? undefined,
         message: text,
-        draft_text: draft?.text,
-        attachment_name: draft?.name,
-        template_id: templateId,
+        draft_text: isFirstMessage ? activeDraft?.text || undefined : undefined,
+        attachment_name: isFirstMessage ? activeDraft?.name || undefined : undefined,
+        template_id: isFirstMessage ? templateId : undefined,
         model: selectedModel || undefined,
       },
       (token) => {
@@ -541,6 +576,11 @@ export default function LetterAssistPage() {
           }
           return updated
         })
+        // First message done: backend has saved the draft text — drop the heavy text
+        // from memory but keep the name so the session context badge stays visible.
+        if (isFirstMessage) {
+          setDraft(prev => prev?.text ? { ...prev, text: '' } : prev)
+        }
         if (session_id && !sessionId) {
           setSessionId(session_id)
           navigate(`/letter-assist/${session_id}`, { replace: true })
@@ -562,7 +602,7 @@ export default function LetterAssistPage() {
       }
     )
     setAbortCtrl(ctrl)
-  }, [isStreaming, sessionId, draft, navigate, refetchSessions])
+  }, [isStreaming, sessionId, draft, dbTemplates, navigate, refetchSessions])
 
   // ── Send ──────────────────────────────────────────────────────────────────
   const handleSend = useCallback(() => {
@@ -694,8 +734,10 @@ export default function LetterAssistPage() {
       const ts = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 15)
       const filename = `draft_${ts}.docx`
       let res: any
-      if (activeTemplateId) {
-        res = await letterAssistApi.exportLetterDocx(content, activeTemplateId, title)
+      // Pass session_id so backend can auto-resolve the stored template even if
+      // activeTemplateId was lost (e.g. after page reload).
+      if (activeTemplateId || sessionId) {
+        res = await letterAssistApi.exportLetterDocx(content, activeTemplateId, title, sessionId ?? undefined)
       } else {
         res = await exportApi.generate(content, 'docx', title)
       }
@@ -1162,6 +1204,9 @@ export default function LetterAssistPage() {
                             const msg = pendingMessage!
                             setPendingMessage(null)
                             setInput('')
+                            // Pre-set draft so template body persists as session context
+                            setDraft({ name: tpl.name, text: tpl.body, truncated: false })
+                            setActiveTemplateId(tpl.id)
                             doSend(msg, tpl.id)
                           }}
                           className="text-left p-3 rounded-xl text-xs transition-all hover:scale-[1.01]"
@@ -1396,16 +1441,28 @@ export default function LetterAssistPage() {
             </div>
           )}
 
-          {/* Draft badge */}
+          {/* Draft / session context badge */}
           {draft && (
             <div className="flex items-center gap-2 mb-2 px-3 py-1.5 rounded-lg text-xs"
-              style={{ background: 'color-mix(in srgb, #10b981 15%, transparent)', border: '1px solid color-mix(in srgb, #10b981 30%, transparent)' }}>
+              style={{
+                background: messages.length > 0
+                  ? 'color-mix(in srgb, #10b981 10%, transparent)'
+                  : 'color-mix(in srgb, #10b981 15%, transparent)',
+                border: `1px solid color-mix(in srgb, #10b981 ${messages.length > 0 ? '20' : '30'}%, transparent)`,
+              }}>
               <Paperclip size={12} style={{ color: '#10b981' }} />
               <span className="flex-1 truncate font-medium" style={{ color: '#10b981' }}>
-                Draft loaded: {draft.name}
-                {draft.truncated && <span className="ml-1 text-[10px] opacity-70">(truncated)</span>}
+                {messages.length > 0
+                  ? <><span className="opacity-60 font-normal">Session context: </span>{draft.name}</>
+                  : <>Draft loaded: {draft.name}</>
+                }
+                {draft.truncated && <span className="ml-1 text-[10px] opacity-60">(truncated)</span>}
               </span>
-              <button onClick={() => setDraft(null)} style={{ color: '#10b981' }}>
+              <span className="text-[10px] opacity-50 mr-1 hidden sm:inline" style={{ color: '#10b981' }}>
+                {messages.length > 0 ? 'included in every message' : ''}
+              </span>
+              <button onClick={() => { setDraft(null); setActiveTemplateId(undefined) }}
+                title="Remove context" style={{ color: '#10b981' }}>
                 <XIcon size={12} />
               </button>
             </div>

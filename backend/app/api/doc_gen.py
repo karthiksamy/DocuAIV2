@@ -242,7 +242,7 @@ async def _stream_gen(
     temperature: float = 0.4,
     max_tokens: Optional[int] = None,
 ) -> AsyncGenerator[str, None]:
-    from app.services.ai_service import _stream_openai_compat_chat
+    from app.services.ai_service import _stream_openai_compat_chat, _make_streaming_transport
 
     if max_tokens is None:
         max_tokens = runtime_cfg.llm_context_size
@@ -290,39 +290,71 @@ async def _stream_gen(
         else:
             # Ollama
             url = f"{settings.OLLAMA_HOST}/api/chat"
-            async with httpx.AsyncClient(timeout=600) as client:
-                async with client.stream(
-                    "POST", url,
-                    json={
-                        "model":    model,
-                        "messages": messages,
-                        "stream":   True,
-                        "options":  {
-                            "temperature": temperature,
-                            "num_predict": max_tokens,
-                            "num_ctx":     runtime_cfg.llm_context_size,
-                        },
-                    },
-                ) as response:
-                    if response.status_code == 404:
-                        yield json.dumps({"type": "error",
-                            "content": f"Model '{model}' is not installed. Go to Models page to pull it."})
-                        return
-                    if response.status_code != 200:
-                        yield json.dumps({"type": "error",
-                            "content": f"Ollama returned HTTP {response.status_code}."})
-                        return
-                    async for line in response.aiter_lines():
-                        if not line:
-                            continue
-                        try:
-                            d = json.loads(line)
-                            if "message" in d and "content" in d["message"]:
-                                yield json.dumps({"type": "token", "content": d["message"]["content"]})
-                            if d.get("done"):
-                                break
-                        except json.JSONDecodeError:
-                            continue
+            last_err: Exception | None = None
+            tokens_yielded = False
+            for attempt in range(3):
+                if attempt:
+                    await asyncio.sleep(2 ** attempt)
+                try:
+                    async with httpx.AsyncClient(
+                        timeout=httpx.Timeout(connect=10, read=300, write=30, pool=10),
+                        transport=_make_streaming_transport(),
+                    ) as client:
+                        async with client.stream(
+                            "POST", url,
+                            json={
+                                "model":    model,
+                                "messages": messages,
+                                "stream":   True,
+                                "options":  {
+                                    "temperature": temperature,
+                                    "num_predict": max_tokens,
+                                    "num_ctx":     runtime_cfg.llm_context_size,
+                                },
+                            },
+                        ) as response:
+                            if response.status_code == 404:
+                                yield json.dumps({"type": "error",
+                                    "content": f"Model '{model}' is not installed. Go to Models page to pull it."})
+                                return
+                            if response.status_code != 200:
+                                yield json.dumps({"type": "error",
+                                    "content": f"Ollama returned HTTP {response.status_code}."})
+                                return
+                            async for line in response.aiter_lines():
+                                if not line:
+                                    continue
+                                try:
+                                    d = json.loads(line)
+                                    if "message" in d and "content" in d["message"]:
+                                        tokens_yielded = True
+                                        yield json.dumps({"type": "token", "content": d["message"]["content"]})
+                                    if d.get("done"):
+                                        break
+                                except json.JSONDecodeError:
+                                    continue
+                    last_err = None
+                    break
+                except httpx.ConnectError as exc:
+                    last_err = exc
+                    logger.warning("Ollama connect error (docgen), retrying",
+                                   attempt=attempt + 1, error=str(exc))
+                    continue
+                except httpx.RemoteProtocolError as exc:
+                    logger.warning("Ollama dropped connection mid-stream (docgen)", error=str(exc))
+                    if not tokens_yielded:
+                        last_err = exc
+                        continue
+                    yield json.dumps({"type": "error",
+                        "content": "Ollama dropped the connection mid-generation. "
+                                   "The partial content above is what was received. "
+                                   "Try again or ask for the rest explicitly."})
+                    return
+            if last_err is not None:
+                yield json.dumps({"type": "error",
+                    "content": f"Cannot reach Ollama at {settings.OLLAMA_HOST} after 3 attempts. "
+                               "Check that Ollama is running and try again."})
+                return
 
         elapsed = int((time.time() - start) * 1000)
         yield json.dumps({"type": "done", "response_time_ms": elapsed})

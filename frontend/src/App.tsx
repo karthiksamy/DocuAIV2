@@ -28,6 +28,13 @@ import DocGenPage from './pages/DocGenPage'
 import ChangePasswordPage from './pages/ChangePasswordPage'
 import SetupWizardPage from './pages/SetupWizardPage'
 import TextCorrectorPage from './pages/TextCorrectorPage'
+import SearchPage from './pages/SearchPage'
+import AnalyticsPage from './pages/AnalyticsPage'
+import AuditLogPage from './pages/AuditLogPage'
+import KnowledgeBasePage from './pages/KnowledgeBasePage'
+import MailMergePage from './pages/MailMergePage'
+import ComparePage from './pages/ComparePage'
+import NotificationsPage from './pages/NotificationsPage'
 import AppLayout from './components/layout/AppLayout'
 import SessionTimeoutManager from './components/SessionTimeoutManager'
 
@@ -123,6 +130,13 @@ export default function App() {
           <Route path="letter-assist/:sessionId" element={<FeatureRoute settingKey="letter_assist"><LetterAssistPage /></FeatureRoute>} />
           <Route path="doc-gen" element={<FeatureRoute settingKey="doc_gen"><DocGenPage /></FeatureRoute>} />
           <Route path="text-corrector" element={<TextCorrectorPage />} />
+          <Route path="search" element={<SearchPage />} />
+          <Route path="compare" element={<ComparePage />} />
+          <Route path="notifications" element={<NotificationsPage />} />
+          <Route path="knowledge-base" element={<KnowledgeBasePage />} />
+          <Route path="mail-merge" element={<FeatureRoute settingKey="letter_assist"><MailMergePage /></FeatureRoute>} />
+          <Route path="analytics" element={<AdminRoute><AnalyticsPage /></AdminRoute>} />
+          <Route path="audit-log" element={<AdminOnlyRoute><AuditLogPage /></AdminOnlyRoute>} />
           <Route path="models" element={<AdminOnlyRoute><ModelsPage /></AdminOnlyRoute>} />
           <Route
             path="admin"

@@ -1,13 +1,16 @@
-import { Outlet, NavLink, useNavigate } from 'react-router-dom'
+import { Outlet, NavLink, useNavigate, Link } from 'react-router-dom'
 import { useState } from 'react'
+import { useQuery } from 'react-query'
 import {
   LayoutDashboard, FileText, MessageSquare, Mail,
-  Shield, LogOut, ChevronLeft, ChevronRight, Bot, Menu, Cpu, Globe, Cloud, Sun, Moon, Database, Wand2, ScanText
+  Shield, LogOut, ChevronLeft, ChevronRight, Bot, Menu, Cpu, Globe, Cloud, Sun, Moon,
+  Database, Wand2, ScanText, Search, BookOpen, BarChart2, ClipboardList, Copy,
+  GitCompare, Bell,
 } from 'lucide-react'
 import { useAuthStore } from '../../store/authStore'
 import { useThemeStore } from '../../store/themeStore'
 import { useSettingsStore } from '../../store/settingsStore'
-import { authApi } from '../../services/api'
+import { authApi, notificationsApi } from '../../services/api'
 import { SessionCountdownBadge } from '../SessionTimeoutManager'
 import clsx from 'clsx'
 
@@ -18,6 +21,13 @@ export default function AppLayout() {
   const { theme, toggleTheme } = useThemeStore()
   const { settings } = useSettingsStore()
   const navigate = useNavigate()
+
+  const { data: notifData } = useQuery(
+    'notifications-unread-count',
+    () => notificationsApi.list({ unread_only: true, page: 1 }).then(r => r.data),
+    { refetchInterval: 60_000 },   // poll every minute
+  )
+  const unreadCount: number = notifData?.unread_count ?? 0
 
   // Resolve which features this user's role can access
   const role = user?.role ?? 'viewer'
@@ -32,16 +42,22 @@ export default function AppLayout() {
   // adminOnly: visible to admin + division_admin
   // centralAdminOnly: visible only to central admin (admin role)
   const navItems = [
-    { to: '/dashboard',     icon: LayoutDashboard, label: 'Dashboard',     adminOnly: true,  centralAdminOnly: false },
-    { to: '/documents',     icon: FileText,        label: 'Documents',     adminOnly: true,  centralAdminOnly: false },
-    { to: '/chat',          icon: MessageSquare,   label: 'Chat',          adminOnly: false, centralAdminOnly: false },
-    { to: '/letter-assist', icon: Mail,            label: 'LetterAssist',  adminOnly: false, centralAdminOnly: false, featureEnabled: canLetterAssist },
-    { to: '/doc-gen',       icon: Wand2,           label: 'DocGen',        adminOnly: false, centralAdminOnly: false, featureEnabled: canDocGen },
-    { to: '/text-corrector',icon: ScanText,        label: 'Text Corrector',adminOnly: false, centralAdminOnly: false },
-    { to: '/models',        icon: Cpu,             label: 'Models',        adminOnly: true,  centralAdminOnly: true  },
-    { to: '/web-sources',   icon: Globe,           label: 'Web Sources',   adminOnly: true,  centralAdminOnly: true  },
-    { to: '/cloud-sync',    icon: Cloud,           label: 'Cloud Sync',    adminOnly: true,  centralAdminOnly: true  },
-    { to: '/extraction',    icon: Database,        label: 'Extraction',    adminOnly: true,  centralAdminOnly: true  },
+    { to: '/dashboard',      icon: LayoutDashboard, label: 'Dashboard',     adminOnly: true,  centralAdminOnly: false },
+    { to: '/documents',      icon: FileText,        label: 'Documents',     adminOnly: true,  centralAdminOnly: false },
+    { to: '/chat',           icon: MessageSquare,   label: 'Chat',          adminOnly: false, centralAdminOnly: false },
+    { to: '/letter-assist',  icon: Mail,            label: 'LetterAssist',  adminOnly: false, centralAdminOnly: false, featureEnabled: canLetterAssist },
+    { to: '/mail-merge',     icon: Copy,            label: 'Mail Merge',    adminOnly: false, centralAdminOnly: false, featureEnabled: canLetterAssist },
+    { to: '/doc-gen',        icon: Wand2,           label: 'DocGen',        adminOnly: false, centralAdminOnly: false, featureEnabled: canDocGen },
+    { to: '/text-corrector', icon: ScanText,        label: 'Text Corrector',adminOnly: false, centralAdminOnly: false },
+    { to: '/search',         icon: Search,          label: 'Search',        adminOnly: false, centralAdminOnly: false },
+    { to: '/compare',        icon: GitCompare,      label: 'Compare Docs',  adminOnly: false, centralAdminOnly: false },
+    { to: '/knowledge-base', icon: BookOpen,        label: 'Knowledge Base',adminOnly: false, centralAdminOnly: false },
+    { to: '/analytics',      icon: BarChart2,       label: 'Analytics',     adminOnly: true,  centralAdminOnly: false },
+    { to: '/audit-log',      icon: ClipboardList,   label: 'Audit Log',     adminOnly: true,  centralAdminOnly: true  },
+    { to: '/models',         icon: Cpu,             label: 'Models',        adminOnly: true,  centralAdminOnly: true  },
+    { to: '/web-sources',    icon: Globe,           label: 'Web Sources',   adminOnly: true,  centralAdminOnly: true  },
+    { to: '/cloud-sync',     icon: Cloud,           label: 'Cloud Sync',    adminOnly: true,  centralAdminOnly: true  },
+    { to: '/extraction',     icon: Database,        label: 'Extraction',    adminOnly: true,  centralAdminOnly: true  },
   ]
 
   const handleLogout = async () => {
@@ -171,6 +187,20 @@ export default function AppLayout() {
             )}
             {!collapsed && (
               <div className="flex items-center gap-1">
+                <Link
+                  to="/notifications"
+                  className="relative p-1.5 rounded-md transition-colors"
+                  style={{ color: 'var(--text-muted)' }}
+                  title="Notifications"
+                >
+                  <Bell size={14} />
+                  {unreadCount > 0 && (
+                    <span className="absolute -top-0.5 -right-0.5 w-3.5 h-3.5 rounded-full text-white flex items-center justify-center text-[8px] font-bold"
+                      style={{ background: '#f87171' }}>
+                      {unreadCount > 9 ? '9+' : unreadCount}
+                    </span>
+                  )}
+                </Link>
                 <button
                   onClick={toggleTheme}
                   className="p-1.5 rounded-md transition-colors"
