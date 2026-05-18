@@ -597,6 +597,52 @@ async def detect_ollama(
     }
 
 
+@router.post("/fetch-models")
+async def fetch_backend_models(
+    payload: dict,
+    _: User = Depends(get_current_user),
+):
+    """
+    Proxy request to an inference backend and return its model list.
+    Handles Ollama (/api/tags) and OpenAI-compatible servers (/v1/models).
+    Called from the Admin → AI Backends form when user clicks 'Fetch models'.
+    """
+    import re as _re
+    import httpx as _httpx
+
+    url = (payload.get("url") or "").strip().rstrip("/")
+    backend = (payload.get("backend") or "").strip()
+    api_key = (payload.get("api_key") or "").strip()
+
+    if not url:
+        raise HTTPException(status_code=400, detail="url is required")
+
+    # Strip trailing /v1 or /v2 so we can append the correct path ourselves
+    base = _re.sub(r"/v\d+/?$", "", url)
+
+    headers = {}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    try:
+        async with _httpx.AsyncClient(timeout=8) as c:
+            if backend == "ollama":
+                r = await c.get(f"{base}/api/tags", headers=headers)
+                r.raise_for_status()
+                models = [m["name"] for m in r.json().get("models", [])]
+            else:
+                # OpenAI-compatible: vLLM, LocalAI, LM Studio, llama.cpp, AnythingLLM
+                r = await c.get(f"{base}/v1/models", headers=headers)
+                r.raise_for_status()
+                models = [m["id"] for m in r.json().get("data", [])]
+    except _httpx.HTTPStatusError as e:
+        raise HTTPException(status_code=502, detail=f"Backend returned {e.response.status_code}")
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Could not reach backend: {e}")
+
+    return {"models": sorted(models)}
+
+
 @router.post("/logo", response_model=AppSettingsResponse)
 async def upload_logo(
     file: UploadFile = File(...),

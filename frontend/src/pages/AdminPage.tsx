@@ -892,6 +892,94 @@ function BackendToggle({
   )
 }
 
+// ─── ModelSelect — URL + Fetch button → dropdown ─────────────────────────────
+function ModelSelect({
+  label, value, onChange, host, apiKey, backend, placeholder, hint,
+}: {
+  label: string
+  value: string
+  onChange: (v: string) => void
+  host: string
+  apiKey?: string
+  backend: string
+  placeholder: string
+  hint?: string
+}) {
+  const [models, setModels] = useState<string[]>([])
+  const [fetching, setFetching] = useState(false)
+  const [fetchErr, setFetchErr] = useState('')
+  const [manual, setManual] = useState(false)
+
+  const handleFetch = async () => {
+    const trimmedHost = host.trim()
+    if (!trimmedHost) { setFetchErr('Enter the host URL first'); return }
+    setFetching(true)
+    setFetchErr('')
+    try {
+      const res = await settingsApi.fetchModels({ url: trimmedHost, backend, api_key: apiKey })
+      const list: string[] = res.data.models ?? []
+      setModels(list)
+      setManual(list.length === 0)
+      if (list.length === 0) setFetchErr('No models returned — server may be empty')
+    } catch (e: any) {
+      setFetchErr(e.response?.data?.detail || 'Could not reach server')
+      setModels([])
+      setManual(true)
+    } finally {
+      setFetching(false)
+    }
+  }
+
+  const showDropdown = models.length > 0 && !manual
+  const inputStyle = { background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)', outline: 'none' }
+
+  return (
+    <div>
+      <div className="flex items-center justify-between mb-1.5">
+        <label className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>{label}</label>
+        <button
+          type="button"
+          onClick={handleFetch}
+          disabled={fetching}
+          className="flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium transition-all"
+          style={{
+            background: 'var(--bg-overlay)', color: 'var(--accent)',
+            border: '1px solid var(--border)', opacity: fetching ? 0.6 : 1,
+          }}
+        >
+          {fetching ? <Loader2 size={10} className="animate-spin" /> : <RefreshCw size={10} />}
+          {models.length > 0 ? 'Refresh' : 'Fetch models'}
+        </button>
+      </div>
+      {showDropdown ? (
+        <select
+          value={value}
+          onChange={e => {
+            if (e.target.value === '__manual') { setManual(true); onChange('') }
+            else onChange(e.target.value)
+          }}
+          className="w-full px-3 py-2 rounded-lg text-sm font-mono"
+          style={inputStyle}
+        >
+          <option value="">Select a model…</option>
+          {models.map(m => <option key={m} value={m}>{m}</option>)}
+          <option value="__manual">— Enter manually —</option>
+        </select>
+      ) : (
+        <input
+          value={value}
+          onChange={e => onChange(e.target.value)}
+          placeholder={placeholder}
+          className="w-full px-3 py-2 rounded-lg text-sm font-mono"
+          style={inputStyle}
+        />
+      )}
+      {fetchErr && <p className="text-xs mt-1" style={{ color: 'var(--danger)' }}><AlertCircle size={10} className="inline mr-1" />{fetchErr}</p>}
+      {hint && !fetchErr && <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>{hint}</p>}
+    </div>
+  )
+}
+
 function AiBackendsPanel() {
   const { settings, setSettings, loaded } = useSettingsStore()
   const token = useAuthStore(s => s.accessToken)
@@ -1212,22 +1300,16 @@ function AiBackendsPanel() {
             />
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
-              <div>
-                <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
-                  Model Name
-                </label>
-                <input
-                  type="text"
-                  value={form.text_correction_model}
-                  onChange={e => setForm(f => ({ ...f, text_correction_model: e.target.value }))}
-                  placeholder={form.text_correction_backend === 'ollama' ? 'e.g. llama3.2' : 'e.g. mistral-7b-instruct'}
-                  className="w-full px-3 py-2 rounded-lg text-sm"
-                  style={{ background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)', outline: 'none' }}
-                />
-                <p className="text-[10px] mt-1" style={{ color: 'var(--text-muted)' }}>
-                  Overrides the per-backend model for text correction only. Leave blank to use the backend default.
-                </p>
-              </div>
+              <ModelSelect
+                label="Model Name"
+                value={form.text_correction_model}
+                onChange={v => setForm(f => ({ ...f, text_correction_model: v }))}
+                host={form.text_correction_host || form.ollama_host || 'http://host.docker.internal:11434'}
+                apiKey={form.text_correction_api_key}
+                backend={form.text_correction_backend}
+                placeholder={form.text_correction_backend === 'ollama' ? 'e.g. llama3.2' : 'e.g. mistral-7b-instruct'}
+                hint="Overrides the per-backend model for text correction only. Leave blank to use the backend default."
+              />
               {form.text_correction_backend !== 'ollama' && (
                 <div>
                   <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
@@ -1867,39 +1949,27 @@ function AiBackendsPanel() {
             </div>
 
             {(form.chat_backend === 'anythingllm' || form.correction_backend === 'anythingllm') && (
-              <div>
-                <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
-                  Chat / Correction Model
-                </label>
-                <input
-                  value={form.anythingllm_chat_model}
-                  onChange={e => setForm(f => ({ ...f, anythingllm_chat_model: e.target.value }))}
-                  placeholder="e.g. llama3-8b"
-                  className="w-full px-3 py-2 rounded-lg text-sm font-mono"
-                  style={{
-                    background: 'var(--bg-overlay)', color: 'var(--text-primary)',
-                    border: '1px solid var(--border)', outline: 'none',
-                  }}
-                />
-              </div>
+              <ModelSelect
+                label="Chat / Correction Model"
+                value={form.anythingllm_chat_model}
+                onChange={v => setForm(f => ({ ...f, anythingllm_chat_model: v }))}
+                host={form.anythingllm_host}
+                apiKey={form.anythingllm_api_key}
+                backend="anythingllm"
+                placeholder="e.g. llama3-8b"
+              />
             )}
 
             {form.embedding_backend === 'anythingllm' && (
-              <div>
-                <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
-                  Embedding Model
-                </label>
-                <input
-                  value={form.anythingllm_embedding_model}
-                  onChange={e => setForm(f => ({ ...f, anythingllm_embedding_model: e.target.value }))}
-                  placeholder="e.g. nomic-embed-text"
-                  className="w-full px-3 py-2 rounded-lg text-sm font-mono"
-                  style={{
-                    background: 'var(--bg-overlay)', color: 'var(--text-primary)',
-                    border: '1px solid var(--border)', outline: 'none',
-                  }}
-                />
-              </div>
+              <ModelSelect
+                label="Embedding Model"
+                value={form.anythingllm_embedding_model}
+                onChange={v => setForm(f => ({ ...f, anythingllm_embedding_model: v }))}
+                host={form.anythingllm_host}
+                apiKey={form.anythingllm_api_key}
+                backend="anythingllm"
+                placeholder="e.g. nomic-embed-text"
+              />
             )}
           </div>
         </div>
@@ -1928,20 +1998,26 @@ function AiBackendsPanel() {
                 style={{ background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)' }} />
             </div>
             {(form.chat_backend === 'localai' || form.correction_backend === 'localai') && (
-              <div>
-                <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>Chat / Correction Model</label>
-                <input value={form.localai_chat_model} onChange={e => setForm(f => ({ ...f, localai_chat_model: e.target.value }))}
-                  placeholder="e.g. gpt-4" className="w-full px-3 py-2 rounded-lg text-sm font-mono"
-                  style={{ background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)' }} />
-              </div>
+              <ModelSelect
+                label="Chat / Correction Model"
+                value={form.localai_chat_model}
+                onChange={v => setForm(f => ({ ...f, localai_chat_model: v }))}
+                host={form.localai_host}
+                apiKey={form.localai_api_key}
+                backend="localai"
+                placeholder="e.g. gpt-4"
+              />
             )}
             {form.embedding_backend === 'localai' && (
-              <div>
-                <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>Embedding Model</label>
-                <input value={form.localai_embedding_model} onChange={e => setForm(f => ({ ...f, localai_embedding_model: e.target.value }))}
-                  placeholder="e.g. text-embedding-ada-002" className="w-full px-3 py-2 rounded-lg text-sm font-mono"
-                  style={{ background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)' }} />
-              </div>
+              <ModelSelect
+                label="Embedding Model"
+                value={form.localai_embedding_model}
+                onChange={v => setForm(f => ({ ...f, localai_embedding_model: v }))}
+                host={form.localai_host}
+                apiKey={form.localai_api_key}
+                backend="localai"
+                placeholder="e.g. text-embedding-ada-002"
+              />
             )}
           </div>
         </div>
@@ -1970,20 +2046,26 @@ function AiBackendsPanel() {
                 style={{ background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)' }} />
             </div>
             {(form.chat_backend === 'lmstudio' || form.correction_backend === 'lmstudio') && (
-              <div>
-                <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>Chat / Correction Model</label>
-                <input value={form.lmstudio_chat_model} onChange={e => setForm(f => ({ ...f, lmstudio_chat_model: e.target.value }))}
-                  placeholder="e.g. meta-llama-3-8b-instruct" className="w-full px-3 py-2 rounded-lg text-sm font-mono"
-                  style={{ background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)' }} />
-              </div>
+              <ModelSelect
+                label="Chat / Correction Model"
+                value={form.lmstudio_chat_model}
+                onChange={v => setForm(f => ({ ...f, lmstudio_chat_model: v }))}
+                host={form.lmstudio_host}
+                apiKey={form.lmstudio_api_key}
+                backend="lmstudio"
+                placeholder="e.g. meta-llama-3-8b-instruct"
+              />
             )}
             {form.embedding_backend === 'lmstudio' && (
-              <div>
-                <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>Embedding Model</label>
-                <input value={form.lmstudio_embedding_model} onChange={e => setForm(f => ({ ...f, lmstudio_embedding_model: e.target.value }))}
-                  placeholder="e.g. nomic-embed-text-v1.5" className="w-full px-3 py-2 rounded-lg text-sm font-mono"
-                  style={{ background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)' }} />
-              </div>
+              <ModelSelect
+                label="Embedding Model"
+                value={form.lmstudio_embedding_model}
+                onChange={v => setForm(f => ({ ...f, lmstudio_embedding_model: v }))}
+                host={form.lmstudio_host}
+                apiKey={form.lmstudio_api_key}
+                backend="lmstudio"
+                placeholder="e.g. nomic-embed-text-v1.5"
+              />
             )}
           </div>
         </div>
@@ -2006,20 +2088,24 @@ function AiBackendsPanel() {
                 style={{ background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)' }} />
             </div>
             {(form.chat_backend === 'llamacpp' || form.correction_backend === 'llamacpp') && (
-              <div>
-                <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>Chat / Correction Model</label>
-                <input value={form.llamacpp_chat_model} onChange={e => setForm(f => ({ ...f, llamacpp_chat_model: e.target.value }))}
-                  placeholder="e.g. llama-3" className="w-full px-3 py-2 rounded-lg text-sm font-mono"
-                  style={{ background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)' }} />
-              </div>
+              <ModelSelect
+                label="Chat / Correction Model"
+                value={form.llamacpp_chat_model}
+                onChange={v => setForm(f => ({ ...f, llamacpp_chat_model: v }))}
+                host={form.llamacpp_host}
+                backend="llamacpp"
+                placeholder="e.g. llama-3"
+              />
             )}
             {form.embedding_backend === 'llamacpp' && (
-              <div>
-                <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>Embedding Model</label>
-                <input value={form.llamacpp_embedding_model} onChange={e => setForm(f => ({ ...f, llamacpp_embedding_model: e.target.value }))}
-                  placeholder="e.g. mxbai-embed" className="w-full px-3 py-2 rounded-lg text-sm font-mono"
-                  style={{ background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)' }} />
-              </div>
+              <ModelSelect
+                label="Embedding Model"
+                value={form.llamacpp_embedding_model}
+                onChange={v => setForm(f => ({ ...f, llamacpp_embedding_model: v }))}
+                host={form.llamacpp_host}
+                backend="llamacpp"
+                placeholder="e.g. mxbai-embed"
+              />
             )}
           </div>
         </div>

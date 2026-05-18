@@ -433,6 +433,8 @@ export const settingsApi = {
     pandoc_service_url?: string | null
   }) => api.put('/settings', data),
   detectOllama: () => api.post('/settings/detect-ollama'),
+  fetchModels: (payload: { url: string; backend: string; api_key?: string }) =>
+    api.post('/settings/fetch-models', payload),
   uploadLogo: (file: File) => {
     const fd = new FormData()
     fd.append('file', file)
