@@ -413,7 +413,7 @@ services:
   # Access at http://localhost:8080/v1
   # GPU image tag: localai/localai:v2.24.2-aio-gpu-nvidia-cuda-12
   svc-localai:
-    image: localai/localai:latest
+    image: localai/localai:latest-gpu-nvidia-cuda-12
     container_name: docuai_svc_localai
     restart: on-failure
     ports:

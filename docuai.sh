@@ -317,13 +317,20 @@ cmd_start() {
       ;;
     lms|lmstudio)
       echo -e "\n  ${ARROW} Starting ${W}LM Studio server${N}…\n"
-      if command -v lms &>/dev/null || [[ -f ~/.lmstudio/bin/lms ]]; then
-          LMS_BIN="$(command -v lms || echo ~/.lmstudio/bin/lms)"
-          "$LMS_BIN" server start
-          echo -e "\n  ${TICK} LM Studio server started.\n"
-      else
-          echo -e "\n  ${CROSS} LM Studio CLI (lms) not found. Run 'bash build.sh --lmstudio' to install.\n"
+      LMS_BIN=""
+      if   command -v lms               &>/dev/null; then LMS_BIN="lms"
+      elif [[ -f ~/.lmstudio/bin/lms  ]];            then LMS_BIN="$HOME/.lmstudio/bin/lms"
+      elif [[ -f ~/AppData/Local/LM-Studio/bin/lms ]]; then LMS_BIN="$HOME/AppData/Local/LM-Studio/bin/lms"
       fi
+      if [[ -n "$LMS_BIN" ]]; then
+          "$LMS_BIN" server start
+          echo -e "\n  ${TICK} LM Studio server started"
+          echo -e "  ${G}●${N} ${W}LM Studio${N}  ${C}http://localhost:1234${N}  ${D}(OpenAI-compatible /v1)${N}\n"
+      else
+          echo -e "\n  ${CROSS} LM Studio CLI (lms) not found."
+          echo -e "  ${D}Install: bash build.sh --lmstudio${N}\n"
+      fi
+      return 0
       ;;
     localai)
       echo -e "\n  ${ARROW} Starting ${W}LocalAI service${N}…\n"
@@ -477,10 +484,16 @@ cmd_stop() {
       ;;
     lms|lmstudio)
       echo -e "\n  ${ARROW} Stopping ${W}LM Studio server${N}…\n"
-      if command -v lms &>/dev/null || [[ -f ~/.lmstudio/bin/lms ]]; then
-          LMS_BIN="$(command -v lms || echo ~/.lmstudio/bin/lms)"
+      LMS_BIN=""
+      if   command -v lms               &>/dev/null; then LMS_BIN="lms"
+      elif [[ -f ~/.lmstudio/bin/lms  ]];            then LMS_BIN="$HOME/.lmstudio/bin/lms"
+      elif [[ -f ~/AppData/Local/LM-Studio/bin/lms ]]; then LMS_BIN="$HOME/AppData/Local/LM-Studio/bin/lms"
+      fi
+      if [[ -n "$LMS_BIN" ]]; then
           "$LMS_BIN" server stop
           echo -e "\n  ${TICK} LM Studio server stopped.\n"
+      else
+          echo -e "\n  ${CROSS} LM Studio CLI (lms) not found — server may still be running as a background process.\n"
       fi
       ;;
     localai)

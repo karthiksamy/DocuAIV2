@@ -7,6 +7,7 @@ import {
   UserPlus, Pencil, Trash2, KeyRound, X, Eye, EyeOff, Loader2,
   Layers, Plus, ChevronDown, ChevronRight, Settings, Upload, Clock, Tag, LogOut,
   ScanText, Cpu, Zap, RefreshCw, AlertCircle, CheckCircle, Download, Server, Mail, Wand2,
+  Globe, Lock, Link, HardDrive,
 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { format } from 'date-fns'
@@ -930,6 +931,27 @@ function AiBackendsPanel() {
     text_correction_model: s.text_correction_model || '',
     text_correction_host: s.text_correction_host || '',
     text_correction_api_key: s.text_correction_api_key || '',
+    // Ollama connection
+    ollama_host: (s as any).ollama_host || '',
+    ollama_embed_host: (s as any).ollama_embed_host || '',
+    // HuggingFace
+    hf_token: '',
+    // Upload
+    max_upload_size_mb: (s as any).max_upload_size_mb || 100,
+    // Vision / OCR
+    vision_ocr_engine: (s as any).vision_ocr_engine || '',
+    qwen_vl_model: (s as any).qwen_vl_model || '',
+    mistral_api_key: '',
+    mistral_ocr_model: (s as any).mistral_ocr_model || '',
+    mistral_vision_model: (s as any).mistral_vision_model || '',
+    // OCR microservice URLs
+    easyocr_service_url: (s as any).easyocr_service_url || '',
+    tesseract_service_url: (s as any).tesseract_service_url || '',
+    surya_service_url: (s as any).surya_service_url || '',
+    doctr_service_url: (s as any).doctr_service_url || '',
+    mineru_service_url: (s as any).mineru_service_url || '',
+    docling_service_url: (s as any).docling_service_url || '',
+    pandoc_service_url: (s as any).pandoc_service_url || '',
   })
 
   const [form, setForm] = useState(() => buildForm(settings))
@@ -1053,6 +1075,27 @@ function AiBackendsPanel() {
         chunk_size: form.chunk_size,
         chunk_overlap: form.chunk_overlap,
         llm_context_size: form.llm_context_size,
+        // Ollama connection
+        ollama_host: form.ollama_host.trim() || null,
+        ollama_embed_host: form.ollama_embed_host.trim() || null,
+        // HuggingFace (only send if user typed something)
+        ...(form.hf_token.trim() ? { hf_token: form.hf_token.trim() } : {}),
+        // Upload
+        max_upload_size_mb: form.max_upload_size_mb,
+        // Vision / OCR
+        vision_ocr_engine: form.vision_ocr_engine.trim() || null,
+        qwen_vl_model: form.qwen_vl_model.trim() || null,
+        ...(form.mistral_api_key.trim() ? { mistral_api_key: form.mistral_api_key.trim() } : {}),
+        mistral_ocr_model: form.mistral_ocr_model.trim() || null,
+        mistral_vision_model: form.mistral_vision_model.trim() || null,
+        // OCR microservice URLs
+        easyocr_service_url: form.easyocr_service_url.trim() || null,
+        tesseract_service_url: form.tesseract_service_url.trim() || null,
+        surya_service_url: form.surya_service_url.trim() || null,
+        doctr_service_url: form.doctr_service_url.trim() || null,
+        mineru_service_url: form.mineru_service_url.trim() || null,
+        docling_service_url: form.docling_service_url.trim() || null,
+        pandoc_service_url: form.pandoc_service_url.trim() || null,
       } as any)
       setSettings(res.data)
       toast.success('AI backend settings saved')
@@ -1398,6 +1441,200 @@ function AiBackendsPanel() {
           </div>
         </div>
       )}
+
+      {/* ── Ollama Connection URLs ─────────────────────────────────── */}
+      <div className="rounded-xl p-6 elevated" style={{ border: '1px solid rgba(52,211,153,0.3)' }}>
+        <div className="flex items-center gap-2 mb-4">
+          <Globe size={16} style={{ color: '#34d399' }} />
+          <h3 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>Ollama Connection</h3>
+        </div>
+        <div className="space-y-4">
+          <div>
+            <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+              Ollama Host URL
+            </label>
+            <input
+              value={form.ollama_host}
+              onChange={e => setForm(f => ({ ...f, ollama_host: e.target.value }))}
+              placeholder="http://host.docker.internal:11434"
+              className="w-full px-3 py-2 rounded-lg text-sm"
+              style={{ background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)', outline: 'none' }}
+            />
+            <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
+              Overrides OLLAMA_HOST in .env. Leave blank to use the env value.
+            </p>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+              Embedding Host URL <span className="font-normal" style={{ color: 'var(--text-muted)' }}>(optional — separate Ollama for embeddings)</span>
+            </label>
+            <input
+              value={form.ollama_embed_host}
+              onChange={e => setForm(f => ({ ...f, ollama_embed_host: e.target.value }))}
+              placeholder="http://host.docker.internal:11435"
+              className="w-full px-3 py-2 rounded-lg text-sm"
+              style={{ background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)', outline: 'none' }}
+            />
+            <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
+              Falls back to Ollama Host if blank. Useful when running a dedicated embedding instance.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* ── Upload & Token Settings ─────────────────────────────────── */}
+      <div className="rounded-xl p-6 elevated" style={{ border: '1px solid var(--border-subtle)' }}>
+        <div className="flex items-center gap-2 mb-4">
+          <Lock size={16} style={{ color: '#a78bfa' }} />
+          <h3 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>Tokens & Upload Limits</h3>
+        </div>
+        <div className="space-y-4">
+          <div>
+            <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+              HuggingFace Token
+              {(settings as any).hf_token_set && (
+                <span className="ml-2 text-xs font-normal px-1.5 py-0.5 rounded" style={{ background: 'rgba(52,211,153,0.15)', color: '#34d399' }}>● set</span>
+              )}
+            </label>
+            <input
+              type="password"
+              value={form.hf_token}
+              onChange={e => setForm(f => ({ ...f, hf_token: e.target.value }))}
+              placeholder={(settings as any).hf_token_set ? '••••••••  (leave blank to keep current)' : 'hf_…'}
+              className="w-full px-3 py-2 rounded-lg text-sm"
+              style={{ background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)', outline: 'none' }}
+            />
+            <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>Required for gated HuggingFace models (Llama 3, Mistral, Gemma).</p>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+              Max Upload Size (MB)
+            </label>
+            <input
+              type="number"
+              min={1}
+              max={10240}
+              value={form.max_upload_size_mb}
+              onChange={e => setForm(f => ({ ...f, max_upload_size_mb: Number(e.target.value) }))}
+              className="w-48 px-3 py-2 rounded-lg text-sm"
+              style={{ background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)', outline: 'none' }}
+            />
+            <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>Maximum file size per upload. Default: 100 MB. Max: 10240 MB.</p>
+          </div>
+        </div>
+      </div>
+
+      {/* ── Vision / OCR Settings ───────────────────────────────────── */}
+      <div className="rounded-xl p-6 elevated" style={{ border: '1px solid var(--border-subtle)' }}>
+        <div className="flex items-center gap-2 mb-4">
+          <ScanText size={16} style={{ color: '#f59e0b' }} />
+          <h3 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>Vision / OCR Settings</h3>
+        </div>
+        <div className="space-y-4">
+          <div>
+            <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>Vision OCR Engine</label>
+            <select
+              value={form.vision_ocr_engine}
+              onChange={e => setForm(f => ({ ...f, vision_ocr_engine: e.target.value }))}
+              className="w-full px-3 py-2 rounded-lg text-sm"
+              style={{ background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)', outline: 'none' }}
+            >
+              <option value="">Use env default</option>
+              {['docling','surya','easyocr','tesseract','doctr','qwen_vl','mistral'].map(e => (
+                <option key={e} value={e}>{e}</option>
+              ))}
+            </select>
+            <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>Engine used for image/PDF OCR. Overrides VISION_OCR_ENGINE in .env.</p>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>Qwen-VL Model <span className="font-normal" style={{ color: 'var(--text-muted)' }}>(Ollama)</span></label>
+            <input
+              value={form.qwen_vl_model}
+              onChange={e => setForm(f => ({ ...f, qwen_vl_model: e.target.value }))}
+              placeholder="qwen2.5vl:7b"
+              className="w-full px-3 py-2 rounded-lg text-sm"
+              style={{ background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)', outline: 'none' }}
+            />
+          </div>
+          <div className="pt-2 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+            <p className="text-xs font-semibold mb-3" style={{ color: 'var(--text-secondary)' }}>MISTRAL OCR</p>
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                  Mistral API Key
+                  {(settings as any).mistral_api_key_set && (
+                    <span className="ml-2 text-xs font-normal px-1.5 py-0.5 rounded" style={{ background: 'rgba(52,211,153,0.15)', color: '#34d399' }}>● set</span>
+                  )}
+                </label>
+                <input
+                  type="password"
+                  value={form.mistral_api_key}
+                  onChange={e => setForm(f => ({ ...f, mistral_api_key: e.target.value }))}
+                  placeholder={(settings as any).mistral_api_key_set ? '••••••••  (leave blank to keep current)' : 'Enter Mistral API key…'}
+                  className="w-full px-3 py-2 rounded-lg text-sm"
+                  style={{ background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)', outline: 'none' }}
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>OCR Model</label>
+                  <input
+                    value={form.mistral_ocr_model}
+                    onChange={e => setForm(f => ({ ...f, mistral_ocr_model: e.target.value }))}
+                    placeholder="mistral-ocr-latest"
+                    className="w-full px-3 py-2 rounded-lg text-sm"
+                    style={{ background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)', outline: 'none' }}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>Vision Model</label>
+                  <input
+                    value={form.mistral_vision_model}
+                    onChange={e => setForm(f => ({ ...f, mistral_vision_model: e.target.value }))}
+                    placeholder="pixtral-12b-2409"
+                    className="w-full px-3 py-2 rounded-lg text-sm"
+                    style={{ background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)', outline: 'none' }}
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* ── OCR Microservice URLs ───────────────────────────────────── */}
+      <div className="rounded-xl p-6 elevated" style={{ border: '1px solid var(--border-subtle)' }}>
+        <div className="flex items-center gap-2 mb-4">
+          <Link size={16} style={{ color: '#60a5fa' }} />
+          <h3 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>OCR Microservice URLs</h3>
+          <span className="text-xs ml-1" style={{ color: 'var(--text-muted)' }}>— override .env defaults</span>
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          {([
+            ['easyocr_service_url',   'EasyOCR',    'http://svc-easyocr:8000'],
+            ['tesseract_service_url', 'Tesseract',  'http://svc-tesseract:8000'],
+            ['surya_service_url',     'Surya',      'http://svc-surya:8000'],
+            ['doctr_service_url',     'DocTR',      'http://svc-doctr:8000'],
+            ['mineru_service_url',    'MinerU',     'http://svc-mineru:8000'],
+            ['docling_service_url',   'Docling',    'http://svc-docling:8000'],
+            ['pandoc_service_url',    'Pandoc',     'http://svc-pandoc:8000'],
+          ] as [string, string, string][]).map(([key, label, placeholder]) => (
+            <div key={key}>
+              <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>{label}</label>
+              <input
+                value={(form as any)[key]}
+                onChange={e => setForm(f => ({ ...f, [key]: e.target.value }))}
+                placeholder={placeholder}
+                className="w-full px-3 py-2 rounded-lg text-sm font-mono"
+                style={{ background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)', outline: 'none' }}
+              />
+            </div>
+          ))}
+        </div>
+        <p className="text-xs mt-3" style={{ color: 'var(--text-muted)' }}>
+          Leave blank to use the env default. Changes take effect immediately without restart.
+        </p>
+      </div>
 
       {/* vLLM Server Config — only show if any function uses vLLM */}
       {anyVllm && (

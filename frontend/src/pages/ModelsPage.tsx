@@ -43,6 +43,59 @@ interface PullState {
 
 type HubTab = 'ollama' | 'huggingface' | 'installed' | 'vllm'
 
+// ─── Backend display metadata ─────────────────────────────────────────────────
+const BACKEND_DISPLAY: Record<string, { label: string; color: string }> = {
+  ollama:      { label: 'Ollama',      color: '#34d399' },
+  vllm:        { label: 'vLLM',        color: '#6366f1' },
+  localai:     { label: 'LocalAI',     color: '#f59e0b' },
+  lmstudio:    { label: 'LM Studio',   color: '#a78bfa' },
+  llamacpp:    { label: 'llama.cpp',   color: '#fb923c' },
+  anythingllm: { label: 'AnythingLLM', color: '#38bdf8' },
+}
+
+function getBackendModel(s: any, backend: string, type: 'chat' | 'embed'): string {
+  switch (backend) {
+    case 'vllm':        return type === 'chat' ? (s.vllm_chat_model || '') : (s.vllm_embedding_model || '')
+    case 'localai':     return type === 'chat' ? (s.localai_chat_model || '') : (s.localai_embedding_model || '')
+    case 'lmstudio':    return type === 'chat' ? (s.lmstudio_chat_model || '') : (s.lmstudio_embedding_model || '')
+    case 'llamacpp':    return type === 'chat' ? (s.llamacpp_chat_model || '') : (s.llamacpp_embedding_model || '')
+    case 'anythingllm': return type === 'chat' ? (s.anythingllm_chat_model || '') : (s.anythingllm_embedding_model || '')
+    default:            return ''
+  }
+}
+
+function BackendTag({ backend }: { backend: string }) {
+  const cfg = BACKEND_DISPLAY[backend] || { label: backend, color: '#9ca3af' }
+  return (
+    <span className="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-semibold"
+      style={{ background: `${cfg.color}18`, color: cfg.color, border: `1px solid ${cfg.color}30` }}>
+      {cfg.label}
+    </span>
+  )
+}
+
+function NonOllamaModelInfo({ model, backend }: { model: string; backend: string }) {
+  const cfg = BACKEND_DISPLAY[backend] || { label: backend, color: '#9ca3af' }
+  return (
+    <div className="rounded-lg px-3 py-2.5 flex items-center justify-between gap-3"
+      style={{ background: 'var(--bg-overlay)', border: `1px solid ${cfg.color}30` }}>
+      <div className="min-w-0">
+        <p className="text-sm font-mono font-medium truncate"
+          style={{ color: model ? 'var(--text-primary)' : 'var(--text-muted)' }}>
+          {model || 'Not configured'}
+        </p>
+        <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+          Set in <strong style={{ color: 'var(--text-secondary)' }}>Admin → AI Backends → {cfg.label}</strong>
+        </p>
+      </div>
+      <span className="text-xs px-2 py-0.5 rounded-full flex-shrink-0 font-semibold"
+        style={{ background: `${cfg.color}18`, color: cfg.color }}>
+        {cfg.label}
+      </span>
+    </div>
+  )
+}
+
 // ─── Hub config ───────────────────────────────────────────────────────────────
 const HUB_CONFIG: Record<HubTab, {
   label: string
@@ -640,6 +693,11 @@ export default function ModelsPage() {
   const chatModels = installedList.filter(m => m.category !== 'embedding')
   const embeddingModels = installedList.filter(m => m.category === 'embedding')
 
+  const chatBackend = (settings.chat_backend || 'ollama') as string
+  const embedBackend = (settings.embedding_backend || 'ollama') as string
+  const chatBackendModel = getBackendModel(settings, chatBackend, 'chat')
+  const embedBackendModel = getBackendModel(settings, embedBackend, 'embed')
+
   const currentDefaultModel = settings.default_model || ''
   const currentEmbeddingModel = settings.embedding_model || ''
 
@@ -886,9 +944,27 @@ export default function ModelsPage() {
       <div className="rounded-xl p-5 border" style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border)' }}>
         <p className="text-sm font-semibold mb-4" style={{ color: 'var(--text-primary)' }}>Active configuration</p>
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-6 gap-y-3">
+          {/* Chat model — shows effective model + which backend serves it */}
+          <div>
+            <p className="text-xs mb-0.5" style={{ color: 'var(--text-muted)' }}>Chat model</p>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <p className="text-sm font-medium truncate" style={{ color: 'var(--text-primary)' }}>
+                {chatBackend === 'ollama' ? (settings.default_model || '—') : (chatBackendModel || '—')}
+              </p>
+              <BackendTag backend={chatBackend} />
+            </div>
+          </div>
+          {/* Embedding model — shows effective model + which backend serves it */}
+          <div>
+            <p className="text-xs mb-0.5" style={{ color: 'var(--text-muted)' }}>Embedding model</p>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <p className="text-sm font-medium truncate" style={{ color: 'var(--text-primary)' }}>
+                {embedBackend === 'ollama' ? (settings.embedding_model || '—') : (embedBackendModel || '—')}
+              </p>
+              <BackendTag backend={embedBackend} />
+            </div>
+          </div>
           {[
-            { label: 'Chat model',       value: settings.default_model   || '—' },
-            { label: 'Embedding model',  value: settings.embedding_model || '—' },
             { label: 'Reranker model',   value: (settings as any).reranker_model || activeReranker || '—' },
             { label: 'Chunk size',       value: settings.chunk_size      ?? '—' },
             { label: 'Chunk overlap',    value: settings.chunk_overlap   ?? '—' },
@@ -938,34 +1014,46 @@ export default function ModelsPage() {
 
           <div className="grid gap-4">
             <div>
-              <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
-                Default chat model
+              <label className="flex items-center gap-1.5 text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                Chat &amp; RAG model
+                <BackendTag backend={chatBackend} />
               </label>
-              <select className="input-field w-full text-sm"
-                value={modelConfig.default_model}
-                onChange={e => handleDefaultModelChange(e.target.value)}>
-                <option value="">Select a chat model</option>
-                {defaultModelOptions.map(model => (
-                  <option key={model.name} value={model.name}>{model.display_name} ({model.name})</option>
-                ))}
-              </select>
+              {chatBackend === 'ollama' ? (
+                <select className="input-field w-full text-sm"
+                  value={modelConfig.default_model}
+                  onChange={e => handleDefaultModelChange(e.target.value)}>
+                  <option value="">Select a chat model</option>
+                  {defaultModelOptions.map(model => (
+                    <option key={model.name} value={model.name}>{model.display_name} ({model.name})</option>
+                  ))}
+                </select>
+              ) : (
+                <NonOllamaModelInfo model={chatBackendModel} backend={chatBackend} />
+              )}
             </div>
             <div>
-              <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+              <label className="flex items-center gap-1.5 text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
                 Embedding model
+                <BackendTag backend={embedBackend} />
               </label>
-              <select className="input-field w-full text-sm"
-                value={modelConfig.embedding_model}
-                onChange={e => handleEmbeddingModelChange(e.target.value)}>
-                <option value="">Select an embedding model</option>
-                {embeddingModelOptions.map(model => (
-                  <option key={model.name} value={model.name}>{model.display_name} ({model.name})</option>
-                ))}
-              </select>
-              {embedMaxChunkSize && (
-                <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
-                  Max chunk size for this model: <strong style={{ color: 'var(--accent)' }}>{embedMaxChunkSize}</strong> tokens
-                </p>
+              {embedBackend === 'ollama' ? (
+                <>
+                  <select className="input-field w-full text-sm"
+                    value={modelConfig.embedding_model}
+                    onChange={e => handleEmbeddingModelChange(e.target.value)}>
+                    <option value="">Select an embedding model</option>
+                    {embeddingModelOptions.map(model => (
+                      <option key={model.name} value={model.name}>{model.display_name} ({model.name})</option>
+                    ))}
+                  </select>
+                  {embedMaxChunkSize && (
+                    <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
+                      Max chunk size for this model: <strong style={{ color: 'var(--accent)' }}>{embedMaxChunkSize}</strong> tokens
+                    </p>
+                  )}
+                </>
+              ) : (
+                <NonOllamaModelInfo model={embedBackendModel} backend={embedBackend} />
               )}
             </div>
             <div>
@@ -1020,11 +1108,12 @@ export default function ModelsPage() {
             </div>
             <div className="grid grid-cols-3 gap-3">
               <div>
-                <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                <label className="flex items-center gap-1.5 flex-wrap text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
                   Chunk size (tokens)
+                  <BackendTag backend={embedBackend} />
                   {embedMaxChunkSize && (
-                    <span className="ml-1 font-normal" style={{ color: 'var(--text-muted)' }}>
-                      (max {embedMaxChunkSize})
+                    <span className="font-normal" style={{ color: 'var(--text-muted)' }}>
+                      max {embedMaxChunkSize}
                     </span>
                   )}
                 </label>
@@ -1046,8 +1135,9 @@ export default function ModelsPage() {
                 )}
               </div>
               <div>
-                <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                <label className="flex items-center gap-1.5 text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
                   Chunk overlap
+                  <BackendTag backend={embedBackend} />
                 </label>
                 <input
                   type="number" min={0} max={2000} step={50}
@@ -1057,8 +1147,9 @@ export default function ModelsPage() {
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                <label className="flex items-center gap-1.5 text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
                   Context size (tokens)
+                  <BackendTag backend={chatBackend} />
                 </label>
                 <input
                   type="number" min={512} max={131072} step={512}
@@ -1070,9 +1161,9 @@ export default function ModelsPage() {
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                <label className="flex items-center gap-1.5 flex-wrap text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
                   Embed context length (tokens)
-                  <span className="ml-1 font-normal" style={{ color: 'var(--text-muted)' }}>(embedding model's max)</span>
+                  <BackendTag backend={embedBackend} />
                 </label>
                 <input
                   type="number" min={64} max={131072} step={64}
@@ -1166,7 +1257,9 @@ export default function ModelsPage() {
                 }
               }}
               className="btn-primary w-full"
-              disabled={savingModelConfig || !modelConfig.default_model || !modelConfig.embedding_model}
+              disabled={savingModelConfig
+                || (chatBackend === 'ollama' && !modelConfig.default_model)
+                || (embedBackend === 'ollama' && !modelConfig.embedding_model)}
             >
               {savingModelConfig ? 'Saving…' : 'Save runtime settings'}
             </button>
