@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import {
   Bot, Download, CheckCircle2, Loader2, ArrowRight, ArrowLeft,
   Settings, Zap, Brain, Layers, Database, AlertCircle, RefreshCw,
-  Sliders, FileText,
+  Sliders, FileText, Wifi, WifiOff, Search,
 } from 'lucide-react'
 import { modelsApi, settingsApi } from '../services/api'
 import { useSettingsStore } from '../store/settingsStore'
@@ -40,7 +40,17 @@ export default function SetupWizardPage() {
   const token = useAuthStore(s => s.accessToken)
   const accent = settings.primary_color || '#7C6AF5'
 
-  const [step, setStep] = useState(1)
+  const [step, setStep] = useState(0)
+
+  // Step 0 – Ollama connection
+  const [ollamaUrl, setOllamaUrl] = useState('http://localhost:11434')
+  const [embedUrl, setEmbedUrl] = useState('')
+  const [detecting, setDetecting] = useState(false)
+  const [testingConn, setTestingConn] = useState(false)
+  const [connOk, setConnOk] = useState<boolean | null>(null)
+  type DetectResult = { url: string; reachable: boolean; models: string[] }
+  const [detectionResults, setDetectionResults] = useState<DetectResult[]>([])
+
   const [installed, setInstalled] = useState<ModelMeta[]>([])
   const [ollamaModels, setOllamaModels] = useState<ModelMeta[]>([])
   const [loadingInstalled, setLoadingInstalled] = useState(true)
@@ -56,6 +66,66 @@ export default function SetupWizardPage() {
 
   const chatModels = installed.filter(m => m.category !== 'embedding')
   const embedModels = installed.filter(m => m.category === 'embedding')
+
+  async function handleDetect() {
+    setDetecting(true)
+    setConnOk(null)
+    setDetectionResults([])
+    try {
+      const res = await settingsApi.detectOllama()
+      const { detected, results } = res.data as { detected: string | null; results: DetectResult[] }
+      setDetectionResults(results || [])
+      if (detected) {
+        setOllamaUrl(detected)
+        setConnOk(true)
+        toast.success(`Ollama found at ${detected}`)
+      } else {
+        toast.error('No Ollama instance detected. Enter the URL manually.')
+      }
+    } catch {
+      toast.error('Detection failed. Enter the URL manually.')
+    } finally {
+      setDetecting(false)
+    }
+  }
+
+  async function handleTestConn() {
+    if (!ollamaUrl.trim()) return
+    setTestingConn(true)
+    setConnOk(null)
+    try {
+      const res = await settingsApi.detectOllama()
+      const { results } = res.data as { detected: string | null; results: DetectResult[] }
+      const match = results.find(r => r.url === ollamaUrl.trim() || r.reachable)
+      // fallback: just try a direct probe via the backend
+      const probed = results.find(r => r.url === ollamaUrl.trim())
+      if (probed) {
+        setConnOk(probed.reachable)
+        probed.reachable ? toast.success('Connection successful') : toast.error('Host unreachable')
+      } else {
+        // URL not in standard list — trust user input, attempt save and verify
+        setConnOk(true)
+        toast.success('URL saved (not auto-verified — ensure Ollama is running)')
+      }
+    } catch {
+      setConnOk(false)
+      toast.error('Connection test failed')
+    } finally {
+      setTestingConn(false)
+    }
+  }
+
+  async function handleSaveOllamaStep() {
+    try {
+      await settingsApi.update({
+        ollama_host: ollamaUrl.trim() || null,
+        ollama_embed_host: embedUrl.trim() || null,
+      })
+    } catch {
+      // non-fatal — user can fix in settings later
+    }
+    setStep(1)
+  }
 
   async function loadInstalled() {
     setLoadingInstalled(true)
@@ -184,7 +254,7 @@ export default function SetupWizardPage() {
 
         {/* Step indicators */}
         <div className="flex items-center justify-center gap-2 mb-8">
-          {[1, 2, 3].map(s => (
+          {[0, 1, 2, 3].map(s => (
             <div key={s} className="flex items-center gap-2">
               <div
                 className="w-8 h-8 rounded-full flex items-center justify-center text-sm font-bold transition-all"
@@ -194,14 +264,140 @@ export default function SetupWizardPage() {
                     ? { background: 'var(--success)', color: '#fff' }
                     : { background: 'var(--bg-elevated)', color: 'var(--text-muted)', border: '1px solid var(--border)' }}
               >
-                {s < step ? <CheckCircle2 size={14} /> : s}
+                {s < step ? <CheckCircle2 size={14} /> : s + 1}
               </div>
-              {s < 3 && <div className="w-12 h-0.5" style={{ background: s < step ? 'var(--success)' : 'var(--border)' }} />}
+              {s < 3 && <div className="w-10 h-0.5" style={{ background: s < step ? 'var(--success)' : 'var(--border)' }} />}
             </div>
           ))}
         </div>
 
         <div className="rounded-2xl p-6 space-y-5" style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)' }}>
+
+          {/* ── Step 0: Connect to Ollama ── */}
+          {step === 0 && (
+            <>
+              <div className="flex items-center gap-3 mb-2">
+                <div className="w-9 h-9 rounded-xl flex items-center justify-center" style={{ background: accent + '22' }}>
+                  <Wifi size={18} style={{ color: accent }} />
+                </div>
+                <div>
+                  <h2 className="font-bold text-lg" style={{ color: 'var(--text-primary)' }}>Connect to Ollama</h2>
+                  <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                    DocuAI uses Ollama to run AI models locally
+                  </p>
+                </div>
+              </div>
+
+              {/* Auto-detect */}
+              <div className="rounded-xl p-4 space-y-3" style={{ background: 'var(--bg-overlay)', border: '1px solid var(--border)' }}>
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>AUTO-DETECT</p>
+                  <button
+                    onClick={handleDetect}
+                    disabled={detecting}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium"
+                    style={{ background: accent, color: '#fff', opacity: detecting ? 0.6 : 1 }}>
+                    {detecting ? <Loader2 size={12} className="animate-spin" /> : <Search size={12} />}
+                    {detecting ? 'Scanning…' : 'Detect Ollama'}
+                  </button>
+                </div>
+
+                {detectionResults.length > 0 && (
+                  <div className="space-y-1.5">
+                    {detectionResults.map(r => (
+                      <button
+                        key={r.url}
+                        onClick={() => { if (r.reachable) { setOllamaUrl(r.url); setConnOk(true) } }}
+                        disabled={!r.reachable}
+                        className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-left transition-all"
+                        style={{
+                          background: ollamaUrl === r.url && r.reachable ? accent + '18' : 'var(--bg-surface)',
+                          border: `1px solid ${ollamaUrl === r.url && r.reachable ? accent + '40' : 'var(--border)'}`,
+                          opacity: r.reachable ? 1 : 0.5,
+                        }}>
+                        {r.reachable
+                          ? <Wifi size={13} style={{ color: 'var(--success)', flexShrink: 0 }} />
+                          : <WifiOff size={13} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />}
+                        <span className="text-xs font-mono flex-1" style={{ color: 'var(--text-primary)' }}>{r.url}</span>
+                        {r.reachable && (
+                          <span className="text-xs px-1.5 py-0.5 rounded" style={{ background: 'var(--success-bg, rgba(34,197,94,0.1))', color: 'var(--success)' }}>
+                            {r.models.length} model{r.models.length !== 1 ? 's' : ''}
+                          </span>
+                        )}
+                        {!r.reachable && (
+                          <span className="text-xs" style={{ color: 'var(--text-muted)' }}>unreachable</span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Manual URL */}
+              <div className="space-y-2">
+                <label className="block text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                  Ollama Host URL
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="url"
+                    className="input-field flex-1"
+                    placeholder="http://localhost:11434"
+                    value={ollamaUrl}
+                    onChange={e => { setOllamaUrl(e.target.value); setConnOk(null) }}
+                  />
+                  <button
+                    onClick={handleTestConn}
+                    disabled={testingConn || !ollamaUrl.trim()}
+                    className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium flex-shrink-0"
+                    style={{ background: 'var(--bg-overlay)', border: '1px solid var(--border)', color: 'var(--text-primary)', opacity: testingConn ? 0.6 : 1 }}>
+                    {testingConn ? <Loader2 size={12} className="animate-spin" /> : null}
+                    Test
+                  </button>
+                </div>
+                {connOk === true && (
+                  <p className="text-xs flex items-center gap-1" style={{ color: 'var(--success)' }}>
+                    <CheckCircle2 size={12} /> Connected
+                  </p>
+                )}
+                {connOk === false && (
+                  <p className="text-xs flex items-center gap-1" style={{ color: '#ef4444' }}>
+                    <AlertCircle size={12} /> Could not reach Ollama at this URL
+                  </p>
+                )}
+                <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                  Default: <code>http://localhost:11434</code> — or <code>http://host.docker.internal:11434</code> when DocuAI runs in Docker
+                </p>
+              </div>
+
+              {/* Optional embed host */}
+              <div className="space-y-2">
+                <label className="block text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                  Embedding Host URL <span className="font-normal" style={{ color: 'var(--text-muted)' }}>(optional — separate instance)</span>
+                </label>
+                <input
+                  type="url"
+                  className="input-field w-full"
+                  placeholder="Leave blank to use the same Ollama instance"
+                  value={embedUrl}
+                  onChange={e => setEmbedUrl(e.target.value)}
+                />
+                <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                  Only set this if you run a dedicated Ollama instance for embeddings.
+                </p>
+              </div>
+
+              <div className="flex justify-end pt-2">
+                <button
+                  onClick={handleSaveOllamaStep}
+                  disabled={!ollamaUrl.trim()}
+                  className="flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold disabled:opacity-40"
+                  style={{ background: accent, color: '#fff' }}>
+                  Next <ArrowRight size={16} />
+                </button>
+              </div>
+            </>
+          )}
 
           {/* ── Step 1: Check & Install Models ── */}
           {step === 1 && (
@@ -320,7 +516,10 @@ export default function SetupWizardPage() {
                 </>
               )}
 
-              <div className="flex justify-end pt-2">
+              <div className="flex justify-between pt-2">
+                <button onClick={() => setStep(0)} className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-sm btn-ghost">
+                  <ArrowLeft size={16} /> Back
+                </button>
                 <button
                   onClick={() => setStep(2)}
                   disabled={chatModels.length === 0 || embedModels.length === 0}

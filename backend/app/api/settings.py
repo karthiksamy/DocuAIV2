@@ -96,6 +96,27 @@ class AppSettingsResponse(BaseModel):
     letter_assist_for_viewer: bool = True
     doc_gen_for_user: bool = True
     doc_gen_for_viewer: bool = True
+    # Ollama connection
+    ollama_host: Optional[str] = None
+    ollama_embed_host: Optional[str] = None
+    # HuggingFace token (masked in response)
+    hf_token_set: bool = False
+    # Upload
+    max_upload_size_mb: int = 100
+    # Vision / OCR
+    vision_ocr_engine: Optional[str] = None
+    qwen_vl_model: Optional[str] = None
+    mistral_api_key_set: bool = False
+    mistral_ocr_model: Optional[str] = None
+    mistral_vision_model: Optional[str] = None
+    # OCR microservice URLs
+    easyocr_service_url: Optional[str] = None
+    tesseract_service_url: Optional[str] = None
+    surya_service_url: Optional[str] = None
+    doctr_service_url: Optional[str] = None
+    mineru_service_url: Optional[str] = None
+    docling_service_url: Optional[str] = None
+    pandoc_service_url: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -155,6 +176,27 @@ class UpdateSettingsRequest(BaseModel):
     letter_assist_for_viewer: Optional[bool] = None
     doc_gen_for_user: Optional[bool] = None
     doc_gen_for_viewer: Optional[bool] = None
+    # Ollama connection
+    ollama_host: Optional[str] = None
+    ollama_embed_host: Optional[str] = None
+    # HuggingFace token
+    hf_token: Optional[str] = None
+    # Upload
+    max_upload_size_mb: Optional[int] = None
+    # Vision / OCR
+    vision_ocr_engine: Optional[str] = None
+    qwen_vl_model: Optional[str] = None
+    mistral_api_key: Optional[str] = None
+    mistral_ocr_model: Optional[str] = None
+    mistral_vision_model: Optional[str] = None
+    # OCR microservice URLs
+    easyocr_service_url: Optional[str] = None
+    tesseract_service_url: Optional[str] = None
+    surya_service_url: Optional[str] = None
+    doctr_service_url: Optional[str] = None
+    mineru_service_url: Optional[str] = None
+    docling_service_url: Optional[str] = None
+    pandoc_service_url: Optional[str] = None
 
 
 async def _get_or_create_settings(db: AsyncSession) -> AppSettings:
@@ -221,6 +263,27 @@ def _format_settings_response(s: AppSettings) -> dict:
         "letter_assist_for_viewer":   s.letter_assist_for_viewer if s.letter_assist_for_viewer is not None else True,
         "doc_gen_for_user":           s.doc_gen_for_user         if s.doc_gen_for_user         is not None else True,
         "doc_gen_for_viewer":         s.doc_gen_for_viewer       if s.doc_gen_for_viewer       is not None else True,
+        # Ollama connection
+        "ollama_host":            runtime_cfg.ollama_host,
+        "ollama_embed_host":      runtime_cfg.ollama_embed_host or None,
+        # HuggingFace (don't return token value, just whether it's set)
+        "hf_token_set":           bool(runtime_cfg.hf_token),
+        # Upload
+        "max_upload_size_mb":     runtime_cfg.max_upload_size_mb,
+        # Vision / OCR
+        "vision_ocr_engine":      runtime_cfg.vision_ocr_engine,
+        "qwen_vl_model":          runtime_cfg.qwen_vl_model or None,
+        "mistral_api_key_set":    bool(runtime_cfg.mistral_api_key),
+        "mistral_ocr_model":      runtime_cfg.mistral_ocr_model or None,
+        "mistral_vision_model":   runtime_cfg.mistral_vision_model or None,
+        # OCR microservice URLs
+        "easyocr_service_url":    runtime_cfg.easyocr_service_url or None,
+        "tesseract_service_url":  runtime_cfg.tesseract_service_url or None,
+        "surya_service_url":      runtime_cfg.surya_service_url or None,
+        "doctr_service_url":      runtime_cfg.doctr_service_url or None,
+        "mineru_service_url":     runtime_cfg.mineru_service_url or None,
+        "docling_service_url":    runtime_cfg.docling_service_url or None,
+        "pandoc_service_url":     runtime_cfg.pandoc_service_url or None,
     }
 
 
@@ -425,6 +488,53 @@ async def update_settings(
     if data.doc_gen_for_viewer is not None:
         s.doc_gen_for_viewer = data.doc_gen_for_viewer
 
+    # Ollama connection
+    if data.ollama_host is not None:
+        s.ollama_host = data.ollama_host.strip() or None
+    if data.ollama_embed_host is not None:
+        s.ollama_embed_host = data.ollama_embed_host.strip() or None
+
+    # HuggingFace token
+    if data.hf_token is not None:
+        s.hf_token = data.hf_token.strip() or None
+
+    # Upload limits
+    if data.max_upload_size_mb is not None:
+        if data.max_upload_size_mb < 1 or data.max_upload_size_mb > 10240:
+            raise HTTPException(400, "max_upload_size_mb must be between 1 and 10240")
+        s.max_upload_size_mb = data.max_upload_size_mb
+
+    # Vision / OCR
+    VALID_VISION_ENGINES = {"docling", "qwen_vl", "mistral", "surya", "easyocr", "tesseract", "doctr"}
+    if data.vision_ocr_engine is not None:
+        if data.vision_ocr_engine not in VALID_VISION_ENGINES:
+            raise HTTPException(400, f"vision_ocr_engine must be one of: {', '.join(sorted(VALID_VISION_ENGINES))}")
+        s.vision_ocr_engine = data.vision_ocr_engine
+    if data.qwen_vl_model is not None:
+        s.qwen_vl_model = data.qwen_vl_model.strip() or None
+    if data.mistral_api_key is not None:
+        s.mistral_api_key = data.mistral_api_key.strip() or None
+    if data.mistral_ocr_model is not None:
+        s.mistral_ocr_model = data.mistral_ocr_model.strip() or None
+    if data.mistral_vision_model is not None:
+        s.mistral_vision_model = data.mistral_vision_model.strip() or None
+
+    # OCR microservice URLs
+    if data.easyocr_service_url is not None:
+        s.easyocr_service_url = data.easyocr_service_url.strip() or None
+    if data.tesseract_service_url is not None:
+        s.tesseract_service_url = data.tesseract_service_url.strip() or None
+    if data.surya_service_url is not None:
+        s.surya_service_url = data.surya_service_url.strip() or None
+    if data.doctr_service_url is not None:
+        s.doctr_service_url = data.doctr_service_url.strip() or None
+    if data.mineru_service_url is not None:
+        s.mineru_service_url = data.mineru_service_url.strip() or None
+    if data.docling_service_url is not None:
+        s.docling_service_url = data.docling_service_url.strip() or None
+    if data.pandoc_service_url is not None:
+        s.pandoc_service_url = data.pandoc_service_url.strip() or None
+
     s.updated_at = datetime.now(timezone.utc)
     await db.commit()
     await db.refresh(s)
@@ -449,6 +559,42 @@ async def update_settings(
         )
 
     return _format_settings_response(s)
+
+
+@router.post("/detect-ollama")
+async def detect_ollama(
+    _: User = Depends(get_current_user),
+):
+    """
+    Probe common Ollama URLs and return which ones respond.
+    Used by the setup wizard to auto-fill the Ollama host field.
+    """
+    import httpx as _httpx
+    CANDIDATES = [
+        "http://host.docker.internal:11434",
+        "http://localhost:11434",
+        "http://127.0.0.1:11434",
+        "http://ollama:11434",
+        "http://svc-ollama:11434",
+    ]
+    results = []
+    for url in CANDIDATES:
+        try:
+            async with _httpx.AsyncClient(timeout=3) as c:
+                r = await c.get(f"{url}/api/tags")
+                if r.status_code == 200:
+                    models = [m["name"] for m in r.json().get("models", [])]
+                    results.append({"url": url, "reachable": True, "models": models})
+                    continue
+        except Exception:
+            pass
+        results.append({"url": url, "reachable": False, "models": []})
+
+    reachable = [r for r in results if r["reachable"]]
+    return {
+        "detected": reachable[0]["url"] if reachable else None,
+        "results": results,
+    }
 
 
 @router.post("/logo", response_model=AppSettingsResponse)

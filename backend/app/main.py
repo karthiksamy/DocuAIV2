@@ -118,6 +118,27 @@ async def lifespan(app: FastAPI):
             "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS text_correction_model VARCHAR(200)",
             "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS text_correction_host VARCHAR(500)",
             "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS text_correction_api_key VARCHAR(500)",
+            # Ollama connection — DB-overridable (no .env edit needed)
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS ollama_host VARCHAR(500)",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS ollama_embed_host VARCHAR(500)",
+            # HuggingFace token
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS hf_token VARCHAR(500)",
+            # Upload limits
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS max_upload_size_mb INTEGER",
+            # Vision / OCR settings
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS vision_ocr_engine VARCHAR(50)",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS qwen_vl_model VARCHAR(200)",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS mistral_api_key VARCHAR(500)",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS mistral_ocr_model VARCHAR(200)",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS mistral_vision_model VARCHAR(200)",
+            # OCR microservice URLs
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS easyocr_service_url VARCHAR(500)",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS tesseract_service_url VARCHAR(500)",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS surya_service_url VARCHAR(500)",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS doctr_service_url VARCHAR(500)",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS mineru_service_url VARCHAR(500)",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS docling_service_url VARCHAR(500)",
+            "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS pandoc_service_url VARCHAR(500)",
             # Three-tier RBAC
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS division_id INTEGER REFERENCES divisions(id) ON DELETE SET NULL",
             # Document versioning + expiry + duplicate detection

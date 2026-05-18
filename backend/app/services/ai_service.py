@@ -553,8 +553,14 @@ def _infer_category(name: str, tags: list) -> str:
 
 # ── Ollama helpers ────────────────────────────────────────────────────────────
 
+def _eff_ollama_host() -> str:
+    """Effective Ollama host: DB value (set via admin UI) → .env fallback."""
+    from app.core.runtime_config import runtime_cfg as _rc
+    return _rc.ollama_host
+
+
 async def _ollama_get(path: str, timeout: int = 10) -> Optional[dict]:
-    url = f"{settings.OLLAMA_HOST}{path}"
+    url = f"{_eff_ollama_host()}{path}"
     try:
         async with httpx.AsyncClient(timeout=timeout) as c:
             r = await c.get(url)
@@ -617,7 +623,7 @@ async def pull_model_stream(model_name: str) -> AsyncGenerator[str, None]:
         async with httpx.AsyncClient(timeout=600) as client:
             async with client.stream(
                 "POST",
-                f"{settings.OLLAMA_HOST}/api/pull",
+                f"{_eff_ollama_host()}/api/pull",
                 json={"name": model_name, "stream": True},
                 timeout=600,
             ) as response:
@@ -655,7 +661,7 @@ async def delete_model(model_name: str) -> bool:
     try:
         async with httpx.AsyncClient(timeout=30) as client:
             r = await client.delete(
-                f"{settings.OLLAMA_HOST}/api/delete",
+                f"{_eff_ollama_host()}/api/delete",
                 json={"name": model_name},
             )
             return r.status_code == 200
@@ -1306,7 +1312,7 @@ async def chat_stream(
                 async with httpx.AsyncClient(
                     timeout=httpx.Timeout(connect=5, read=120),
                 ) as wc:
-                    ps_resp = await wc.get(f"{settings.OLLAMA_HOST}/api/ps")
+                    ps_resp = await wc.get(f"{_eff_ollama_host()}/api/ps")
                     loaded = {m.get("name", "") for m in ps_resp.json().get("models", [])} \
                              if ps_resp.status_code == 200 else set()
                 if model not in loaded:
@@ -1315,13 +1321,13 @@ async def chat_stream(
                         transport=_make_streaming_transport(),
                     ) as wc:
                         await wc.post(
-                            f"{settings.OLLAMA_HOST}/api/generate",
+                            f"{_eff_ollama_host()}/api/generate",
                             json={"model": model, "prompt": "", "keep_alive": -1, "stream": False},
                         )
             except Exception:
                 pass  # best-effort — proceed even if warmup fails
 
-            url = f"{settings.OLLAMA_HOST}/api/chat"
+            url = f"{_eff_ollama_host()}/api/chat"
             last_err: Exception | None = None
             tokens_yielded = False
             for attempt in range(3):
@@ -1398,7 +1404,7 @@ async def chat_stream(
                     return
             if last_err is not None:
                 yield json.dumps({"type": "error",
-                    "content": f"Cannot reach Ollama at {settings.OLLAMA_HOST} after 3 attempts. "
+                    "content": f"Cannot reach Ollama at {_eff_ollama_host()} after 3 attempts. "
                                "Check that Ollama is running and try again."})
                 return
 
@@ -1410,7 +1416,7 @@ async def chat_stream(
             "lmstudio":    ("LM Studio",   _runtime_cfg.lmstudio_host),
             "llamacpp":    ("llama.cpp",   _runtime_cfg.llamacpp_host),
         }
-        backend_label, host_label = _backend_map.get(chat_backend, ("Ollama", settings.OLLAMA_HOST))
+        backend_label, host_label = _backend_map.get(chat_backend, ("Ollama", _eff_ollama_host()))
         logger.error("Chat backend unreachable", backend=backend_label, host=host_label, error=str(e))
         yield json.dumps({"type": "error",
             "content": f"Cannot reach {backend_label} at {host_label}. Make sure the service is running."})

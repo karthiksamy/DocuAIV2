@@ -77,4 +77,30 @@ class AppSettings(Base):
     doc_gen_for_user         = Column(Boolean, nullable=False, default=True)
     doc_gen_for_viewer       = Column(Boolean, nullable=False, default=True)
 
+    # ── Ollama connection (overrides .env) ────────────────────────────────────
+    ollama_host       = Column(String(500), nullable=True)   # None → use .env OLLAMA_HOST
+    ollama_embed_host = Column(String(500), nullable=True)   # None → same as ollama_host
+
+    # ── HuggingFace token ─────────────────────────────────────────────────────
+    hf_token = Column(String(500), nullable=True)            # None → use .env HF_TOKEN
+
+    # ── Upload limits ─────────────────────────────────────────────────────────
+    max_upload_size_mb = Column(Integer, nullable=True)      # None → use .env MAX_UPLOAD_SIZE_MB
+
+    # ── Vision / OCR settings ─────────────────────────────────────────────────
+    vision_ocr_engine   = Column(String(50),  nullable=True) # None → use .env VISION_OCR_ENGINE
+    qwen_vl_model       = Column(String(200), nullable=True) # None → use .env QWEN_VL_MODEL
+    mistral_api_key     = Column(String(500), nullable=True) # None → use .env MISTRAL_API_KEY
+    mistral_ocr_model   = Column(String(200), nullable=True) # None → use .env MISTRAL_OCR_MODEL
+    mistral_vision_model= Column(String(200), nullable=True) # None → use .env MISTRAL_VISION_MODEL
+
+    # ── OCR microservice URLs (override .env) ─────────────────────────────────
+    easyocr_service_url   = Column(String(500), nullable=True)
+    tesseract_service_url = Column(String(500), nullable=True)
+    surya_service_url     = Column(String(500), nullable=True)
+    doctr_service_url     = Column(String(500), nullable=True)
+    mineru_service_url    = Column(String(500), nullable=True)
+    docling_service_url   = Column(String(500), nullable=True)
+    pandoc_service_url    = Column(String(500), nullable=True)
+
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())

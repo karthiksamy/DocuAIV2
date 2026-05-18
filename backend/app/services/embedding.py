@@ -69,8 +69,9 @@ def _initial_truncate(text: str) -> str:
 # ── Ollama path ────────────────────────────────────────────────────────────────
 
 def _embed_host() -> str:
-    """Return the Ollama host to use for embedding calls."""
-    return settings.OLLAMA_EMBED_HOST.strip() or settings.OLLAMA_HOST
+    """Return the Ollama host for embedding. DB value > env OLLAMA_EMBED_HOST > env OLLAMA_HOST."""
+    from app.core.runtime_config import runtime_cfg as _rc
+    return _rc.ollama_embed_host or _rc.ollama_host
 
 
 def _ollama_embed_one(client: httpx.Client, host: str, model: str, text: str) -> List[float]:
@@ -383,7 +384,8 @@ def probe_embed_dim(model: str) -> int:
 
 def check_ollama():
     """Health check — verifies both LLM host and embed host are reachable."""
-    for label, host in [("LLM", settings.OLLAMA_HOST), ("embed", _embed_host())]:
+    from app.core.runtime_config import runtime_cfg as _rc
+    for label, host in [("LLM", _rc.ollama_host), ("embed", _embed_host())]:
         try:
             with httpx.Client(timeout=5) as client:
                 r = client.get(f"{host}/api/tags")

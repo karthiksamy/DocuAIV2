@@ -397,9 +397,9 @@ export const settingsApi = {
     llm_context_size?: number
     system_prompt?: string
     llm_correction_enabled?: boolean
-    chat_backend?: 'ollama' | 'vllm' | 'anythingllm'
-    embedding_backend?: 'ollama' | 'vllm' | 'anythingllm'
-    correction_backend?: 'ollama' | 'vllm' | 'anythingllm'
+    chat_backend?: 'ollama' | 'vllm' | 'anythingllm' | 'localai' | 'lmstudio' | 'llamacpp'
+    embedding_backend?: 'ollama' | 'vllm' | 'anythingllm' | 'localai' | 'lmstudio' | 'llamacpp'
+    correction_backend?: 'ollama' | 'vllm' | 'anythingllm' | 'localai' | 'lmstudio' | 'llamacpp'
     vllm_host?: string | null
     vllm_chat_model?: string | null
     vllm_embedding_model?: string | null
@@ -410,7 +410,29 @@ export const settingsApi = {
     reranker_model?: string | null
     embed_context_length?: number | null
     reranker_context_length?: number | null
+    // Ollama connection
+    ollama_host?: string | null
+    ollama_embed_host?: string | null
+    // Secrets
+    hf_token?: string | null
+    mistral_api_key?: string | null
+    // Upload
+    max_upload_size_mb?: number | null
+    // Vision / OCR
+    vision_ocr_engine?: string | null
+    qwen_vl_model?: string | null
+    mistral_ocr_model?: string | null
+    mistral_vision_model?: string | null
+    // OCR microservice URLs
+    easyocr_service_url?: string | null
+    tesseract_service_url?: string | null
+    surya_service_url?: string | null
+    doctr_service_url?: string | null
+    mineru_service_url?: string | null
+    docling_service_url?: string | null
+    pandoc_service_url?: string | null
   }) => api.put('/settings', data),
+  detectOllama: () => api.post('/settings/detect-ollama'),
   uploadLogo: (file: File) => {
     const fd = new FormData()
     fd.append('file', file)

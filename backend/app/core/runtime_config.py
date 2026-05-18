@@ -70,7 +70,11 @@ class _RuntimeConfig:
                         "llamacpp_host, llamacpp_chat_model, llamacpp_embedding_model, "
                         "reranker_model, "
                         "text_correction_enabled, text_correction_backend, text_correction_model, "
-                        "text_correction_host, text_correction_api_key "
+                        "text_correction_host, text_correction_api_key, "
+                        "ollama_host, ollama_embed_host, hf_token, max_upload_size_mb, "
+                        "vision_ocr_engine, qwen_vl_model, mistral_api_key, mistral_ocr_model, mistral_vision_model, "
+                        "easyocr_service_url, tesseract_service_url, surya_service_url, doctr_service_url, "
+                        "mineru_service_url, docling_service_url, pandoc_service_url "
                         "FROM app_settings WHERE id = 1"
                     )
                     row = cur.fetchone()
@@ -290,6 +294,101 @@ class _RuntimeConfig:
     def reranker_model(self) -> str:
         v = self._get().get("reranker_model")
         return (v or "").strip() or env_cfg.RERANKER_MODEL
+
+    # ── Ollama connection ─────────────────────────────────────────────────────
+
+    @property
+    def ollama_host(self) -> str:
+        """Primary Ollama URL. DB value takes precedence over .env OLLAMA_HOST."""
+        v = self._get().get("ollama_host")
+        return (v or "").strip() or env_cfg.OLLAMA_HOST
+
+    @property
+    def ollama_embed_host(self) -> str:
+        """Secondary Ollama URL for embeddings only. Falls back to ollama_host."""
+        v = self._get().get("ollama_embed_host")
+        if v and v.strip():
+            return v.strip()
+        # Also check env fallback (OLLAMA_EMBED_HOST)
+        return env_cfg.OLLAMA_EMBED_HOST.strip() or ""
+
+    # ── HuggingFace ───────────────────────────────────────────────────────────
+
+    @property
+    def hf_token(self) -> str:
+        v = self._get().get("hf_token")
+        return (v or "").strip() or env_cfg.HF_TOKEN
+
+    # ── Upload limits ─────────────────────────────────────────────────────────
+
+    @property
+    def max_upload_size_mb(self) -> int:
+        v = self._get().get("max_upload_size_mb")
+        return int(v) if v else env_cfg.MAX_UPLOAD_SIZE_MB
+
+    # ── Vision / OCR ─────────────────────────────────────────────────────────
+
+    @property
+    def vision_ocr_engine(self) -> str:
+        v = self._get().get("vision_ocr_engine")
+        return (v or "").strip() or _os.getenv("VISION_OCR_ENGINE", "docling")
+
+    @property
+    def qwen_vl_model(self) -> str:
+        v = self._get().get("qwen_vl_model")
+        return (v or "").strip() or _os.getenv("QWEN_VL_MODEL", "qwen2.5vl:7b")
+
+    @property
+    def mistral_api_key(self) -> str:
+        v = self._get().get("mistral_api_key")
+        return (v or "").strip() or _os.getenv("MISTRAL_API_KEY", "")
+
+    @property
+    def mistral_ocr_model(self) -> str:
+        v = self._get().get("mistral_ocr_model")
+        return (v or "").strip() or _os.getenv("MISTRAL_OCR_MODEL", "mistral-ocr-latest")
+
+    @property
+    def mistral_vision_model(self) -> str:
+        v = self._get().get("mistral_vision_model")
+        return (v or "").strip() or _os.getenv("MISTRAL_VISION_MODEL", "pixtral-12b-2409")
+
+    # ── OCR microservice URLs ─────────────────────────────────────────────────
+
+    @property
+    def easyocr_service_url(self) -> str:
+        v = self._get().get("easyocr_service_url")
+        return (v or "").strip() or _os.getenv("EASYOCR_SERVICE_URL", "http://svc-easyocr:8000")
+
+    @property
+    def tesseract_service_url(self) -> str:
+        v = self._get().get("tesseract_service_url")
+        return (v or "").strip() or _os.getenv("TESSERACT_SERVICE_URL", "http://svc-tesseract:8000")
+
+    @property
+    def surya_service_url(self) -> str:
+        v = self._get().get("surya_service_url")
+        return (v or "").strip() or _os.getenv("SURYA_SERVICE_URL", "http://svc-surya:8000")
+
+    @property
+    def doctr_service_url(self) -> str:
+        v = self._get().get("doctr_service_url")
+        return (v or "").strip() or _os.getenv("DOCTR_SERVICE_URL", "http://svc-doctr:8000")
+
+    @property
+    def mineru_service_url(self) -> str:
+        v = self._get().get("mineru_service_url")
+        return (v or "").strip() or _os.getenv("MINERU_SERVICE_URL", "http://svc-mineru:8000")
+
+    @property
+    def docling_service_url(self) -> str:
+        v = self._get().get("docling_service_url")
+        return (v or "").strip() or _os.getenv("DOCLING_SERVICE_URL", "http://svc-docling:8000")
+
+    @property
+    def pandoc_service_url(self) -> str:
+        v = self._get().get("pandoc_service_url")
+        return (v or "").strip() or _os.getenv("PANDOC_SERVICE_URL", "http://svc-pandoc:8000")
 
     def chunk_settings_for_model(self, model_name: str | None = None) -> tuple[int, int]:
         name = (model_name or self.default_model or "").lower()
