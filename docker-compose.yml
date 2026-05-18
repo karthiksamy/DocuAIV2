@@ -410,38 +410,43 @@ services:
     profiles: [vllm]
 
   # ── LocalAI — OpenAI-compatible API for local inference ──────────────────────
-  # No GPU required, but supports GPU acceleration if configured.
-  # Start with: docker compose --profile localai up -d
   # Access at http://localhost:8080/v1
+  # GPU image tag: localai/localai:v2.24.2-aio-gpu-nvidia-cuda-12
   svc-localai:
     image: localai/localai:v2.24.2-aio-cpu
     container_name: docuai_svc_localai
-    restart: unless-stopped
+    restart: on-failure
     ports:
       - "8080:8080"
     environment:
       - MODELS_PATH=/models
-      - THREADS=4
+      - THREADS=8
+      - LOCALAI_DISABLE_AUTODOWNLOAD=true
     volumes:
       - svc_models_localai:/models
-    profiles: [localai, full]
 
   # ── llama.cpp — Lightweight local inference server ───────────────────────────
-  # Fast inference for GGUF models.
-  # Start with: docker compose --profile llamacpp up -d
-  # Access at http://localhost:8081/v1
+  # Fast inference for GGUF models. Access at http://localhost:8081/v1
+  # Place a GGUF model in the volume and set: command: -m /models/your.gguf -c 4096 --host 0.0.0.0 --port 8080 -ngl 99
+  #
+  # Image tags: server (CPU) | server-cuda (GPU)
+  # Versioned: ghcr.io/ggerganov/llama.cpp:server-cuda-cu<ver>-ubuntu22.04
   svc-llamacpp:
-    image: ghcr.io/ggerganov/llama.cpp:full-cuda
+    image: ghcr.io/ggerganov/llama.cpp:server-cuda
     container_name: docuai_svc_llamacpp
     restart: unless-stopped
     ports:
       - "8081:8080"
     volumes:
       - svc_models_llamacpp:/models
-    # To use: place a GGUF model in ./data/models/llamacpp and update the command:
-    # command: -m /models/your-model.gguf -c 4096 --host 0.0.0.0 --port 8080
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
     command: --host 0.0.0.0 --port 8080
-    profiles: [llamacpp, full-cuda]
 
   # ── LM Studio — GUI/CLI for running local LLMs ───────────────────────────────
   # LM Studio does not provide an official headless Docker container.

@@ -327,12 +327,12 @@ cmd_start() {
       ;;
     localai)
       echo -e "\n  ${ARROW} Starting ${W}LocalAI service${N}…\n"
-      $COMPOSE --profile localai up -d svc-localai
+      $COMPOSE up -d svc-localai
       echo -e "\n  ${TICK} LocalAI started — OpenAI-compatible API at ${C}http://localhost:8080${N}"
       ;;
     llamacpp)
       echo -e "\n  ${ARROW} Starting ${W}llama.cpp service${N}…\n"
-      $COMPOSE --profile llamacpp up -d svc-llamacpp
+      $COMPOSE up -d svc-llamacpp
       echo -e "\n  ${TICK} llama.cpp server started."
       ;;
     full|*)
@@ -485,18 +485,17 @@ cmd_stop() {
       ;;
     localai)
       echo -e "\n  ${ARROW} Stopping ${W}LocalAI service${N}…\n"
-      $COMPOSE --profile localai stop svc-localai
+      $COMPOSE stop svc-localai
       echo -e "\n  ${TICK} LocalAI service stopped.\n"
       ;;
     llamacpp)
       echo -e "\n  ${ARROW} Stopping ${W}llama.cpp service${N}…\n"
-      $COMPOSE --profile llamacpp stop svc-llamacpp
+      $COMPOSE stop svc-llamacpp
       echo -e "\n  ${TICK} llama.cpp service stopped.\n"
       ;;
     *)
       echo -e "\n  ${ARROW} Stopping all services…\n"
-      $COMPOSE --profile full --profile ollama --profile anythingllm --profile vllm \
-               --profile localai --profile llamacpp down
+      $COMPOSE --profile full --profile ollama --profile anythingllm --profile vllm down
       echo -e "\n  ${TICK} All services stopped.\n"
       ;;
   esac
@@ -522,8 +521,7 @@ cmd_logs() {
                     "ALL (all services)")
     select opt in "${services[@]}"; do
       if [[ "$opt" == "ALL (all services)" ]]; then
-        $COMPOSE --profile full --profile ollama --profile anythingllm --profile vllm \
-                 --profile localai --profile llamacpp logs -f --tail=80
+        $COMPOSE --profile full --profile ollama --profile anythingllm --profile vllm logs -f --tail=80
       elif [[ -n "$opt" ]]; then
         $COMPOSE logs -f --tail=80 "$opt"
       fi
