@@ -120,7 +120,7 @@ export default function ComparePage() {
     abortRef.current = ctrl
 
     try {
-      const resp = await fetch(`${BASE_URL}/api/compare`, {
+      const resp = await fetch(`${BASE_URL}/compare`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

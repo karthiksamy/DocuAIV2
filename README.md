@@ -1,6 +1,6 @@
 # DocuAI — Intelligent Document Chat System
 
-A production-ready, fully local AI-powered document management, chat, and generation platform. Upload PDFs, DOCX, images, and more — index them with a multi-stage OCR pipeline, chat using RAG, generate structured documents, extract data, draft letters, and sync cloud sources — **no data leaves your server**.
+A production-ready, fully local AI-powered document management platform. Upload PDFs, DOCX, images, emails, and more — index them with a multi-stage OCR pipeline, chat using RAG, generate structured documents, compare documents side-by-side, search semantically, build knowledge bases, draft letters, run bulk mail merges, extract structured data, track usage analytics, and sync cloud sources — **no data leaves your server**.
 
 Supports six interchangeable AI backends: **Ollama**, **vLLM**, **AnythingLLM**, **LocalAI**, **LM Studio**, and **llama.cpp**. Role-based access control (Admin, Division Admin, User, Viewer) with division-scoped document management.
 
@@ -188,9 +188,20 @@ Upload (any file type)
 | Document expiry | Set expiry dates per document; admin list of expired documents |
 | Per-document access control | Grant/revoke read and chat access per user per document |
 | Knowledge gap tracking | Automatic low-score query logging; admin resolve-and-annotate workflow |
+| Knowledge Base | Admin-managed FAQ / article repository; promote chat answers to KB articles |
 | Chat history search | Server-side full-text search across session titles and message content |
 | Inline citations | Source references rendered as clickable superscript badges in chat responses |
 | Multi-document chat | Focus a chat session on specific documents via checkbox selector |
+| Document comparison | SSE-streamed LLM diff of any two indexed documents across configurable aspects |
+| Auto-classification | LLM-assigned document type + confidence score on every upload |
+| Health scoring | 100-point document quality score across 8 criteria, computed on demand |
+| Mail merge | Bulk letter generation from templates — up to 50 personalised recipients per batch |
+| Semantic search | Standalone hybrid pgvector + BM25 search dashboard with score badges |
+| Audit log | Tamper-evident admin action log with filtering, pagination, and retention policy |
+| Usage analytics | Platform-wide stat cards, trend charts, top-doc / top-user tables, gap tracking |
+| Email import | Admin-only `.eml` / `.msg` import through the standard 5-stage pipeline |
+| Scheduled recrawl | Per-source auto-recrawl on configurable intervals with in-app change alerts |
+| In-app notifications | Typed notification centre (expiry warnings, recrawl alerts, admin broadcasts) |
 | PDF generation | ReportLab (searchable PDF output for DocGen and Text Corrector) |
 | DOCX generation | python-docx (Word output for DocGen and Text Corrector) |
 | Infrastructure | Docker Compose + Nginx + BuildKit cache |
@@ -477,9 +488,16 @@ docker compose exec backend python -m app.bootstrap
 | Web App | http://localhost | Main application |
 | Chat | http://localhost/chat | RAG document chat |
 | LetterAssist | http://localhost/letter-assist | AI letter drafting with template support |
+| Mail Merge | http://localhost/mail-merge | Bulk letter generation (role-based) |
 | Doc Generator | http://localhost/doc-gen | Prompt → PDF/DOCX/XLSX/PPTX |
 | Text Corrector | http://localhost/text-corrector | OCR + LLM correction |
+| Semantic Search | http://localhost/search | Hybrid pgvector + BM25 search UI |
+| Document Comparison | http://localhost/compare | Side-by-side AI document diff |
+| Knowledge Base | http://localhost/knowledge-base | FAQ / KB article viewer |
+| Notifications | http://localhost/notifications | In-app notification centre |
 | Documents | http://localhost/documents | Admin / Division Admin |
+| Usage Analytics | http://localhost/analytics | Admin / Division Admin |
+| Audit Log | http://localhost/audit-log | Central Admin only |
 | Admin Panel | http://localhost/admin | Admin / Division Admin |
 | Models | http://localhost/models | Central Admin only |
 | REST API | http://localhost/api | All endpoints |
@@ -1050,6 +1068,147 @@ Extract specific fields from one or more documents simultaneously and export the
 - Export results as **JSON** or **CSV** for downstream processing
 - Available from the **Extraction** tab (Division Admin and above)
 
+### Template Variable Form Wizard
+
+Automates filling in letter template placeholders before generation:
+
+- Every admin-created letter template can contain `[PLACEHOLDER]` markers (e.g. `[RECIPIENT_NAME]`, `[DATE]`, `[REFERENCE_NUMBER]`)
+- `GET /api/letter-assist/templates/{id}/variables` parses the template body and returns the list of required variables, excluding auto-filled fields such as `DATE` and `SUBJECT`
+- The LetterAssist UI surfaces a pre-generation form where users fill in each variable value before triggering the LLM draft
+- Ensures the model receives a fully populated template rather than a format with unfilled placeholders
+
+### Mail Merge / Bulk Letter Generation
+
+Generate personalised letters at scale from a single template:
+
+- Go to **Mail Merge** in the sidebar → select a template → fill a recipient table (one row per recipient)
+- Add up to **50 rows** per batch; each row is an independent set of `[PLACEHOLDER]` values
+- Click **Generate All** — the backend substitutes placeholders per row and streams each letter through the LLM sequentially
+- Results displayed in an accordion: expand any row to read, copy, or download the individual letter as `.txt`
+- **Download All** exports every generated letter as a single `.txt` file with headers separating each result
+- Suitable for official circulars, appointment letters, notices, and any scenario requiring personalised bulk correspondence
+
+### Document Comparison
+
+AI-powered side-by-side analysis of any two indexed documents:
+
+- Go to **Compare Docs** → pick Document A and Document B from indexed documents
+- Choose comparison aspects via chip toggles: *Purpose & Scope*, *Key Differences*, *Similarities*, *Dates & Versions*, *Recommendations* — or type a custom aspect
+- Streams the analysis via SSE; the UI renders the response in Markdown with live token output
+- A meta header identifies both documents (title, filename, ID) at the top of the comparison
+- Backed by `/api/compare` which retrieves the top-6 chunks from each document via pgvector and feeds them as dual-context to the configured chat LLM
+
+### Auto-Classification & Tagging
+
+Every uploaded document is automatically classified by the LLM during indexing (Stage 5 — categorise):
+
+- The `stage_categorize` task prompts the LLM to return:
+  - `title` — extracted document title
+  - `summary` — 2–3 sentence abstract
+  - `tags` — relevant keyword tags
+  - `classification` — one of: Policy, Circular, Order, Notice, Report, Contract, Letter, Form, Manual, Act, Notification, Tender, Invoice, Email, Other
+  - `confidence` — float 0.0–1.0 representing model certainty
+- `doc_classification` and `classification_confidence` are persisted to the `documents` table and displayed as a badge in the Documents page
+- No manual tagging required — classifications are applied automatically on every upload and re-index
+
+### Document Health Score
+
+A 100-point quality score computed per document to surface indexing and metadata gaps:
+
+- Trigger: click the **Health** button (heart icon) on any document row in the Documents page; pass `?refresh=true` to force recalculation
+- Score is computed by `compute_health_score` Celery task across 8 criteria:
+
+| Criterion | Max points |
+|-----------|-----------|
+| Indexed in pgvector | 20 |
+| Has title | 15 |
+| Has tags | 15 |
+| Has description | 10 |
+| Assigned to a division | 10 |
+| Page count ≥ 1 | 10 |
+| Chunk count ≥ 5 | 10 |
+| Has a doc_type | 5 |
+| No expiry or expiry > 30 days away | 5 |
+
+- Results are stored in `health_score`, `health_issues` (JSONB list of failed criteria), and `health_checked_at`
+- The Documents page shows a colour-coded badge: **green** (≥ 70), **yellow** (≥ 40), **red** (< 40)
+
+### Semantic Search Dashboard
+
+A dedicated full-text + vector search interface separate from the RAG chat:
+
+- Go to **Search** → enter a query → results return immediately (no LLM, direct retrieval)
+- Filter by **document type** (dropdown from all indexed doc types) and **result limit** (10 / 25 / 50)
+- Each result shows filename, page number, a relevance score badge (colour-coded by confidence), and source type icon (document or web)
+- Backed by `POST /api/search` which runs the same hybrid pgvector + BM25 pipeline used by the chat RAG, returning the top matching chunks with scores
+- Useful for quickly locating a specific passage without starting a chat session
+
+### Knowledge Base / FAQ Builder
+
+A structured repository of curated Q&A articles accessible to all authenticated users:
+
+- **All users** can browse, search, and read KB articles from the **Knowledge Base** page
+- **Admins** can create, edit, and delete articles with a title, content (Markdown), answer, category, and tags; view count tracked automatically
+- **Promote from chat** — any chat Q&A pair can be promoted to a KB article via `POST /api/kb/promote` (admin only); provides a one-click way to convert useful RAG answers into searchable reference articles
+- Articles can be filtered by tag and searched by title/content
+- `GET /api/kb/tags/all` returns a distinct tag list for the filter dropdown
+- Articles set to `is_active = false` are hidden from non-admin users
+
+### Audit Log
+
+A tamper-evident record of all significant admin and user actions across the platform:
+
+- Accessible at **Audit Log** (Central Admin only)
+- Every call to admin-tier endpoints records an entry via the `log_action()` helper: `user_id`, `username`, `action` (e.g. `create_user`, `delete_document`, `change_settings`), `target_type`, `target_id`, `detail`, `ip_address`, `timestamp`
+- **Filterable** by action type (dropdown of all distinct actions) and username (text search)
+- **Paginated** — loads in pages of 50 with forward/back navigation
+- **Clear old logs** — admin can delete entries older than N days (default 90) via a single button
+- Backed by `/api/audit` with `GET /audit` (list + filter), `DELETE /audit/clear`, `GET /audit/actions`
+
+### Document Expiry Notifications
+
+Automated in-app alerts before documents expire:
+
+- A **Celery beat** task (`notify_expiry_soon`) runs **daily** and scans for documents whose `expiry_date` falls within the next 30 days
+- Any document owner who has not already received an expiry warning in the past 20 hours receives an `expiry_warning` notification
+- Notifications appear in the **Notifications** page (bell icon in sidebar with a red unread-count badge)
+- The badge polls every 60 seconds and shows `9+` when the count exceeds 9
+- Users can mark individual notifications as read, mark all as read, or delete them; admins can also push broadcast notifications to all users or target a specific user via `POST /api/notifications/push`
+
+### Usage Analytics Dashboard
+
+Platform-wide usage statistics for admins:
+
+- Accessible at **Analytics** (Admin / Division Admin)
+- **Summary cards**: total documents, new docs this week, active users, chat sessions, total queries, letters generated, KB articles, open knowledge gaps, expiring-soon count, storage used, total pages, total chunks
+- **Bar charts** — documents uploaded and chat queries over the last 30 days (pure CSS, no external chart library)
+- **Top Documents** — ranked by chat session count (most accessed)
+- **Top Users** — ranked by combined chat + letter sessions
+- **Document Type Breakdown** — CSS progress-bar breakdown of doc types by count
+- **Knowledge Gaps** — top 10 unanswered queries with max similarity score and resolved status
+- Data sourced from 8 dedicated endpoints under `/api/analytics/`
+
+### Email Import
+
+Import `.eml` (RFC 2822) and `.msg` (Outlook) email files directly into the document library:
+
+- **Admin-only** — the **Import Email** button appears in the Documents page only for Admin and Division Admin roles
+- Accepts `.eml` and `.msg` files up to the configured `MAX_UPLOAD_SIZE_MB` limit
+- Subject line and sender are extracted from the email headers and stored as the document title and description
+- The email is saved to disk and queued through the same 5-stage Celery pipeline as any other upload (OCR, normalisation, embedding)
+- Backed by `POST /api/documents/import-email` (requires `get_current_admin` dependency)
+
+### Scheduled Web Recrawl & Change Alerts
+
+Automatically keep crawled web sources fresh on a configurable schedule:
+
+- Each web source can be set to auto-recrawl at **6 h / 12 h / daily / weekly** intervals from the **Web Sources** page (dropdown per source)
+- The `recrawl_interval_hours` field is set via `PATCH /api/web-sources/{id}` and stored in the `web_sources` table
+- A **Celery beat** task (`recrawl_web_source`) checks all sources with a non-null interval and re-crawls those whose `last_crawled_at` is older than their interval
+- On completion, the source owner receives a **`recrawl_done`** in-app notification with a link to `/web-sources`
+- The **Web Sources** page shows "Last crawled X ago" next to each source using `last_crawled_at`
+- Set interval to **No auto-recrawl** to disable scheduling for a specific source at any time
+
 ### App Branding
 
 Admins can fully white-label the application via **Admin → Branding & Security**:
@@ -1182,15 +1341,22 @@ DocuAI/
 │       ├── api/
 │       │   ├── _sse.py              Shared SSE helper — err_event() used by all streaming endpoints
 │       │   ├── auth.py              Login, logout, extend-session, /me
-│       │   ├── documents.py         Upload, list, delete, reindex, chunk edit, versioning, expiry, access control
+│       │   ├── documents.py         Upload, list, delete, reindex, chunk edit, versioning, expiry, access control, email import, health score
 │       │   ├── chat.py              Streaming RAG chat + sessions + history search + knowledge gaps
 │       │   ├── divisions.py         Divisions + categories + subcategories
 │       │   ├── users.py             Profile + self-service password change
 │       │   ├── admin.py             Admin CRUD — users (division-scoped), divisions, categories; stats
 │       │   ├── settings.py          Branding + OCR engine + AI backends + context length overrides
-│       │   ├── letter_assist.py     LetterAssist — sessions, streaming, templates CRUD, rephrase, smart reply, tone
+│       │   ├── letter_assist.py     LetterAssist — sessions, streaming, templates CRUD, rephrase, smart reply, tone, template variables, mail merge
 │       │   ├── doc_gen.py           DocGen — stream, outline, regen-section, pin, history (PDF/DOCX/XLSX/PPTX)
-│       │   └── text_corrector.py    Text Corrector upload, job tracking, multi-format download
+│       │   ├── text_corrector.py    Text Corrector upload, job tracking, multi-format download
+│       │   ├── search.py            Semantic search — hybrid pgvector+BM25, doc-type filter
+│       │   ├── compare.py           Document comparison — SSE streaming dual-context LLM diff
+│       │   ├── notifications.py     In-app notifications — CRUD, push (admin), mark-read, unread count
+│       │   ├── knowledge_base.py    KB articles — CRUD (admin write, all read), promote from chat, tag list
+│       │   ├── analytics.py         Usage analytics — summary, docs/chats over time, top docs/users, storage, gaps
+│       │   ├── audit_log.py         Audit log — log_action() helper, filterable list, clear old logs
+│       │   └── websources.py        Web source crawl management + PATCH recrawl interval
 │       └── services/
 │           ├── document_processor.py  5-stage pipeline + Stage 4 LLM correction
 │           ├── ocr_client.py          HTTP client for all OCR microservices
@@ -1219,11 +1385,19 @@ DocuAI/
         │   └── SessionTimeoutManager.tsx  Warning modal + extend-session
         └── pages/
             ├── LoginPage.tsx
-            ├── DocumentsPage.tsx     Upload, chunk viewer + inline editor, versioning, expiry, access control
+            ├── DocumentsPage.tsx     Upload, chunk viewer + inline editor, versioning, expiry, access control, email import, health score badge
             ├── ChatPage.tsx          Scoped RAG chat; inline citations, history search, multi-doc mode
             ├── LetterAssistPage.tsx  Full letter toolkit — templates, smart reply, rephrase, tone, diff, versions
+            ├── MailMergePage.tsx     Bulk letter generation — template picker, recipient table, accordion results, download all
             ├── DocGenPage.tsx        DocGen — format/tone/length/language/outline/regen/pin/multi-doc RAG
             ├── TextCorrectorPage.tsx OCR + LLM correction → searchable output download
+            ├── SearchPage.tsx        Semantic search — query bar, doc-type filter, score badges, source type icons
+            ├── ComparePage.tsx       Document comparison — doc picker, aspect chips, SSE-streamed Markdown result
+            ├── NotificationsPage.tsx In-app notifications — read/unread, mark all read, delete, type-coded colours
+            ├── KnowledgeBasePage.tsx KB article browser — search, tag filter, view modal; admin create/edit/delete
+            ├── AnalyticsPage.tsx     Usage analytics — stat cards, CSS bar charts, top docs/users, gap table
+            ├── AuditLogPage.tsx      Audit log — filterable by action/username, paginated, clear old logs
+            ├── WebSourcesPage.tsx    Web source management + recrawl interval selector + last-crawled display
             └── AdminPage.tsx         Central Admin: all tabs incl. Letter Templates; Division Admin: Users only
 ```
 
@@ -1439,6 +1613,27 @@ cp data/postgres.enc /backup/postgres-$(date +%Y%m%d).enc
 | `No module named 'einops'` in worker | Jina reranker requires einops — rebuild worker: `./build.sh worker` |
 | Login 401 for existing users | Users can log in with email or username. Ensure the password hasn't expired (Admin → Branding & Security) |
 | Desktop installers not available at `/downloads/` | Run `bash build.sh --desktop` first, then restart/reload nginx: `docker compose restart nginx` |
+| Mail merge returns fewer results than rows submitted | Rows with a generation error are included with an `error` field; inspect the response JSON for per-row error messages — common cause is the LLM timing out on large templates |
+| Mail merge template variables list is empty | Ensure the template body contains at least one `[PLACEHOLDER]` marker that is not in the auto-filled exclusion list (`DATE`, `SUBJECT`, `BODY`, etc.) |
+| Document comparison returns "No content found" | Both documents must be indexed in pgvector — check that `is_indexed = true` for each document in the Documents page |
+| Document comparison stream cuts off mid-response | The LLM context window may be exceeded by the combined chunk context; try reducing aspects or selecting shorter documents |
+| Auto-classification not appearing on document cards | Requires at least one completed document-processing run — check worker logs for `stage_categorize` output; ensure the chat LLM is reachable |
+| Auto-classification confidence always 0 | The LLM returned a non-numeric confidence value — check the raw LLM output in worker logs; some smaller models do not follow the JSON format reliably |
+| Document health score shows `—` | Health score is computed on demand — click the heart icon on the document row to trigger the Celery task; score appears after the task completes |
+| Health score never updates after clicking | `compute_health_score` task is queued but the Celery worker may be busy — check `./docuai.sh logs worker` for task progress |
+| Semantic search returns no results | Ensure documents are indexed (`is_indexed = true`) and the embedding backend is reachable; also check that the query is not too short (< 3 chars) |
+| Search page doc-type filter shows no options | `GET /api/search/doc-types` returns distinct `doc_type` values — ensure at least one document has a `doc_type` set |
+| KB article not visible to regular users | Check that the article's `is_active = true` in the `knowledge_base` table; inactive articles are hidden from non-admins |
+| Promote chat Q&A to KB fails | Requires Admin role — the `POST /api/kb/promote` endpoint uses `get_current_admin`; also ensure the chat session and message IDs are valid |
+| Audit log actions dropdown is empty | `GET /api/audit/actions` returns distinct action types — no entries exist yet if no admin actions have been performed |
+| Audit log "Clear old logs" removes all entries | The default is 90 days; if all entries are recent, nothing will be deleted — the endpoint only deletes entries older than the specified `days` parameter |
+| Expiry notifications not appearing | The `notify_expiry_soon` Celery beat task runs once daily — check `./docuai.sh logs worker \| grep "notify_expiry"` to confirm it ran; also ensure documents have `expiry_date` set |
+| Notification bell badge not updating | The badge polls every 60 seconds via `GET /api/notifications?limit=1`; if it stays stale, check that the notifications endpoint is reachable |
+| Email import button not visible | The Import Email button is shown only to Admin and Division Admin roles; verify the user's `role` in the DB |
+| Email import fails for `.msg` files | Requires the `extract-msg` Python package — ensure the backend image is up to date (`./build.sh backend`) |
+| Web source recrawl notification not received | The `recrawl_done` notification is inserted at the end of the `recrawl_web_source` Celery task — check worker logs for any exception during the final DB commit |
+| Recrawl interval dropdown has no effect | Ensure the PATCH request to `/api/web-sources/{id}` is reaching the backend; check Nginx logs and that the `recrawl_interval_hours` column exists in the `web_sources` table |
+| Analytics page shows all zeros | The analytics endpoints read from `documents`, `chat_sessions`, `letter_sessions`, and `knowledge_base` tables — ensure at least some activity has occurred; new installs will show zeros |
 
 ---
 
