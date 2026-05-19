@@ -441,32 +441,34 @@ setup_llamacpp() {
         echo "           For GPU: install NVIDIA WSL2 drivers: https://docs.nvidia.com/cuda/wsl-user-guide/"
     fi
 
-    # ── Fetch latest release ──────────────────────────────────────────────────
-    echo "[llamacpp] Fetching latest llama.cpp release from GitHub…"
+    # ── Fetch release asset list from GitHub API ──────────────────────────────
+    echo "[llamacpp] Fetching latest llama.cpp release info from GitHub…"
+    local RELEASE_JSON
+    RELEASE_JSON=$(curl -fsSL https://api.github.com/repos/ggml-org/llama.cpp/releases/latest)
     local LATEST
-    LATEST=$(curl -fsSL https://api.github.com/repos/ggml-org/llama.cpp/releases/latest \
-        | grep '"tag_name"' | head -1 | cut -d'"' -f4)
+    LATEST=$(echo "$RELEASE_JSON" | grep '"tag_name"' | head -1 | cut -d'"' -f4)
     [[ -z "$LATEST" ]] && { echo "[llamacpp] ERROR: could not fetch release info"; return 1; }
     echo "[llamacpp] Latest release: $LATEST"
 
-    # Skip download if already at this version
+    # Skip if already installed at this version
     if [[ -x "$LLAMA_BIN" ]]; then
-        local cur_ver
-        cur_ver=$("$LLAMA_BIN" --version 2>&1 | grep "^version:" | head -1 || true)
-        local cur_build="${cur_ver#version: }"
-        cur_build="${cur_build%% *}"
-        local latest_build="${LATEST#b}"
-        if [[ "$cur_build" == "$latest_build" ]]; then
+        local cur_build
+        cur_build=$("$LLAMA_BIN" --version 2>&1 | grep -oP 'version: \K[0-9]+' || echo "0")
+        if [[ "$cur_build" == "${LATEST#b}" ]]; then
             echo "[llamacpp] Already at $LATEST — skipping download."
             echo "[llamacpp] To force reinstall: sudo rm $LLAMA_BIN && bash build.sh --llamacpp"
+            # still re-create start script / service below in case paths changed
         else
-            echo "[llamacpp] Installed: ${cur_ver:-unknown}  →  upgrading to $LATEST"
+            echo "[llamacpp] Upgrading $(${LLAMA_BIN} --version 2>&1 | grep '^version:' | head -1)  →  $LATEST"
         fi
     fi
 
     if [[ ! -x "$LLAMA_BIN" ]] || \
-       { cur_build=$("$LLAMA_BIN" --version 2>&1 | grep -oP 'version: \K[0-9]+' || echo 0)
-         [[ "$cur_build" != "${LATEST#b}" ]]; }; then
+       [[ "$("$LLAMA_BIN" --version 2>&1 | grep -oP 'version: \K[0-9]+' || echo 0)" != "${LATEST#b}" ]]; then
+
+        # Get all Linux download URLs from the release
+        local ALL_URLS
+        ALL_URLS=$(echo "$RELEASE_JSON" | grep '"browser_download_url"' | cut -d'"' -f4 | grep -i "linux")
 
         local TMPDIR
         TMPDIR=$(mktemp -d)
@@ -475,45 +477,51 @@ setup_llamacpp() {
         local EXTRACT_DIR="${TMPDIR}/extract"
         mkdir -p "$EXTRACT_DIR"
         local DOWNLOADED=0
+        local DL_URL=""
 
-        local BASE_URL="https://github.com/ggml-org/llama.cpp/releases/download/${LATEST}"
-
-        # Try CUDA build first
+        # Pick best CUDA build: match CUDA major version, then any CUDA, then CPU
         if [[ -n "$CUDA_VER" ]]; then
-            local CUDA_FILE="llama-${LATEST}-bin-linux-cuda-cu${CUDA_VER}.0-x64.tar.gz"
-            echo "[llamacpp] Downloading CUDA build: $CUDA_FILE"
-            if curl -fsSL -o "${TMPDIR}/llamacpp.tar.gz" "${BASE_URL}/${CUDA_FILE}" 2>/dev/null; then
-                tar -xzf "${TMPDIR}/llamacpp.tar.gz" -C "$EXTRACT_DIR" --strip-components=1 2>/dev/null \
-                    || tar -xzf "${TMPDIR}/llamacpp.tar.gz" -C "$EXTRACT_DIR"
-                DOWNLOADED=1
-            fi
+            local CUDA_MAJ="${CUDA_VER%%.*}"
+            # Exact major match (e.g. cu12.x.x)
+            DL_URL=$(echo "$ALL_URLS" | grep -i "cuda-cu${CUDA_MAJ}" | grep "x64.tar.gz" | head -1)
+            # Any CUDA linux build
+            [[ -z "$DL_URL" ]] && \
+                DL_URL=$(echo "$ALL_URLS" | grep -i "cuda" | grep "x64.tar.gz" | head -1)
         fi
+        # CPU fallback
+        [[ -z "$DL_URL" ]] && \
+            DL_URL=$(echo "$ALL_URLS" | grep -i "ubuntu" | grep "x64.zip" | head -1)
 
-        # Fallback: Ubuntu CPU zip
-        if [[ $DOWNLOADED -eq 0 ]]; then
-            local CPU_FILE="llama-${LATEST}-bin-ubuntu-x64.zip"
-            echo "[llamacpp] Trying CPU build: $CPU_FILE"
-            if curl -fsSL -o "${TMPDIR}/llamacpp.zip" \
-                    "https://github.com/ggml-org/llama.cpp/releases/download/${LATEST}/${CPU_FILE}" 2>/dev/null; then
-                sudo apt-get install -y --no-install-recommends unzip -q 2>/dev/null || true
-                unzip -qo "${TMPDIR}/llamacpp.zip" -d "$EXTRACT_DIR"
-                DOWNLOADED=1
-            fi
-        fi
-
-        [[ $DOWNLOADED -eq 0 ]] && {
-            echo "[llamacpp] ERROR: no suitable binary found for $LATEST"
-            echo "           Check: https://github.com/ggml-org/llama.cpp/releases"
+        if [[ -z "$DL_URL" ]]; then
+            echo "[llamacpp] ERROR: no suitable Linux binary found in release $LATEST"
+            echo "           Available assets:"
+            echo "$ALL_URLS" | sed 's/^/             /'
             return 1
-        }
+        fi
+
+        echo "[llamacpp] Downloading: $(basename "$DL_URL")"
+
+        if [[ "$DL_URL" == *.zip ]]; then
+            curl -fsSL -o "${TMPDIR}/llamacpp.zip" "$DL_URL"
+            sudo apt-get install -y --no-install-recommends unzip -q 2>/dev/null || true
+            unzip -qo "${TMPDIR}/llamacpp.zip" -d "$EXTRACT_DIR"
+            DOWNLOADED=1
+        else
+            curl -fsSL -o "${TMPDIR}/llamacpp.tar.gz" "$DL_URL"
+            tar -xzf "${TMPDIR}/llamacpp.tar.gz" -C "$EXTRACT_DIR" 2>/dev/null
+            DOWNLOADED=1
+        fi
+
+        [[ $DOWNLOADED -eq 0 ]] && { echo "[llamacpp] ERROR: download failed"; return 1; }
 
         local BINARY
-        BINARY=$(find "$EXTRACT_DIR" -type f \( -name "llama-server" -o -name "server" \) | head -1)
-        [[ -z "$BINARY" ]] && { echo "[llamacpp] ERROR: binary not found in archive"; return 1; }
+        BINARY=$(find "$EXTRACT_DIR" -type f -name "llama-server" | head -1)
+        [[ -z "$BINARY" ]] && \
+            BINARY=$(find "$EXTRACT_DIR" -type f -name "server" | head -1)
+        [[ -z "$BINARY" ]] && { echo "[llamacpp] ERROR: llama-server binary not found in archive"; return 1; }
 
         sudo install -m 755 "$BINARY" "$LLAMA_BIN"
-        # Copy bundled shared libs (CUDA stubs) into the same bin dir so they
-        # are found via rpath without touching system lib paths.
+        # Copy bundled shared libs (.so) into the same bin dir
         find "$EXTRACT_DIR" -name "*.so*" -exec sudo install -m 644 {} "$BIN_DIR/" \; 2>/dev/null || true
         echo "[llamacpp] ✓ Installed: $LLAMA_BIN"
     fi
