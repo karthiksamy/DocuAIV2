@@ -559,33 +559,50 @@ setup_llamacpp() {
     fi
 
     # llama.cpp CUDA builds hard-link libggml-openvino.so.0 at startup.
-    # That plugin in turn needs libopenvino.so from the system OpenVINO runtime.
-    # If the runtime isn't installed, install it via pip and copy the .so files
-    # into $BIN_DIR so they are self-contained alongside the other bundled libs.
+    # That plugin needs libopenvino.so.* (system OpenVINO runtime) which is NOT
+    # bundled in the release archive.  Install via pip and copy all .so files into
+    # $BIN_DIR so llama-server is fully self-contained.
     if ls "$BIN_DIR"/libggml-openvino.so* &>/dev/null 2>&1; then
-        if ! ldconfig -p 2>/dev/null | grep -q "libopenvino\.so" && \
-           ! ls "$BIN_DIR"/libopenvino.so* &>/dev/null 2>&1; then
-            echo "[llamacpp] OpenVINO runtime not found — installing via pip…"
+        if ! ls "$BIN_DIR"/libopenvino.so* &>/dev/null 2>&1 && \
+           ! ldconfig -p 2>/dev/null | grep -q "libopenvino\.so"; then
+            echo "[llamacpp] OpenVINO runtime not bundled — installing via pip…"
+            local _pip_cmd=""
+            command -v pip3 &>/dev/null && _pip_cmd="pip3"
+            command -v pip  &>/dev/null && [[ -z "$_pip_cmd" ]] && _pip_cmd="pip"
             local _pip_ok=0
-            pip3 install --quiet openvino 2>/dev/null && _pip_ok=1
-            [[ $_pip_ok -eq 0 ]] && pip install --quiet openvino 2>/dev/null && _pip_ok=1
+            if [[ -n "$_pip_cmd" ]]; then
+                "$_pip_cmd" install --quiet openvino 2>/dev/null && _pip_ok=1
+            fi
             if [[ $_pip_ok -eq 1 ]]; then
                 local OV_LIBS
                 OV_LIBS=$(python3 -c \
                     "import openvino, os; print(os.path.join(os.path.dirname(openvino.__file__), 'libs'))" \
                     2>/dev/null || true)
+                # Fallback: search common user site-packages paths
+                if [[ -z "$OV_LIBS" || ! -d "$OV_LIBS" ]]; then
+                    OV_LIBS=$(find /usr /home "$HOME" -maxdepth 8 \
+                        -name "libopenvino.so*" -not -type d 2>/dev/null | \
+                        head -1 | xargs dirname 2>/dev/null || true)
+                fi
                 if [[ -n "$OV_LIBS" && -d "$OV_LIBS" ]]; then
-                    sudo find "$OV_LIBS" -name "libopenvino*.so*" \
-                        -exec sudo install -m 644 {} "$BIN_DIR/" \;
+                    # cp -P preserves symlinks so libopenvino.so.XXXX → libopenvino.so.X.X.X works
+                    sudo find "$OV_LIBS" -maxdepth 1 -name "*.so*" \
+                        -exec sudo cp -P {} "$BIN_DIR/" \; 2>/dev/null || true
                     sudo ldconfig "$BIN_DIR" 2>/dev/null || true
-                    echo "[llamacpp] ✓ OpenVINO runtime copied to $BIN_DIR"
+                    local _ov_count
+                    _ov_count=$(ls "$BIN_DIR"/libopenvino*.so* 2>/dev/null | wc -l)
+                    echo "[llamacpp] ✓ OpenVINO runtime: $_ov_count files copied to $BIN_DIR"
                 else
-                    echo "[llamacpp] WARNING: pip install succeeded but could not locate openvino libs"
+                    echo "[llamacpp] WARNING: could not locate OpenVINO libs after pip install"
+                    echo "           Manual fix: pip3 install openvino"
+                    echo "           Then: sudo find \$(python3 -c 'import openvino,os;print(os.path.join(os.path.dirname(openvino.__file__),\"libs\"))') -maxdepth 1 -name '*.so*' -exec cp -P {} $BIN_DIR/ \\;"
                 fi
             else
-                echo "[llamacpp] WARNING: pip install openvino failed — server may not start"
+                echo "[llamacpp] WARNING: pip not found or openvino install failed"
                 echo "           Manual fix: pip3 install openvino"
             fi
+        else
+            echo "[llamacpp] ✓ OpenVINO runtime already present"
         fi
     fi
 
