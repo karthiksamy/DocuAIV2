@@ -132,6 +132,12 @@ services:
     restart: unless-stopped
     environment:
       OLLAMA_KEEP_ALIVE: "-1"
+      # Allow Ollama to process chat + embedding requests in parallel.
+      # Each slot loads a separate model copy — set to VRAM you can spare.
+      # 1 = default (serial), 2 = chat + embed in parallel (recommended minimum).
+      OLLAMA_NUM_PARALLEL: "2"
+      # Keep both the chat model and the embedding model resident in VRAM.
+      OLLAMA_MAX_LOADED_MODELS: "2"
     volumes:
       - ollama_data:/root/.ollama
     ports:
@@ -210,6 +216,11 @@ services:
       NVIDIA_VISIBLE_DEVICES: all
       REDIS_URL: redis://redis:6379
       <<: *app-env
+      # Ollama serialises requests — keep embedding concurrency at 1 so the
+      # worker doesn't queue dozens of requests faster than Ollama can drain them.
+      # Raise to 2 only if you set OLLAMA_NUM_PARALLEL ≥ 2 on the Ollama side.
+      EMBED_CONCURRENCY: "1"
+      EMBED_BATCH_SIZE: "32"
     volumes: *app-volumes
     deploy:
       resources:
@@ -411,9 +422,13 @@ services:
 
   # ── LocalAI — OpenAI-compatible API for local inference ──────────────────────
   # Access at http://localhost:8080/v1
-  # GPU image tag: localai/localai:v2.24.2-aio-gpu-nvidia-cuda-12
+  # Image variants (pick one based on your GPU):
+  #   localai/localai:latest-cublas-cuda12-core  — CUDA 12 + llama-cpp backend (recommended)
+  #   localai/localai:latest-cublas-cuda11-core  — CUDA 11
+  #   localai/localai:latest-aio-cpu             — CPU only (all backends, no GPU)
+  # The "-core" images include llama-cpp. The plain "-gpu-nvidia-cuda-12" image does NOT.
   svc-localai:
-    image: localai/localai:latest-gpu-nvidia-cuda-12
+    image: localai/localai:latest-cublas-cuda12
     container_name: docuai_svc_localai
     restart: on-failure
     ports:
@@ -424,6 +439,13 @@ services:
       - LOCALAI_DISABLE_AUTODOWNLOAD=true
     volumes:
       - svc_models_localai:/models
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
 
   # ── llama.cpp — Lightweight local inference server ───────────────────────────
   # Fast inference for GGUF models. Access at http://localhost:8081/v1
