@@ -637,6 +637,7 @@ case "$1" in
         build_desktop
         setup_ollama
         setup_lmstudio
+        setup_llamacpp
         ;;
     "")
         if [[ $GPU_AVAILABLE -eq 1 ]]; then
