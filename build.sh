@@ -401,13 +401,17 @@ setup_lmstudio() {
 #
 # Model directory: /opt/llamacpp/models  (bind-mounted into DocuAI containers via
 #   LLAMACPP_MODELS_HOST_PATH in .env so Admin → Models download goes to same path)
-# Start script:    /usr/local/bin/llamacpp-start.sh
+# Start script:    /opt/llamacpp/bin/llamacpp-start.sh
 # Systemd service: llamacpp  (if systemd is active in WSL2 or on Linux)
 # ─────────────────────────────────────────────────────────────────────────────
 setup_llamacpp() {
-    local MODEL_DIR="/opt/llamacpp/models"
-    local INSTALL_DIR="/usr/local/bin"
-    local START_SCRIPT="${INSTALL_DIR}/llamacpp-start.sh"
+    # All DocuAI llama.cpp files live under /opt/llamacpp — isolated from any
+    # system or Homebrew installation so they never interfere with each other.
+    local BASE_INSTALL="/opt/llamacpp"
+    local BIN_DIR="${BASE_INSTALL}/bin"
+    local MODEL_DIR="${BASE_INSTALL}/models"
+    local LLAMA_BIN="${BIN_DIR}/llama-server"
+    local START_SCRIPT="${BIN_DIR}/llamacpp-start.sh"
     local SERVICE_FILE="/etc/systemd/system/llamacpp.service"
     local PORT=8081
     local NGL="${LLAMACPP_NGL:-99}"
@@ -415,56 +419,72 @@ setup_llamacpp() {
     SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
     echo "──────────────────────────────────────────────────────────────────────"
-    echo "Setting up llama.cpp (native host install with CUDA)"
+    echo "Setting up llama.cpp (CUDA, isolated install at ${BASE_INSTALL})"
     echo "──────────────────────────────────────────────────────────────────────"
 
-    # ── Already installed? ────────────────────────────────────────────────────
-    if command -v llama-server &>/dev/null || [[ -x "${INSTALL_DIR}/llama-server" ]]; then
-        local ver
-        ver=$(llama-server --version 2>&1 | grep "^version:" | head -1 || echo "unknown")
-        echo "[llamacpp] llama-server already installed ($ver). Skipping download."
-        echo "[llamacpp] To upgrade: sudo rm ${INSTALL_DIR}/llama-server && bash build.sh --llamacpp"
+    sudo mkdir -p "$BIN_DIR" "$MODEL_DIR"
+    sudo chmod 755 "$BIN_DIR"
+    sudo chmod 777 "$MODEL_DIR"
+
+    # ── Detect CUDA version ───────────────────────────────────────────────────
+    local CUDA_VER=""
+    if command -v nvcc &>/dev/null; then
+        CUDA_VER=$(nvcc --version 2>/dev/null | grep -oP 'release \K[0-9]+\.[0-9]+' || true)
+    fi
+    if [[ -z "$CUDA_VER" ]] && command -v nvidia-smi &>/dev/null; then
+        CUDA_VER=$(nvidia-smi 2>/dev/null | grep -oP 'CUDA Version: \K[0-9]+\.[0-9]+' || true)
+    fi
+    if [[ -n "$CUDA_VER" ]]; then
+        echo "[llamacpp] Detected CUDA $CUDA_VER"
     else
-        # ── Detect CUDA version ───────────────────────────────────────────────
-        local CUDA_VER=""
-        if command -v nvcc &>/dev/null; then
-            CUDA_VER=$(nvcc --version 2>/dev/null | grep -oP 'release \K[0-9]+\.[0-9]+' || true)
-        fi
-        if [[ -z "$CUDA_VER" ]] && command -v nvidia-smi &>/dev/null; then
-            CUDA_VER=$(nvidia-smi 2>/dev/null | grep -oP 'CUDA Version: \K[0-9]+\.[0-9]+' || true)
-        fi
-        if [[ -n "$CUDA_VER" ]]; then
-            echo "[llamacpp] Detected CUDA $CUDA_VER"
+        echo "[llamacpp] CUDA not detected — will install CPU build."
+        echo "           For GPU: install NVIDIA WSL2 drivers: https://docs.nvidia.com/cuda/wsl-user-guide/"
+    fi
+
+    # ── Fetch latest release ──────────────────────────────────────────────────
+    echo "[llamacpp] Fetching latest llama.cpp release from GitHub…"
+    local LATEST
+    LATEST=$(curl -fsSL https://api.github.com/repos/ggml-org/llama.cpp/releases/latest \
+        | grep '"tag_name"' | head -1 | cut -d'"' -f4)
+    [[ -z "$LATEST" ]] && { echo "[llamacpp] ERROR: could not fetch release info"; return 1; }
+    echo "[llamacpp] Latest release: $LATEST"
+
+    # Skip download if already at this version
+    if [[ -x "$LLAMA_BIN" ]]; then
+        local cur_ver
+        cur_ver=$("$LLAMA_BIN" --version 2>&1 | grep "^version:" | head -1 || true)
+        local cur_build="${cur_ver#version: }"
+        cur_build="${cur_build%% *}"
+        local latest_build="${LATEST#b}"
+        if [[ "$cur_build" == "$latest_build" ]]; then
+            echo "[llamacpp] Already at $LATEST — skipping download."
+            echo "[llamacpp] To force reinstall: sudo rm $LLAMA_BIN && bash build.sh --llamacpp"
         else
-            echo "[llamacpp] CUDA not detected — will install CPU build."
-            echo "           For GPU: install NVIDIA WSL2 drivers: https://docs.nvidia.com/cuda/wsl-user-guide/"
+            echo "[llamacpp] Installed: ${cur_ver:-unknown}  →  upgrading to $LATEST"
         fi
+    fi
 
-        # ── Fetch latest release ──────────────────────────────────────────────
-        echo "[llamacpp] Fetching latest llama.cpp release from GitHub…"
-        local LATEST
-        LATEST=$(curl -fsSL https://api.github.com/repos/ggml-org/llama.cpp/releases/latest \
-            | grep '"tag_name"' | head -1 | cut -d'"' -f4)
-        [[ -z "$LATEST" ]] && { echo "[llamacpp] ERROR: could not fetch release info"; return 1; }
-        echo "[llamacpp] Latest release: $LATEST"
+    if [[ ! -x "$LLAMA_BIN" ]] || \
+       { cur_build=$("$LLAMA_BIN" --version 2>&1 | grep -oP 'version: \K[0-9]+' || echo 0)
+         [[ "$cur_build" != "${LATEST#b}" ]]; }; then
 
-        local BASE_URL="https://github.com/ggml-org/llama.cpp/releases/download/${LATEST}"
         local TMPDIR
         TMPDIR=$(mktemp -d)
         trap 'rm -rf "$TMPDIR"' RETURN
 
-        local ARCHIVE="" EXTRACT_DIR="${TMPDIR}/extract"
+        local EXTRACT_DIR="${TMPDIR}/extract"
         mkdir -p "$EXTRACT_DIR"
         local DOWNLOADED=0
+
+        local BASE_URL="https://github.com/ggml-org/llama.cpp/releases/download/${LATEST}"
 
         # Try CUDA build first
         if [[ -n "$CUDA_VER" ]]; then
             local CUDA_FILE="llama-${LATEST}-bin-linux-cuda-cu${CUDA_VER}.0-x64.tar.gz"
-            echo "[llamacpp] Trying CUDA build: $CUDA_FILE"
+            echo "[llamacpp] Downloading CUDA build: $CUDA_FILE"
             if curl -fsSL -o "${TMPDIR}/llamacpp.tar.gz" "${BASE_URL}/${CUDA_FILE}" 2>/dev/null; then
-                ARCHIVE="${TMPDIR}/llamacpp.tar.gz"
-                tar -xzf "$ARCHIVE" -C "$EXTRACT_DIR" --strip-components=1 2>/dev/null \
-                    || tar -xzf "$ARCHIVE" -C "$EXTRACT_DIR"
+                tar -xzf "${TMPDIR}/llamacpp.tar.gz" -C "$EXTRACT_DIR" --strip-components=1 2>/dev/null \
+                    || tar -xzf "${TMPDIR}/llamacpp.tar.gz" -C "$EXTRACT_DIR"
                 DOWNLOADED=1
             fi
         fi
@@ -473,7 +493,8 @@ setup_llamacpp() {
         if [[ $DOWNLOADED -eq 0 ]]; then
             local CPU_FILE="llama-${LATEST}-bin-ubuntu-x64.zip"
             echo "[llamacpp] Trying CPU build: $CPU_FILE"
-            if curl -fsSL -o "${TMPDIR}/llamacpp.zip" "${BASE_URL}/${CPU_FILE}" 2>/dev/null; then
+            if curl -fsSL -o "${TMPDIR}/llamacpp.zip" \
+                    "https://github.com/ggml-org/llama.cpp/releases/download/${LATEST}/${CPU_FILE}" 2>/dev/null; then
                 sudo apt-get install -y --no-install-recommends unzip -q 2>/dev/null || true
                 unzip -qo "${TMPDIR}/llamacpp.zip" -d "$EXTRACT_DIR"
                 DOWNLOADED=1
@@ -486,16 +507,15 @@ setup_llamacpp() {
             return 1
         }
 
-        # ── Install binary ────────────────────────────────────────────────────
         local BINARY
         BINARY=$(find "$EXTRACT_DIR" -type f \( -name "llama-server" -o -name "server" \) | head -1)
         [[ -z "$BINARY" ]] && { echo "[llamacpp] ERROR: binary not found in archive"; return 1; }
 
-        sudo install -m 755 "$BINARY" "${INSTALL_DIR}/llama-server"
-        # Copy any bundled shared libs (CUDA stubs etc.)
-        find "$EXTRACT_DIR" -name "*.so*" -exec sudo install -m 644 {} /usr/local/lib/ \; 2>/dev/null || true
-        sudo ldconfig 2>/dev/null || true
-        echo "[llamacpp] ✓ Installed: ${INSTALL_DIR}/llama-server"
+        sudo install -m 755 "$BINARY" "$LLAMA_BIN"
+        # Copy bundled shared libs (CUDA stubs) into the same bin dir so they
+        # are found via rpath without touching system lib paths.
+        find "$EXTRACT_DIR" -name "*.so*" -exec sudo install -m 644 {} "$BIN_DIR/" \; 2>/dev/null || true
+        echo "[llamacpp] ✓ Installed: $LLAMA_BIN"
     fi
 
     # ── Model directory ───────────────────────────────────────────────────────
@@ -509,6 +529,7 @@ setup_llamacpp() {
     cat > "$_tmp_start" <<SCRIPT
 #!/bin/bash
 # llamacpp-start.sh — auto-find first .gguf model and start llama-server
+LLAMA_BIN="${LLAMA_BIN}"
 MODEL_DIR="\${LLAMACPP_MODEL_DIR:-${MODEL_DIR}}"
 PORT="\${LLAMACPP_PORT:-${PORT}}"
 NGL="\${LLAMACPP_NGL:-${NGL}}"
@@ -517,7 +538,7 @@ while true; do
     MODEL=\$(find "\$MODEL_DIR" -name "*.gguf" 2>/dev/null | head -1)
     if [[ -n "\$MODEL" ]]; then
         echo "==> Starting llama-server: \$MODEL (port=\$PORT ngl=\$NGL)"
-        exec /usr/local/bin/llama-server \\
+        exec "\$LLAMA_BIN" \\
             --host 0.0.0.0 \\
             --port "\$PORT" \\
             --model "\$MODEL" \\

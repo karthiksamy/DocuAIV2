@@ -120,8 +120,7 @@ detect_llamacpp_mode() {
   if curl -sf --connect-timeout 2 --max-time 3 \
        http://localhost:8081/v1/models &>/dev/null 2>&1; then
     echo "running"
-  elif command -v llama-server &>/dev/null \
-       || [[ -x /usr/local/bin/llama-server ]]; then
+  elif [[ -x /opt/llamacpp/bin/llama-server ]]; then
     echo "installed"
   else
     echo "none"
@@ -129,7 +128,7 @@ detect_llamacpp_mode() {
 }
 
 _LCPP_MODEL_DIR="/opt/llamacpp/models"
-_LCPP_START_SCRIPT="/usr/local/bin/llamacpp-start.sh"
+_LCPP_START_SCRIPT="/opt/llamacpp/bin/llamacpp-start.sh"
 _LCPP_LOG="/tmp/llamacpp.log"
 
 # Start native llama-server (systemd or background)
@@ -263,7 +262,7 @@ show_status() {
   if curl -sf --connect-timeout 1 --max-time 2 \
        http://localhost:8081/v1/models &>/dev/null 2>&1; then
     printf "    %-22s%b\n" "llama.cpp        " "${G}  running ${N}${D}(host install :8081)${N}"
-  elif command -v llama-server &>/dev/null || [[ -x /usr/local/bin/llama-server ]]; then
+  elif [[ -x /opt/llamacpp/bin/llama-server ]]; then
     printf "    %-22s%b\n" "llama.cpp        " "${Y}  stopped ${N}${D}(installed — run: ./docuai.sh start llamacpp)${N}"
   else
     printf "    %-22s%b\n" "llama.cpp        " "${D}  not installed${N}${D}  (run: sudo bash build.sh --llamacpp)${N}"
