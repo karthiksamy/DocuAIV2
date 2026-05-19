@@ -27,6 +27,7 @@
 #          ./docuai.sh logs [service]
 #          ./docuai.sh desktop
 #          ./docuai.sh build
+#          ./docuai.sh pull-embed-models  (pull nomic, granite, bge-m3, jina into Ollama)
 # ============================================================
 set -euo pipefail
 
@@ -563,6 +564,31 @@ cmd_build() {
   echo -e "\n  ${TICK} Build complete.\n"
 }
 
+# ── Pull embedding models ──────────────────────────────────────────────────────
+EMBED_MODELS=(
+  "nomic-embed-text"
+  "granite-embedding:107m-multilingual"
+  "bge-m3"
+  "hf.co/jinaai/jina-embeddings-v2-base-en-GGUF:F16"
+)
+
+cmd_pull_embed() {
+  local ollama_host="${OLLAMA_HOST:-http://localhost:11434}"
+  echo -e "\n  ${ARROW} Pulling embedding models into Ollama at ${ollama_host}...\n"
+  for model in "${EMBED_MODELS[@]}"; do
+    echo -e "  ${ARROW} Pulling ${C}${model}${N} ..."
+    if OLLAMA_HOST="$ollama_host" ollama pull "$model"; then
+      echo -e "  ${TICK} Done: ${model}"
+    else
+      echo -e "  ${R}✘ Failed: ${model} (skipping)${N}"
+    fi
+    echo ""
+  done
+  echo -e "  ${TICK} Embedding model pull complete.\n"
+  echo -e "  ${D}Available models in Ollama:${N}"
+  OLLAMA_HOST="$ollama_host" ollama list | grep -E "embed|bge|jina|nomic|granite" || true
+}
+
 # ── Desktop ────────────────────────────────────────────────────────────────────
 cmd_desktop() {
   bash "$DESKTOP_DIR/launch.sh"
@@ -593,9 +619,10 @@ menu() {
     echo -e "  ${C}13${N}  📋  View logs"
     echo -e "  ${C}14${N}  🏗️   Build / Rebuild images"
     echo -e "  ${C}15${N}  🖥️   Launch Desktop App"
+    echo -e "  ${C}16${N}  📥  Pull embedding models ${D}(nomic, granite, bge-m3, jina)${N}"
     echo -e "  ${C} 0${N}  ✖   Exit"
     echo ""
-    read -rp "  Enter choice [0-15]: " choice
+    read -rp "  Enter choice [0-16]: " choice
 
     case "$choice" in
       1)  cmd_start full        ; pause ;;
@@ -612,10 +639,11 @@ menu() {
         echo -e "\n  ${ARROW} Restart which profile? [full/core/ocr/pdf/anythingllm/vllm/lmstudio/localai/llamacpp] (default: full): "
         read -rp "  > " rmode
         cmd_restart "${rmode:-full}"; pause ;;
-      12) show_urls   ; pause ;;
-      13) cmd_logs    ; pause ;;
-      14) cmd_build   ; pause ;;
-      15) cmd_desktop ; pause ;;
+      12) show_urls        ; pause ;;
+      13) cmd_logs         ; pause ;;
+      14) cmd_build        ; pause ;;
+      15) cmd_desktop      ; pause ;;
+      16) cmd_pull_embed   ; pause ;;
       0)  echo -e "\n  ${D}Bye!${N}\n"; exit 0 ;;
       *)  echo -e "\n  ${R}Invalid choice.${N}"; sleep 1 ;;
     esac
@@ -635,7 +663,8 @@ case "${1:-menu}" in
   status)  header; show_status ;;
   urls)    header; show_urls ;;
   logs)    cmd_logs    "${2:-}" ;;
-  build)   cmd_build ;;
-  desktop) cmd_desktop ;;
-  menu|*)  menu ;;
+  build)              cmd_build ;;
+  desktop)            cmd_desktop ;;
+  pull-embed-models)  cmd_pull_embed ;;
+  menu|*)             menu ;;
 esac
