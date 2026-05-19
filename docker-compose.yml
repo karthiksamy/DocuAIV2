@@ -497,7 +497,7 @@ services:
   # then exits. svc-llamacpp waits for this to complete before starting.
   # Override model via .env:  LLAMACPP_MODEL / LLAMACPP_MODEL_URL
   llamacpp-init:
-    image: alpine/curl:latest
+    image: alpine:latest
     pull_policy: if_not_present
     container_name: docuai_llamacpp_init
     restart: "no"
@@ -509,13 +509,12 @@ services:
     entrypoint: ["/bin/sh", "-c"]
     command: |
       if [ -f "/models/$$LLAMACPP_MODEL" ]; then
-        printf "==> Model already present: %s\n" "$$LLAMACPP_MODEL"
+        printf "==> llama.cpp model present: %s\n" "$$LLAMACPP_MODEL"
       else
-        printf "==> Downloading: %s\n" "$$LLAMACPP_MODEL"
-        curl -fL --retry 3 --retry-delay 5 --progress-bar \
-          -o "/models/$$LLAMACPP_MODEL" "$$LLAMACPP_MODEL_URL" \
-          && printf "==> Download complete.\n" \
-          || { printf "==> ERROR: download failed.\n"; rm -f "/models/$$LLAMACPP_MODEL"; exit 1; }
+        printf "==> Downloading %s ...\n" "$$LLAMACPP_MODEL"
+        wget -q -O "/models/$$LLAMACPP_MODEL" "$$LLAMACPP_MODEL_URL" \
+          && printf "==> Done.\n" \
+          || { printf "==> Download failed.\n"; rm -f "/models/$$LLAMACPP_MODEL"; exit 1; }
       fi
     profiles: [llamacpp, full]
 
