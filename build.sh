@@ -481,6 +481,21 @@ setup_llamacpp() {
         local LINUX_URLS
         LINUX_URLS=$(echo "$ALL_URLS" | grep -iE "linux|ubuntu")
 
+        # Filter by host architecture to avoid downloading ARM on x86_64 or vice versa
+        local HOST_ARCH
+        HOST_ARCH=$(uname -m)
+        local ARCH_URLS
+        if [[ "$HOST_ARCH" == "x86_64" ]]; then
+            # Match x64 / x86_64 / amd64 — exclude aarch64 / arm64 / arm
+            ARCH_URLS=$(echo "$LINUX_URLS" | grep -iE "x64|x86_64|amd64" | grep -ivE "aarch64|arm64|arm")
+            [[ -z "$ARCH_URLS" ]] && ARCH_URLS=$(echo "$LINUX_URLS" | grep -ivE "aarch64|arm64|arm")
+        elif [[ "$HOST_ARCH" == "aarch64" || "$HOST_ARCH" == "arm64" ]]; then
+            ARCH_URLS=$(echo "$LINUX_URLS" | grep -iE "aarch64|arm64")
+        else
+            ARCH_URLS="$LINUX_URLS"
+        fi
+        echo "[llamacpp] Host arch: $HOST_ARCH — matched $(echo "$ARCH_URLS" | grep -c '^') candidate asset(s)"
+
         local TMPDIR
         TMPDIR=$(mktemp -d)
         trap 'rm -rf "$TMPDIR"' RETURN
@@ -494,17 +509,17 @@ setup_llamacpp() {
         if [[ -n "$CUDA_VER" ]]; then
             local CUDA_MAJ="${CUDA_VER%%.*}"
             # cu12.x.x style (e.g. cuda-cu12.2.0)
-            DL_URL=$(echo "$LINUX_URLS" | grep -iE "cuda-cu${CUDA_MAJ}" | grep -iE "\.tar\.gz$" | head -1)
+            DL_URL=$(echo "$ARCH_URLS" | grep -iE "cuda-cu${CUDA_MAJ}" | grep -iE "\.tar\.gz$" | head -1)
             # cuda12 style (e.g. cuda12)
             [[ -z "$DL_URL" ]] && \
-                DL_URL=$(echo "$LINUX_URLS" | grep -iE "cuda-?${CUDA_MAJ}" | grep -iE "\.tar\.gz$" | head -1)
+                DL_URL=$(echo "$ARCH_URLS" | grep -iE "cuda-?${CUDA_MAJ}" | grep -iE "\.tar\.gz$" | head -1)
             # Any CUDA Linux build
             [[ -z "$DL_URL" ]] && \
-                DL_URL=$(echo "$LINUX_URLS" | grep -i "cuda" | grep -iE "\.tar\.gz$" | head -1)
+                DL_URL=$(echo "$ARCH_URLS" | grep -i "cuda" | grep -iE "\.tar\.gz$" | head -1)
         fi
         # CPU fallback (ubuntu zip or linux tar.gz without cuda)
         if [[ -z "$DL_URL" ]]; then
-            DL_URL=$(echo "$LINUX_URLS" | grep -iv "cuda" | grep -iE "\.(zip|tar\.gz)$" | head -1)
+            DL_URL=$(echo "$ARCH_URLS" | grep -iv "cuda" | grep -iE "\.(zip|tar\.gz)$" | head -1)
         fi
 
         if [[ -z "$DL_URL" ]]; then
