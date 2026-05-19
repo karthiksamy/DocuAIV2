@@ -411,12 +411,7 @@ def upsert_chunks(
     ]
 
     # ── DB upsert ─────────────────────────────────────────────────────
-    t1 = _time.perf_counter()
-    with _db() as conn:
-        with conn.cursor() as cur:
-            psycopg2.extras.execute_values(
-                cur,
-                f"""
+    _UPSERT_SQL = f"""
                 INSERT INTO {table} (chunk_id, content, embedding, metadata, division_id, category_id, subcategory_id)
                 VALUES %s
                 ON CONFLICT (chunk_id) DO UPDATE SET
@@ -427,11 +422,35 @@ def upsert_chunks(
                     category_id    = EXCLUDED.category_id,
                     subcategory_id = EXCLUDED.subcategory_id,
                     created_at     = NOW()
-                """,
-                rows,
-                template="(%s, %s, %s::vector, %s::jsonb, %s, %s, %s)",
-                page_size=200,
-            )
+                """
+    t1 = _time.perf_counter()
+    try:
+        with _db() as conn:
+            with conn.cursor() as cur:
+                psycopg2.extras.execute_values(
+                    cur, _UPSERT_SQL, rows,
+                    template="(%s, %s, %s::vector, %s::jsonb, %s, %s, %s)",
+                    page_size=200,
+                )
+    except psycopg2.errors.DataException as exc:
+        # Embedding dimension mismatch — auto-migrate and retry once.
+        actual_dim = len(all_embeddings[0]) if all_embeddings else None
+        logger.warning(
+            "Dimension mismatch — migrating embedding column",
+            error=str(exc),
+            actual_dim=actual_dim,
+        )
+        if actual_dim:
+            migrate_embedding_dimension(actual_dim)
+            with _db() as conn:
+                with conn.cursor() as cur:
+                    psycopg2.extras.execute_values(
+                        cur, _UPSERT_SQL, rows,
+                        template="(%s, %s, %s::vector, %s::jsonb, %s, %s, %s)",
+                        page_size=200,
+                    )
+        else:
+            raise
     db_elapsed = _time.perf_counter() - t1
 
     logger.info(

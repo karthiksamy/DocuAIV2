@@ -512,6 +512,10 @@ services:
       - "8081:8080"
     environment:
       LLAMACPP_MODEL: ${LLAMACPP_MODEL:-nomic-embed-text-v1.5.Q4_K_M.gguf}
+      # GPU layers to offload. Set LLAMACPP_NGL=0 in .env to run on CPU only.
+      # If llama-server exits with code 0 immediately, your CUDA runtime may not be
+      # accessible — set LLAMACPP_NGL=0 to fall back to CPU inference.
+      LLAMACPP_NGL: ${LLAMACPP_NGL:-99}
     volumes:
       - svc_models_llamacpp:/models
     deploy:
@@ -521,25 +525,32 @@ services:
             - driver: nvidia
               count: 1
               capabilities: [gpu]
-    # Wait-loop: sleeps until model file appears (downloaded via Admin panel),
-    # then launches llama-server in-place (exec replaces the shell).
-    # On server crash → container restarts → model already present → server relaunches.
+    # Wait-loop: sleeps until model file appears (downloaded via Admin → Models → llama.cpp).
+    # After the model is found, llama-server is started. If the server exits for any reason
+    # (e.g. GPU init failure) the loop prints an actionable message and waits before
+    # Docker restarts the container, preventing a tight crash-loop.
     entrypoint: ["/bin/sh", "-c"]
     command: |
       MODEL=/models/$$LLAMACPP_MODEL
       while [ ! -f "$$MODEL" ]; do
-        echo "==> Model not found: $$MODEL"
-        echo "    Go to Admin -> AI Backends -> llama.cpp and click Install Model."
+        echo "==> Waiting for model: $$MODEL"
+        echo "    Install it from Admin -> Models -> llama.cpp tab."
         sleep 30
       done
-      echo "==> Model found. Starting llama-server..."
-      exec /llama-server \
+      echo "==> Model found. Starting llama-server (ngl=$$LLAMACPP_NGL)..."
+      /llama-server \
         --host 0.0.0.0 --port 8080 \
         --model "$$MODEL" \
         --embedding \
         --pooling mean \
-        -ngl 99 \
+        -ngl $$LLAMACPP_NGL \
         -c 8192
+      RC=$$?
+      echo "==> llama-server exited (code $$RC)."
+      if [ $$RC -eq 0 ] || [ $$RC -eq 1 ]; then
+        echo "    Tip: if GPU init failed, set LLAMACPP_NGL=0 in your .env and restart."
+      fi
+      sleep 15
     profiles: [llamacpp, full]
 
   # ── LM Studio — GUI/CLI for running local LLMs ───────────────────────────────

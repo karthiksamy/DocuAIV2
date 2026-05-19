@@ -720,9 +720,21 @@ async def _install_localai_model(task_id: str, model: str, url: str, embedding: 
 
     localai_url = _LOCALAI_INTERNAL_URL
     try:
+        # Derive the GGUF filename from the URL for LocalAI's parameters.model field
+        gguf_filename = url.split("/")[-1].split("?")[0] if url else model
         body: dict = {"url": url, "name": model}
         if embedding:
-            body["overrides"] = {"embeddings": True}
+            body["overrides"] = {
+                "backend": "llama-cpp-official",
+                "embeddings": True,
+                "context_size": 512,
+                "parameters": {"model": gguf_filename},
+            }
+        else:
+            body["overrides"] = {
+                "backend": "llama-cpp-official",
+                "parameters": {"model": gguf_filename},
+            }
 
         async with _httpx.AsyncClient(timeout=30) as c:
             r = await c.post(f"{localai_url}/models/apply", json=body)

@@ -172,8 +172,14 @@ def _embed_openai_compat(texts: List[str], host: str, model: str, api_key: str =
         res = client.post(
             f"{base}/v1/embeddings",
             headers=headers,
-            json={"input": texts, "model": model},
+            json={"input": texts, "model": model, "encoding_format": "float"},
         )
+        if not res.is_success:
+            logger.error(
+                "OpenAI-compat embed failed",
+                host=base, model=model, status=res.status_code,
+                body=res.text[:500],
+            )
         res.raise_for_status()
         data = res.json()["data"]
         return [item["embedding"] for item in sorted(data, key=lambda x: x["index"])]
@@ -284,8 +290,14 @@ async def _embed_batch_async_openai_compat(
     res = await client.post(
         f"{base}/v1/embeddings",
         headers=headers,
-        json={"input": batch, "model": model},
+        json={"input": batch, "model": model, "encoding_format": "float"},
     )
+    if not res.is_success:
+        logger.error(
+            "OpenAI-compat embed failed (async)",
+            host=base, model=model, status=res.status_code,
+            body=res.text[:500],
+        )
     res.raise_for_status()
     data = res.json()["data"]
     return [item["embedding"] for item in sorted(data, key=lambda x: x["index"])]

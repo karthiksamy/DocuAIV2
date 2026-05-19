@@ -34,6 +34,15 @@ KNOWN_EMBED_DIMS: dict[str, int] = {
     "qllama/bge-large-en-v1.5:latest":                     1024,
     "bge-m3":                                              1024,
     "bge-m3:latest":                                       1024,
+    # LocalAI / llama.cpp GGUF model names (as installed via model browser)
+    "all-minilm-l6-v2":                                    384,
+    "bge-small-en-v1.5":                                   384,
+    "bge-large-en-v1.5":                                   1024,
+    "nomic-embed-text-v1.5":                               768,
+    "nomic-embed-text-v1.5.Q4_K_M.gguf":                  768,
+    "mxbai-embed-large-v1-q4_k_m.gguf":                   1024,
+    "bge-small-en-v1.5-q4_k_m.gguf":                      384,
+    "bge-large-en-v1.5-q4_k_m.gguf":                      1024,
 }
 
 
