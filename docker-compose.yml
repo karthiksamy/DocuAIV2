@@ -483,7 +483,7 @@ services:
             - driver: nvidia
               count: 1
               capabilities: [gpu]
-    profiles: [localai]
+    profiles: [localai, full]
 
   # ── llama.cpp — Lightweight local inference server ───────────────────────────
   # Start with: ./docuai.sh start llamacpp
@@ -518,7 +518,7 @@ services:
       --embedding
       -ngl 99
       -c 512
-    profiles: [llamacpp]
+    profiles: [llamacpp, full]
 
   # ── LM Studio — GUI/CLI for running local LLMs ───────────────────────────────
   # LM Studio does not provide an official headless Docker container.
