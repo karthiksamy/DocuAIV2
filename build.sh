@@ -404,6 +404,62 @@ setup_lmstudio() {
 # Start script:    /opt/llamacpp/bin/llamacpp-start.sh
 # Systemd service: llamacpp  (if systemd is active in WSL2 or on Linux)
 # ─────────────────────────────────────────────────────────────────────────────
+
+# Build llama-server from source using CUDA. Called when pre-built binaries are
+# unavailable for the installed CUDA version or have unresolved library deps.
+# Args: BIN_DIR  LLAMA_BIN  NVCC_PATH
+_llamacpp_build_from_source() {
+    local BIN_DIR="$1" LLAMA_BIN="$2" NVCC_PATH="$3"
+    local NVCC_DIR
+    NVCC_DIR=$(dirname "$NVCC_PATH")
+
+    echo "[llamacpp] Building from source with CUDA (no OpenVINO)…"
+
+    sudo apt-get install -y --no-install-recommends \
+        cmake git build-essential ninja-build libcurl4-openssl-dev 2>/dev/null || {
+        echo "[llamacpp] ERROR: failed to install build deps (cmake git build-essential)"
+        return 1
+    }
+
+    local SRC_DIR
+    SRC_DIR=$(mktemp -d)
+    # shellcheck disable=SC2064
+    trap "sudo rm -rf '$SRC_DIR'" RETURN
+
+    echo "[llamacpp] Cloning llama.cpp (shallow)…"
+    git clone --depth=1 https://github.com/ggml-org/llama.cpp "$SRC_DIR" 2>&1 | tail -3 || {
+        echo "[llamacpp] ERROR: git clone failed"
+        return 1
+    }
+
+    export PATH="${NVCC_DIR}:${PATH}"
+    export CUDACXX="$NVCC_PATH"
+
+    echo "[llamacpp] Configuring (GGML_CUDA=ON, GGML_OPENVINO=OFF)…"
+    cmake -B "$SRC_DIR/build" -S "$SRC_DIR" \
+        -DGGML_CUDA=ON \
+        -DGGML_OPENVINO=OFF \
+        -DLLAMA_CURL=ON \
+        -DCMAKE_BUILD_TYPE=Release \
+        2>&1 | tail -5 || { echo "[llamacpp] ERROR: cmake configure failed"; return 1; }
+
+    local JOBS
+    JOBS=$(nproc 2>/dev/null || echo 4)
+    echo "[llamacpp] Building with $JOBS jobs (this takes a few minutes)…"
+    cmake --build "$SRC_DIR/build" --config Release -j"$JOBS" \
+        --target llama-server 2>&1 | tail -5 || {
+        echo "[llamacpp] ERROR: build failed"
+        return 1
+    }
+
+    local BUILT_BIN
+    BUILT_BIN=$(find "$SRC_DIR/build" -type f -name "llama-server" | head -1)
+    [[ -z "$BUILT_BIN" ]] && { echo "[llamacpp] ERROR: binary not found after build"; return 1; }
+
+    sudo install -m 755 "$BUILT_BIN" "$LLAMA_BIN"
+    echo "[llamacpp] ✓ Built and installed: $LLAMA_BIN"
+}
+
 setup_llamacpp() {
     # All DocuAI llama.cpp files live under /opt/llamacpp — isolated from any
     # system or Homebrew installation so they never interfere with each other.
@@ -426,22 +482,36 @@ setup_llamacpp() {
     sudo chmod 755 "$BIN_DIR"
     sudo chmod 777 "$MODEL_DIR"
 
-    # ── Detect CUDA version ───────────────────────────────────────────────────
-    local CUDA_VER=""
-    if command -v nvcc &>/dev/null; then
-        CUDA_VER=$(nvcc --version 2>/dev/null | grep -oP 'release \K[0-9]+\.[0-9]+' || true)
+    # ── Detect CUDA version + nvcc path ──────────────────────────────────────
+    local CUDA_VER="" NVCC_PATH=""
+    # Search PATH first, then common non-PATH locations
+    NVCC_PATH=$(command -v nvcc 2>/dev/null || \
+        find /usr/local/cuda*/bin /usr/cuda*/bin -name nvcc 2>/dev/null | sort -V | tail -1 || true)
+    if [[ -n "$NVCC_PATH" ]]; then
+        CUDA_VER=$("$NVCC_PATH" --version 2>/dev/null | grep -oP 'release \K[0-9]+\.[0-9]+' || true)
     fi
     if [[ -z "$CUDA_VER" ]] && command -v nvidia-smi &>/dev/null; then
         CUDA_VER=$(nvidia-smi 2>/dev/null | grep -oP 'CUDA Version: \K[0-9]+\.[0-9]+' || true)
     fi
+    local CUDA_MAJ=""
+    [[ -n "$CUDA_VER" ]] && CUDA_MAJ="${CUDA_VER%%.*}"
+
     if [[ -n "$CUDA_VER" ]]; then
-        echo "[llamacpp] Detected CUDA $CUDA_VER"
+        echo "[llamacpp] Detected CUDA $CUDA_VER (nvcc: ${NVCC_PATH:-not found})"
     else
         echo "[llamacpp] CUDA not detected — will install CPU build."
         echo "           For GPU: install NVIDIA WSL2 drivers: https://docs.nvidia.com/cuda/wsl-user-guide/"
     fi
 
-    # ── Fetch release asset list from GitHub API ──────────────────────────────
+    # Pre-built llama.cpp CUDA releases only exist for CUDA ≤ 12.
+    # CUDA 13+ (or any version where the binary fails ldd) → build from source.
+    local USE_SOURCE=0
+    if [[ -n "$CUDA_MAJ" && "$CUDA_MAJ" -ge 13 && -n "$NVCC_PATH" ]]; then
+        echo "[llamacpp] CUDA $CUDA_VER — no pre-built release for this version; will build from source."
+        USE_SOURCE=1
+    fi
+
+    # ── Fetch latest release tag (needed for version check even with source build) ─
     echo "[llamacpp] Fetching latest llama.cpp release info from GitHub…"
     local RELEASE_JSON
     RELEASE_JSON=$(curl -fsSL https://api.github.com/repos/ggml-org/llama.cpp/releases/latest)
@@ -450,159 +520,135 @@ setup_llamacpp() {
     [[ -z "$LATEST" ]] && { echo "[llamacpp] ERROR: could not fetch release info"; return 1; }
     echo "[llamacpp] Latest release: $LATEST"
 
-    # Skip if already installed at this version
-    if [[ -x "$LLAMA_BIN" ]]; then
-        local cur_build
-        cur_build=$("$LLAMA_BIN" --version 2>&1 | grep -oP 'version: \K[0-9]+' || echo "0")
-        if [[ "$cur_build" == "${LATEST#b}" ]]; then
-            echo "[llamacpp] Already at $LATEST — skipping download."
-            echo "[llamacpp] To force reinstall: sudo rm $LLAMA_BIN && bash build.sh --llamacpp"
-            # still re-create start script / service below in case paths changed
-        else
-            echo "[llamacpp] Upgrading $(${LLAMA_BIN} --version 2>&1 | grep '^version:' | head -1)  →  $LATEST"
-        fi
-    fi
+    # ── Pre-built download (CUDA ≤ 12 only) ─────────────────────────────────
+    if [[ $USE_SOURCE -eq 0 ]]; then
 
-    if [[ ! -x "$LLAMA_BIN" ]] || \
-       [[ "$("$LLAMA_BIN" --version 2>&1 | grep -oP 'version: \K[0-9]+' || echo 0)" != "${LATEST#b}" ]]; then
-
-        # Get all download URLs from the release (all platforms)
-        local ALL_URLS
-        ALL_URLS=$(echo "$RELEASE_JSON" | grep '"browser_download_url"' | cut -d'"' -f4)
-
-        if [[ -z "$ALL_URLS" ]]; then
-            echo "[llamacpp] ERROR: GitHub API returned no assets (possible rate limit)"
-            echo "           Try again in a minute, or download manually:"
-            echo "           https://github.com/ggml-org/llama.cpp/releases/tag/${LATEST}"
-            return 1
-        fi
-
-        # Filter to Linux/Ubuntu assets only
-        local LINUX_URLS
-        LINUX_URLS=$(echo "$ALL_URLS" | grep -iE "linux|ubuntu")
-
-        # Filter by host architecture to avoid downloading ARM on x86_64 or vice versa
-        local HOST_ARCH
-        HOST_ARCH=$(uname -m)
-        local ARCH_URLS
-        if [[ "$HOST_ARCH" == "x86_64" ]]; then
-            # Match x64 / x86_64 / amd64 — exclude aarch64 / arm64 / arm
-            ARCH_URLS=$(echo "$LINUX_URLS" | grep -iE "x64|x86_64|amd64" | grep -ivE "aarch64|arm64|arm")
-            [[ -z "$ARCH_URLS" ]] && ARCH_URLS=$(echo "$LINUX_URLS" | grep -ivE "aarch64|arm64|arm")
-        elif [[ "$HOST_ARCH" == "aarch64" || "$HOST_ARCH" == "arm64" ]]; then
-            ARCH_URLS=$(echo "$LINUX_URLS" | grep -iE "aarch64|arm64")
-        else
-            ARCH_URLS="$LINUX_URLS"
-        fi
-        echo "[llamacpp] Host arch: $HOST_ARCH — matched $(echo "$ARCH_URLS" | grep -c '^') candidate asset(s)"
-
-        local TMPDIR
-        TMPDIR=$(mktemp -d)
-        trap 'rm -rf "$TMPDIR"' RETURN
-
-        local EXTRACT_DIR="${TMPDIR}/extract"
-        mkdir -p "$EXTRACT_DIR"
-        local DOWNLOADED=0
-        local DL_URL=""
-
-        # Pick best CUDA build: match CUDA major version, then any CUDA, then CPU
-        if [[ -n "$CUDA_VER" ]]; then
-            local CUDA_MAJ="${CUDA_VER%%.*}"
-            # cu12.x.x style (e.g. cuda-cu12.2.0)
-            DL_URL=$(echo "$ARCH_URLS" | grep -iE "cuda-cu${CUDA_MAJ}" | grep -iE "\.tar\.gz$" | head -1)
-            # cuda12 style (e.g. cuda12)
-            [[ -z "$DL_URL" ]] && \
-                DL_URL=$(echo "$ARCH_URLS" | grep -iE "cuda-?${CUDA_MAJ}" | grep -iE "\.tar\.gz$" | head -1)
-            # Any CUDA Linux build
-            [[ -z "$DL_URL" ]] && \
-                DL_URL=$(echo "$ARCH_URLS" | grep -i "cuda" | grep -iE "\.tar\.gz$" | head -1)
-        fi
-        # CPU fallback (ubuntu zip or linux tar.gz without cuda)
-        if [[ -z "$DL_URL" ]]; then
-            DL_URL=$(echo "$ARCH_URLS" | grep -iv "cuda" | grep -iE "\.(zip|tar\.gz)$" | head -1)
-        fi
-
-        if [[ -z "$DL_URL" ]]; then
-            echo "[llamacpp] ERROR: no suitable Linux/Ubuntu binary found in release $LATEST"
-            echo "           All available assets:"
-            echo "$ALL_URLS" | sed 's/^/             /'
-            return 1
-        fi
-
-        echo "[llamacpp] Downloading: $(basename "$DL_URL")"
-
-        if [[ "$DL_URL" == *.zip ]]; then
-            curl -fsSL -o "${TMPDIR}/llamacpp.zip" "$DL_URL"
-            sudo apt-get install -y --no-install-recommends unzip -q 2>/dev/null || true
-            unzip -qo "${TMPDIR}/llamacpp.zip" -d "$EXTRACT_DIR"
-            DOWNLOADED=1
-        else
-            curl -fsSL -o "${TMPDIR}/llamacpp.tar.gz" "$DL_URL"
-            tar -xzf "${TMPDIR}/llamacpp.tar.gz" -C "$EXTRACT_DIR" 2>/dev/null
-            DOWNLOADED=1
-        fi
-
-        [[ $DOWNLOADED -eq 0 ]] && { echo "[llamacpp] ERROR: download failed"; return 1; }
-
-        local BINARY
-        BINARY=$(find "$EXTRACT_DIR" -type f -name "llama-server" | head -1)
-        [[ -z "$BINARY" ]] && \
-            BINARY=$(find "$EXTRACT_DIR" -type f -name "server" | head -1)
-        [[ -z "$BINARY" ]] && { echo "[llamacpp] ERROR: llama-server binary not found in archive"; return 1; }
-
-        sudo install -m 755 "$BINARY" "$LLAMA_BIN"
-        # Copy bundled shared libs (.so) into the same bin dir
-        find "$EXTRACT_DIR" -name "*.so*" -exec sudo install -m 644 {} "$BIN_DIR/" \; 2>/dev/null || true
-        # Register bundled libs so the dynamic linker finds them
-        sudo ldconfig "$BIN_DIR" 2>/dev/null || true
-        echo "[llamacpp] ✓ Installed: $LLAMA_BIN"
-    fi
-
-    # llama.cpp CUDA builds hard-link libggml-openvino.so.0 at startup.
-    # That plugin needs libopenvino.so.* (system OpenVINO runtime) which is NOT
-    # bundled in the release archive.  Install via pip and copy all .so files into
-    # $BIN_DIR so llama-server is fully self-contained.
-    if ls "$BIN_DIR"/libggml-openvino.so* &>/dev/null 2>&1; then
-        if ! ls "$BIN_DIR"/libopenvino.so* &>/dev/null 2>&1; then
-            echo "[llamacpp] OpenVINO runtime not bundled — installing via pip…"
-            local _pip_cmd=""
-            command -v pip3 &>/dev/null && _pip_cmd="pip3"
-            command -v pip  &>/dev/null && [[ -z "$_pip_cmd" ]] && _pip_cmd="pip"
-            local _pip_ok=0
-            if [[ -n "$_pip_cmd" ]]; then
-                "$_pip_cmd" install --quiet openvino 2>/dev/null && _pip_ok=1
-            fi
-            if [[ $_pip_ok -eq 1 ]]; then
-                local OV_LIBS
-                OV_LIBS=$(python3 -c \
-                    "import openvino, os; print(os.path.join(os.path.dirname(openvino.__file__), 'libs'))" \
-                    2>/dev/null || true)
-                # Fallback: search common user site-packages paths
-                if [[ -z "$OV_LIBS" || ! -d "$OV_LIBS" ]]; then
-                    OV_LIBS=$(find /usr /home "$HOME" -maxdepth 8 \
-                        -name "libopenvino.so*" -not -type d 2>/dev/null | \
-                        head -1 | xargs dirname 2>/dev/null || true)
-                fi
-                if [[ -n "$OV_LIBS" && -d "$OV_LIBS" ]]; then
-                    # cp -P preserves symlinks so libopenvino.so.XXXX → libopenvino.so.X.X.X works
-                    sudo find "$OV_LIBS" -maxdepth 1 -name "*.so*" \
-                        -exec sudo cp -P {} "$BIN_DIR/" \; 2>/dev/null || true
-                    sudo ldconfig "$BIN_DIR" 2>/dev/null || true
-                    local _ov_count
-                    _ov_count=$(ls "$BIN_DIR"/libopenvino*.so* 2>/dev/null | wc -l)
-                    echo "[llamacpp] ✓ OpenVINO runtime: $_ov_count files copied to $BIN_DIR"
-                else
-                    echo "[llamacpp] WARNING: could not locate OpenVINO libs after pip install"
-                    echo "           Manual fix: pip3 install openvino"
-                    echo "           Then: sudo find \$(python3 -c 'import openvino,os;print(os.path.join(os.path.dirname(openvino.__file__),\"libs\"))') -maxdepth 1 -name '*.so*' -exec cp -P {} $BIN_DIR/ \\;"
-                fi
+        # Skip if already at this version and binary runs cleanly
+        local _need_download=1
+        if [[ -x "$LLAMA_BIN" ]]; then
+            local cur_build
+            cur_build=$("$LLAMA_BIN" --version 2>&1 | grep -oP 'version: \K[0-9]+' || echo "0")
+            if [[ "$cur_build" == "${LATEST#b}" ]]; then
+                echo "[llamacpp] Already at $LATEST — skipping download."
+                echo "[llamacpp] To force reinstall: sudo rm $LLAMA_BIN && bash build.sh --llamacpp"
+                _need_download=0
             else
-                echo "[llamacpp] WARNING: pip not found or openvino install failed"
-                echo "           Manual fix: pip3 install openvino"
+                echo "[llamacpp] Upgrading $("$LLAMA_BIN" --version 2>&1 | grep '^version:' | head -1) → $LATEST"
             fi
-        else
-            echo "[llamacpp] ✓ OpenVINO runtime already present"
         fi
+
+        if [[ $_need_download -eq 1 ]]; then
+            local ALL_URLS
+            ALL_URLS=$(echo "$RELEASE_JSON" | grep '"browser_download_url"' | cut -d'"' -f4)
+
+            if [[ -z "$ALL_URLS" ]]; then
+                echo "[llamacpp] ERROR: GitHub API returned no assets (possible rate limit)"
+                echo "           https://github.com/ggml-org/llama.cpp/releases/tag/${LATEST}"
+                return 1
+            fi
+
+            local LINUX_URLS HOST_ARCH ARCH_URLS
+            LINUX_URLS=$(echo "$ALL_URLS" | grep -iE "linux|ubuntu")
+            HOST_ARCH=$(uname -m)
+            if [[ "$HOST_ARCH" == "x86_64" ]]; then
+                ARCH_URLS=$(echo "$LINUX_URLS" | grep -iE "x64|x86_64|amd64" | grep -ivE "aarch64|arm64|arm")
+                [[ -z "$ARCH_URLS" ]] && ARCH_URLS=$(echo "$LINUX_URLS" | grep -ivE "aarch64|arm64|arm")
+            elif [[ "$HOST_ARCH" == "aarch64" || "$HOST_ARCH" == "arm64" ]]; then
+                ARCH_URLS=$(echo "$LINUX_URLS" | grep -iE "aarch64|arm64")
+            else
+                ARCH_URLS="$LINUX_URLS"
+            fi
+            echo "[llamacpp] Host arch: $HOST_ARCH — matched $(echo "$ARCH_URLS" | grep -c '^') candidate asset(s)"
+
+            local DL_URL=""
+            if [[ -n "$CUDA_VER" ]]; then
+                DL_URL=$(echo "$ARCH_URLS" | grep -iE "cuda-cu${CUDA_MAJ}" | grep -iE "\.tar\.gz$" | head -1)
+                [[ -z "$DL_URL" ]] && \
+                    DL_URL=$(echo "$ARCH_URLS" | grep -iE "cuda-?${CUDA_MAJ}" | grep -iE "\.tar\.gz$" | head -1)
+                [[ -z "$DL_URL" ]] && \
+                    DL_URL=$(echo "$ARCH_URLS" | grep -i "cuda" | grep -iE "\.tar\.gz$" | head -1)
+            fi
+            [[ -z "$DL_URL" ]] && \
+                DL_URL=$(echo "$ARCH_URLS" | grep -iv "cuda" | grep -iE "\.(zip|tar\.gz)$" | head -1)
+
+            if [[ -z "$DL_URL" ]]; then
+                echo "[llamacpp] ERROR: no suitable Linux/Ubuntu binary found in release $LATEST"
+                echo "           All available assets:"
+                echo "$ALL_URLS" | sed 's/^/             /'
+                return 1
+            fi
+
+            local TMPDIR EXTRACT_DIR
+            TMPDIR=$(mktemp -d)
+            trap 'rm -rf "$TMPDIR"' RETURN
+            EXTRACT_DIR="${TMPDIR}/extract"
+            mkdir -p "$EXTRACT_DIR"
+
+            echo "[llamacpp] Downloading: $(basename "$DL_URL")"
+            if [[ "$DL_URL" == *.zip ]]; then
+                curl -fsSL -o "${TMPDIR}/llamacpp.zip" "$DL_URL"
+                sudo apt-get install -y --no-install-recommends unzip -q 2>/dev/null || true
+                unzip -qo "${TMPDIR}/llamacpp.zip" -d "$EXTRACT_DIR"
+            else
+                curl -fsSL -o "${TMPDIR}/llamacpp.tar.gz" "$DL_URL"
+                tar -xzf "${TMPDIR}/llamacpp.tar.gz" -C "$EXTRACT_DIR" 2>/dev/null
+            fi
+
+            local BINARY
+            BINARY=$(find "$EXTRACT_DIR" -type f -name "llama-server" | head -1)
+            [[ -z "$BINARY" ]] && BINARY=$(find "$EXTRACT_DIR" -type f -name "server" | head -1)
+            [[ -z "$BINARY" ]] && { echo "[llamacpp] ERROR: llama-server binary not found in archive"; return 1; }
+
+            sudo install -m 755 "$BINARY" "$LLAMA_BIN"
+            find "$EXTRACT_DIR" -name "*.so*" -exec sudo install -m 644 {} "$BIN_DIR/" \; 2>/dev/null || true
+            sudo ldconfig "$BIN_DIR" 2>/dev/null || true
+            echo "[llamacpp] ✓ Installed: $LLAMA_BIN"
+        fi
+
+        # Check for unresolved shared libs after pre-built install.
+        # If nvcc is available, a source build (GGML_OPENVINO=OFF) is cleaner than
+        # chasing individual runtime deps.
+        local _missing
+        _missing=$(LD_LIBRARY_PATH="$BIN_DIR" ldd "$LLAMA_BIN" 2>/dev/null | grep "not found" || true)
+        if [[ -n "$_missing" ]]; then
+            if [[ -n "$NVCC_PATH" ]]; then
+                echo "[llamacpp] Pre-built binary has unresolved libs — switching to source build:"
+                echo "$_missing" | sed 's/^/           /'
+                USE_SOURCE=1
+                sudo rm -f "$LLAMA_BIN"
+            else
+                # No nvcc: try to resolve OpenVINO/TBB via pip as last resort
+                echo "[llamacpp] Unresolved libs (no nvcc for source build) — trying pip openvino…"
+                local _pip_cmd=""
+                command -v pip3 &>/dev/null && _pip_cmd="pip3"
+                command -v pip  &>/dev/null && [[ -z "$_pip_cmd" ]] && _pip_cmd="pip"
+                if [[ -n "$_pip_cmd" ]] && "$_pip_cmd" install --quiet openvino 2>/dev/null; then
+                    local OV_LIBS
+                    OV_LIBS=$(python3 -c \
+                        "import openvino, os; print(os.path.join(os.path.dirname(openvino.__file__), 'libs'))" \
+                        2>/dev/null || true)
+                    [[ -z "$OV_LIBS" || ! -d "$OV_LIBS" ]] && \
+                        OV_LIBS=$(find /usr /home "$HOME" -maxdepth 8 \
+                            -name "libopenvino.so*" -not -type d 2>/dev/null | \
+                            head -1 | xargs dirname 2>/dev/null || true)
+                    if [[ -n "$OV_LIBS" && -d "$OV_LIBS" ]]; then
+                        sudo find "$OV_LIBS" -maxdepth 1 -name "*.so*" \
+                            -exec sudo cp -P {} "$BIN_DIR/" \; 2>/dev/null || true
+                        sudo ldconfig "$BIN_DIR" 2>/dev/null || true
+                        echo "[llamacpp] ✓ OpenVINO/TBB runtime copied to $BIN_DIR"
+                    fi
+                fi
+            fi
+        fi
+    fi
+
+    # ── Source build (CUDA ≥ 13, or pre-built had unresolved libs) ──────────
+    if [[ $USE_SOURCE -eq 1 ]]; then
+        if [[ -z "$NVCC_PATH" ]]; then
+            echo "[llamacpp] ERROR: source build required but nvcc not found"
+            return 1
+        fi
+        _llamacpp_build_from_source "$BIN_DIR" "$LLAMA_BIN" "$NVCC_PATH" || return 1
     fi
 
     # ── Model directory ───────────────────────────────────────────────────────
