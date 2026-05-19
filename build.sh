@@ -466,9 +466,20 @@ setup_llamacpp() {
     if [[ ! -x "$LLAMA_BIN" ]] || \
        [[ "$("$LLAMA_BIN" --version 2>&1 | grep -oP 'version: \K[0-9]+' || echo 0)" != "${LATEST#b}" ]]; then
 
-        # Get all Linux download URLs from the release
+        # Get all download URLs from the release (all platforms)
         local ALL_URLS
-        ALL_URLS=$(echo "$RELEASE_JSON" | grep '"browser_download_url"' | cut -d'"' -f4 | grep -i "linux")
+        ALL_URLS=$(echo "$RELEASE_JSON" | grep '"browser_download_url"' | cut -d'"' -f4)
+
+        if [[ -z "$ALL_URLS" ]]; then
+            echo "[llamacpp] ERROR: GitHub API returned no assets (possible rate limit)"
+            echo "           Try again in a minute, or download manually:"
+            echo "           https://github.com/ggml-org/llama.cpp/releases/tag/${LATEST}"
+            return 1
+        fi
+
+        # Filter to Linux/Ubuntu assets only
+        local LINUX_URLS
+        LINUX_URLS=$(echo "$ALL_URLS" | grep -iE "linux|ubuntu")
 
         local TMPDIR
         TMPDIR=$(mktemp -d)
@@ -482,19 +493,23 @@ setup_llamacpp() {
         # Pick best CUDA build: match CUDA major version, then any CUDA, then CPU
         if [[ -n "$CUDA_VER" ]]; then
             local CUDA_MAJ="${CUDA_VER%%.*}"
-            # Exact major match (e.g. cu12.x.x)
-            DL_URL=$(echo "$ALL_URLS" | grep -i "cuda-cu${CUDA_MAJ}" | grep "x64.tar.gz" | head -1)
-            # Any CUDA linux build
+            # cu12.x.x style (e.g. cuda-cu12.2.0)
+            DL_URL=$(echo "$LINUX_URLS" | grep -iE "cuda-cu${CUDA_MAJ}" | grep -iE "\.tar\.gz$" | head -1)
+            # cuda12 style (e.g. cuda12)
             [[ -z "$DL_URL" ]] && \
-                DL_URL=$(echo "$ALL_URLS" | grep -i "cuda" | grep "x64.tar.gz" | head -1)
+                DL_URL=$(echo "$LINUX_URLS" | grep -iE "cuda-?${CUDA_MAJ}" | grep -iE "\.tar\.gz$" | head -1)
+            # Any CUDA Linux build
+            [[ -z "$DL_URL" ]] && \
+                DL_URL=$(echo "$LINUX_URLS" | grep -i "cuda" | grep -iE "\.tar\.gz$" | head -1)
         fi
-        # CPU fallback
-        [[ -z "$DL_URL" ]] && \
-            DL_URL=$(echo "$ALL_URLS" | grep -i "ubuntu" | grep "x64.zip" | head -1)
+        # CPU fallback (ubuntu zip or linux tar.gz without cuda)
+        if [[ -z "$DL_URL" ]]; then
+            DL_URL=$(echo "$LINUX_URLS" | grep -iv "cuda" | grep -iE "\.(zip|tar\.gz)$" | head -1)
+        fi
 
         if [[ -z "$DL_URL" ]]; then
-            echo "[llamacpp] ERROR: no suitable Linux binary found in release $LATEST"
-            echo "           Available assets:"
+            echo "[llamacpp] ERROR: no suitable Linux/Ubuntu binary found in release $LATEST"
+            echo "           All available assets:"
             echo "$ALL_URLS" | sed 's/^/             /'
             return 1
         fi
