@@ -158,9 +158,10 @@ services:
     profiles: [ollama]
 
   # ── Embedding model auto-puller ───────────────────────────────────────────────
-  # One-shot service: pulls all embedding models into Ollama then exits.
-  # Runs automatically on `docker compose up`. Safe to re-run anytime:
-  #   docker compose run --rm embed-init
+  # One-shot service: pulls all embedding models into the Docker Ollama then exits.
+  # Only runs when Docker Ollama is active (profile: ollama).
+  # For host Ollama installs use: ./docuai.sh pull-embed-models
+  # To re-run manually: docker compose --profile ollama run --rm embed-init
   #
   # Models pulled:
   #   nomic-embed-text                → Nomic Embed v1.5  (768-dim, fast)
@@ -173,9 +174,11 @@ services:
     container_name: docuai_embed_init
     restart: "no"
     extra_hosts: *app-hosts
+    depends_on:
+      svc-ollama:
+        condition: service_healthy
     environment:
-      # Points to whichever Ollama is configured — host or svc-ollama container
-      OLLAMA_HOST: ${OLLAMA_HOST:-http://host.docker.internal:11434}
+      OLLAMA_HOST: http://svc-ollama:11434
     entrypoint: ["/bin/sh", "-c"]
     command: |
       for model in \
@@ -189,6 +192,7 @@ services:
           || printf "==> WARN: failed to pull %s (skipping)\n" "$$model"
       done
       echo "==> All embedding models processed."
+    profiles: [ollama]
 
   # ── API server (FastAPI) — built from Dockerfile.cpu with USE_GPU=1 on GPU systems
   # On CPU-only systems docker-compose.cpu.yml overrides USE_GPU to 0 and removes
