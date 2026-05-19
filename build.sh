@@ -558,15 +558,34 @@ setup_llamacpp() {
         echo "[llamacpp] ✓ Installed: $LLAMA_BIN"
     fi
 
-    # Drop the OpenVINO plugin if the system OpenVINO runtime is not present.
-    # libggml-openvino.so depends on libopenvino.so at dlopen time; without the
-    # runtime installed the server crashes on startup with "cannot open shared
-    # object file: libopenvino.so.*"
+    # llama.cpp CUDA builds hard-link libggml-openvino.so.0 at startup.
+    # That plugin in turn needs libopenvino.so from the system OpenVINO runtime.
+    # If the runtime isn't installed, install it via pip and copy the .so files
+    # into $BIN_DIR so they are self-contained alongside the other bundled libs.
     if ls "$BIN_DIR"/libggml-openvino.so* &>/dev/null 2>&1; then
-        if ! ldconfig -p 2>/dev/null | grep -q "libopenvino\.so"; then
-            echo "[llamacpp] OpenVINO runtime not found — removing bundled openvino plugin"
-            sudo rm -f "$BIN_DIR"/libggml-openvino.so*
-            sudo ldconfig "$BIN_DIR" 2>/dev/null || true
+        if ! ldconfig -p 2>/dev/null | grep -q "libopenvino\.so" && \
+           ! ls "$BIN_DIR"/libopenvino.so* &>/dev/null 2>&1; then
+            echo "[llamacpp] OpenVINO runtime not found — installing via pip…"
+            local _pip_ok=0
+            pip3 install --quiet openvino 2>/dev/null && _pip_ok=1
+            [[ $_pip_ok -eq 0 ]] && pip install --quiet openvino 2>/dev/null && _pip_ok=1
+            if [[ $_pip_ok -eq 1 ]]; then
+                local OV_LIBS
+                OV_LIBS=$(python3 -c \
+                    "import openvino, os; print(os.path.join(os.path.dirname(openvino.__file__), 'libs'))" \
+                    2>/dev/null || true)
+                if [[ -n "$OV_LIBS" && -d "$OV_LIBS" ]]; then
+                    sudo find "$OV_LIBS" -name "libopenvino*.so*" \
+                        -exec sudo install -m 644 {} "$BIN_DIR/" \;
+                    sudo ldconfig "$BIN_DIR" 2>/dev/null || true
+                    echo "[llamacpp] ✓ OpenVINO runtime copied to $BIN_DIR"
+                else
+                    echo "[llamacpp] WARNING: pip install succeeded but could not locate openvino libs"
+                fi
+            else
+                echo "[llamacpp] WARNING: pip install openvino failed — server may not start"
+                echo "           Manual fix: pip3 install openvino"
+            fi
         fi
     fi
 
