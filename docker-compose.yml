@@ -518,7 +518,7 @@ services:
       --embedding
       -ngl 99
       -c 512
-    profiles: [llamacpp, full]
+    profiles: [llamacpp]
 
   # ── LM Studio — GUI/CLI for running local LLMs ───────────────────────────────
   # LM Studio does not provide an official headless Docker container.
