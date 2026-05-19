@@ -421,7 +421,7 @@ setup_llamacpp() {
     # ── Already installed? ────────────────────────────────────────────────────
     if command -v llama-server &>/dev/null || [[ -x "${INSTALL_DIR}/llama-server" ]]; then
         local ver
-        ver=$(llama-server --version 2>/dev/null | head -1 || echo "unknown")
+        ver=$(llama-server --version 2>&1 | grep "^version:" | head -1 || echo "unknown")
         echo "[llamacpp] llama-server already installed ($ver). Skipping download."
         echo "[llamacpp] To upgrade: sudo rm ${INSTALL_DIR}/llama-server && bash build.sh --llamacpp"
     else
@@ -474,7 +474,7 @@ setup_llamacpp() {
             local CPU_FILE="llama-${LATEST}-bin-ubuntu-x64.zip"
             echo "[llamacpp] Trying CPU build: $CPU_FILE"
             if curl -fsSL -o "${TMPDIR}/llamacpp.zip" "${BASE_URL}/${CPU_FILE}" 2>/dev/null; then
-                apt-get install -y --no-install-recommends unzip -q 2>/dev/null || true
+                sudo apt-get install -y --no-install-recommends unzip -q 2>/dev/null || true
                 unzip -qo "${TMPDIR}/llamacpp.zip" -d "$EXTRACT_DIR"
                 DOWNLOADED=1
             fi
@@ -491,26 +491,27 @@ setup_llamacpp() {
         BINARY=$(find "$EXTRACT_DIR" -type f \( -name "llama-server" -o -name "server" \) | head -1)
         [[ -z "$BINARY" ]] && { echo "[llamacpp] ERROR: binary not found in archive"; return 1; }
 
-        install -m 755 "$BINARY" "${INSTALL_DIR}/llama-server"
+        sudo install -m 755 "$BINARY" "${INSTALL_DIR}/llama-server"
         # Copy any bundled shared libs (CUDA stubs etc.)
-        find "$EXTRACT_DIR" -name "*.so*" -exec install -m 644 {} /usr/local/lib/ \; 2>/dev/null || true
-        ldconfig 2>/dev/null || true
+        find "$EXTRACT_DIR" -name "*.so*" -exec sudo install -m 644 {} /usr/local/lib/ \; 2>/dev/null || true
+        sudo ldconfig 2>/dev/null || true
         echo "[llamacpp] ✓ Installed: ${INSTALL_DIR}/llama-server"
     fi
 
     # ── Model directory ───────────────────────────────────────────────────────
-    mkdir -p "$MODEL_DIR"
-    chmod 777 "$MODEL_DIR"
+    sudo mkdir -p "$MODEL_DIR"
+    sudo chmod 777 "$MODEL_DIR"
     echo "[llamacpp] ✓ Model directory: $MODEL_DIR"
 
     # ── Start wrapper script ──────────────────────────────────────────────────
-    cat > "$START_SCRIPT" <<SCRIPT
+    local _tmp_start
+    _tmp_start=$(mktemp)
+    cat > "$_tmp_start" <<SCRIPT
 #!/bin/bash
 # llamacpp-start.sh — auto-find first .gguf model and start llama-server
 MODEL_DIR="\${LLAMACPP_MODEL_DIR:-${MODEL_DIR}}"
 PORT="\${LLAMACPP_PORT:-${PORT}}"
 NGL="\${LLAMACPP_NGL:-${NGL}}"
-LOG_FILE="/tmp/llamacpp.log"
 
 while true; do
     MODEL=\$(find "\$MODEL_DIR" -name "*.gguf" 2>/dev/null | head -1)
@@ -528,7 +529,8 @@ while true; do
     sleep 15
 done
 SCRIPT
-    chmod +x "$START_SCRIPT"
+    sudo mv "$_tmp_start" "$START_SCRIPT"
+    sudo chmod +x "$START_SCRIPT"
     echo "[llamacpp] ✓ Start script: $START_SCRIPT"
 
     # ── .env update ───────────────────────────────────────────────────────────
@@ -547,7 +549,9 @@ SCRIPT
 
     # ── Systemd service ───────────────────────────────────────────────────────
     if command -v systemctl &>/dev/null && systemctl is-system-running --quiet 2>/dev/null; then
-        cat > "$SERVICE_FILE" <<SVC
+        local _tmp_svc
+        _tmp_svc=$(mktemp)
+        cat > "$_tmp_svc" <<SVC
 [Unit]
 Description=llama.cpp server (native CUDA)
 After=network.target
@@ -566,9 +570,10 @@ StandardError=journal
 [Install]
 WantedBy=multi-user.target
 SVC
-        systemctl daemon-reload
-        systemctl enable llamacpp
-        systemctl start llamacpp
+        sudo mv "$_tmp_svc" "$SERVICE_FILE"
+        sudo systemctl daemon-reload
+        sudo systemctl enable llamacpp
+        sudo systemctl start llamacpp
         echo "[llamacpp] ✓ Systemd service enabled and started"
         echo "           sudo systemctl status llamacpp"
         echo "           sudo journalctl -u llamacpp -f"
