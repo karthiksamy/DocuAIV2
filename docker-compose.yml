@@ -481,6 +481,9 @@ services:
       - LOCALAI_DISABLE_AUTODOWNLOAD=false
       # Gallery index — enables model discovery via the LocalAI API
       - GALLERIES=[{"name":"huggingface","url":"github:go-skynet/model-gallery/index.yaml"}]
+      # Persist downloaded backend binaries (llama-cpp, whisper, etc.) across restarts.
+      # Without this they are extracted to /tmp and re-downloaded on every container start (~2 GB).
+      - LOCALAI_BACKEND_ASSETS_PATH=/models/.backends
     volumes:
       - svc_models_localai:/models
     healthcheck:
