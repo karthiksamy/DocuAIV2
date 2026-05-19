@@ -320,6 +320,7 @@ cmd_start() {
       echo -e "\n  ${ARROW} Starting ${W}AnythingLLM service${N}…\n"
       $COMPOSE --profile anythingllm up -d svc-anythingllm
       echo -e "\n  ${TICK} AnythingLLM started — open ${C}http://localhost:3001${N} for first-time setup."
+      return 0
       ;;
     vllm)
       # vLLM is already stopped above; nothing more to do.
@@ -347,12 +348,40 @@ cmd_start() {
     localai)
       echo -e "\n  ${ARROW} Starting ${W}LocalAI service${N}…\n"
       $COMPOSE --profile localai up -d svc-localai
-      echo -e "\n  ${TICK} LocalAI started — OpenAI-compatible API at ${C}http://localhost:8080${N}"
+      # Wait up to 60 s for LocalAI HTTP to become reachable
+      spin_start "Waiting for LocalAI to be ready (first run pulls 3.5 GB image — be patient)"
+      local _lai_wait=0
+      until curl -sf --max-time 3 http://localhost:8080/v1/models >/dev/null 2>&1 \
+            || (( _lai_wait >= 120 )); do
+        sleep 5; (( _lai_wait += 5 )) || true
+      done
+      if curl -sf --max-time 3 http://localhost:8080/v1/models >/dev/null 2>&1; then
+        spin_ok "LocalAI ready"
+        echo -e "  ${G}●${N} ${W}LocalAI${N}  ${C}http://localhost:8080/v1${N}  ${D}(OpenAI-compatible)${N}"
+        echo -e "     ${D}└─ Models list:  ${N}${C}http://localhost:8080/v1/models${N}"
+      else
+        spin_fail "LocalAI did not respond — check logs: ${C}./docuai.sh logs svc-localai${N}"
+      fi
+      echo ""
+      return 0
       ;;
     llamacpp)
       echo -e "\n  ${ARROW} Starting ${W}llama.cpp service${N}…\n"
       $COMPOSE --profile llamacpp up -d svc-llamacpp
-      echo -e "\n  ${TICK} llama.cpp server started."
+      spin_start "Waiting for llama.cpp server to be ready"
+      local _lcpp_wait=0
+      until curl -sf --max-time 3 http://localhost:8081/v1/models >/dev/null 2>&1 \
+            || (( _lcpp_wait >= 60 )); do
+        sleep 3; (( _lcpp_wait += 3 )) || true
+      done
+      if curl -sf --max-time 3 http://localhost:8081/v1/models >/dev/null 2>&1; then
+        spin_ok "llama.cpp ready"
+        echo -e "  ${G}●${N} ${W}llama.cpp${N}  ${C}http://localhost:8081/v1${N}  ${D}(OpenAI-compatible)${N}"
+      else
+        spin_fail "llama.cpp did not respond — check logs: ${C}./docuai.sh logs svc-llamacpp${N}"
+      fi
+      echo ""
+      return 0
       ;;
     full|*)
       echo -e "\n  ${ARROW} Starting ${W}all services${N} (core + OCR + PDF)…\n"
