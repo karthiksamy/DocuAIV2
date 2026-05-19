@@ -11,6 +11,7 @@
 #   bash build.sh --services   → build all OCR microservices (--ocr + --pdf)
 #   bash build.sh --desktop    → build Electron desktop app (Windows .exe + Linux .AppImage/.deb)
 #   bash build.sh --ollama     → install Ollama + pull required and optional models
+#   bash build.sh --llamacpp   → install llama.cpp server natively with CUDA (host, not Docker)
 #   bash build.sh backend      → build a specific compose service
 #
 # Optional AI backends (pre-built images — no build step):
@@ -394,6 +395,202 @@ setup_lmstudio() {
     fi
 }
 
+# ── llama.cpp native install ──────────────────────────────────────────────────
+# Installs llama-server binary with CUDA support directly on the host (not Docker).
+# The server is then started/stopped by docuai.sh (native-first, Docker fallback).
+#
+# Model directory: /opt/llamacpp/models  (bind-mounted into DocuAI containers via
+#   LLAMACPP_MODELS_HOST_PATH in .env so Admin → Models download goes to same path)
+# Start script:    /usr/local/bin/llamacpp-start.sh
+# Systemd service: llamacpp  (if systemd is active in WSL2 or on Linux)
+# ─────────────────────────────────────────────────────────────────────────────
+setup_llamacpp() {
+    local MODEL_DIR="/opt/llamacpp/models"
+    local INSTALL_DIR="/usr/local/bin"
+    local START_SCRIPT="${INSTALL_DIR}/llamacpp-start.sh"
+    local SERVICE_FILE="/etc/systemd/system/llamacpp.service"
+    local PORT=8081
+    local NGL="${LLAMACPP_NGL:-99}"
+    local SCRIPT_DIR
+    SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+    echo "──────────────────────────────────────────────────────────────────────"
+    echo "Setting up llama.cpp (native host install with CUDA)"
+    echo "──────────────────────────────────────────────────────────────────────"
+
+    # ── Already installed? ────────────────────────────────────────────────────
+    if command -v llama-server &>/dev/null || [[ -x "${INSTALL_DIR}/llama-server" ]]; then
+        local ver
+        ver=$(llama-server --version 2>/dev/null | head -1 || echo "unknown")
+        echo "[llamacpp] llama-server already installed ($ver). Skipping download."
+        echo "[llamacpp] To upgrade: sudo rm ${INSTALL_DIR}/llama-server && bash build.sh --llamacpp"
+    else
+        # ── Detect CUDA version ───────────────────────────────────────────────
+        local CUDA_VER=""
+        if command -v nvcc &>/dev/null; then
+            CUDA_VER=$(nvcc --version 2>/dev/null | grep -oP 'release \K[0-9]+\.[0-9]+' || true)
+        fi
+        if [[ -z "$CUDA_VER" ]] && command -v nvidia-smi &>/dev/null; then
+            CUDA_VER=$(nvidia-smi 2>/dev/null | grep -oP 'CUDA Version: \K[0-9]+\.[0-9]+' || true)
+        fi
+        if [[ -n "$CUDA_VER" ]]; then
+            echo "[llamacpp] Detected CUDA $CUDA_VER"
+        else
+            echo "[llamacpp] CUDA not detected — will install CPU build."
+            echo "           For GPU: install NVIDIA WSL2 drivers: https://docs.nvidia.com/cuda/wsl-user-guide/"
+        fi
+
+        # ── Fetch latest release ──────────────────────────────────────────────
+        echo "[llamacpp] Fetching latest llama.cpp release from GitHub…"
+        local LATEST
+        LATEST=$(curl -fsSL https://api.github.com/repos/ggml-org/llama.cpp/releases/latest \
+            | grep '"tag_name"' | head -1 | cut -d'"' -f4)
+        [[ -z "$LATEST" ]] && { echo "[llamacpp] ERROR: could not fetch release info"; return 1; }
+        echo "[llamacpp] Latest release: $LATEST"
+
+        local BASE_URL="https://github.com/ggml-org/llama.cpp/releases/download/${LATEST}"
+        local TMPDIR
+        TMPDIR=$(mktemp -d)
+        trap 'rm -rf "$TMPDIR"' RETURN
+
+        local ARCHIVE="" EXTRACT_DIR="${TMPDIR}/extract"
+        mkdir -p "$EXTRACT_DIR"
+        local DOWNLOADED=0
+
+        # Try CUDA build first
+        if [[ -n "$CUDA_VER" ]]; then
+            local CUDA_FILE="llama-${LATEST}-bin-linux-cuda-cu${CUDA_VER}.0-x64.tar.gz"
+            echo "[llamacpp] Trying CUDA build: $CUDA_FILE"
+            if curl -fsSL -o "${TMPDIR}/llamacpp.tar.gz" "${BASE_URL}/${CUDA_FILE}" 2>/dev/null; then
+                ARCHIVE="${TMPDIR}/llamacpp.tar.gz"
+                tar -xzf "$ARCHIVE" -C "$EXTRACT_DIR" --strip-components=1 2>/dev/null \
+                    || tar -xzf "$ARCHIVE" -C "$EXTRACT_DIR"
+                DOWNLOADED=1
+            fi
+        fi
+
+        # Fallback: Ubuntu CPU zip
+        if [[ $DOWNLOADED -eq 0 ]]; then
+            local CPU_FILE="llama-${LATEST}-bin-ubuntu-x64.zip"
+            echo "[llamacpp] Trying CPU build: $CPU_FILE"
+            if curl -fsSL -o "${TMPDIR}/llamacpp.zip" "${BASE_URL}/${CPU_FILE}" 2>/dev/null; then
+                apt-get install -y --no-install-recommends unzip -q 2>/dev/null || true
+                unzip -qo "${TMPDIR}/llamacpp.zip" -d "$EXTRACT_DIR"
+                DOWNLOADED=1
+            fi
+        fi
+
+        [[ $DOWNLOADED -eq 0 ]] && {
+            echo "[llamacpp] ERROR: no suitable binary found for $LATEST"
+            echo "           Check: https://github.com/ggml-org/llama.cpp/releases"
+            return 1
+        }
+
+        # ── Install binary ────────────────────────────────────────────────────
+        local BINARY
+        BINARY=$(find "$EXTRACT_DIR" -type f \( -name "llama-server" -o -name "server" \) | head -1)
+        [[ -z "$BINARY" ]] && { echo "[llamacpp] ERROR: binary not found in archive"; return 1; }
+
+        install -m 755 "$BINARY" "${INSTALL_DIR}/llama-server"
+        # Copy any bundled shared libs (CUDA stubs etc.)
+        find "$EXTRACT_DIR" -name "*.so*" -exec install -m 644 {} /usr/local/lib/ \; 2>/dev/null || true
+        ldconfig 2>/dev/null || true
+        echo "[llamacpp] ✓ Installed: ${INSTALL_DIR}/llama-server"
+    fi
+
+    # ── Model directory ───────────────────────────────────────────────────────
+    mkdir -p "$MODEL_DIR"
+    chmod 777 "$MODEL_DIR"
+    echo "[llamacpp] ✓ Model directory: $MODEL_DIR"
+
+    # ── Start wrapper script ──────────────────────────────────────────────────
+    cat > "$START_SCRIPT" <<SCRIPT
+#!/bin/bash
+# llamacpp-start.sh — auto-find first .gguf model and start llama-server
+MODEL_DIR="\${LLAMACPP_MODEL_DIR:-${MODEL_DIR}}"
+PORT="\${LLAMACPP_PORT:-${PORT}}"
+NGL="\${LLAMACPP_NGL:-${NGL}}"
+LOG_FILE="/tmp/llamacpp.log"
+
+while true; do
+    MODEL=\$(find "\$MODEL_DIR" -name "*.gguf" 2>/dev/null | head -1)
+    if [[ -n "\$MODEL" ]]; then
+        echo "==> Starting llama-server: \$MODEL (port=\$PORT ngl=\$NGL)"
+        exec /usr/local/bin/llama-server \\
+            --host 0.0.0.0 \\
+            --port "\$PORT" \\
+            --model "\$MODEL" \\
+            --embedding \\
+            -ngl "\$NGL" \\
+            -c 8192
+    fi
+    echo "==> No .gguf model in \$MODEL_DIR — waiting (place model or use Admin → Models)…"
+    sleep 15
+done
+SCRIPT
+    chmod +x "$START_SCRIPT"
+    echo "[llamacpp] ✓ Start script: $START_SCRIPT"
+
+    # ── .env update ───────────────────────────────────────────────────────────
+    local ENV_FILE="${SCRIPT_DIR}/.env"
+    if [[ -f "$ENV_FILE" ]]; then
+        if grep -q "^LLAMACPP_MODELS_HOST_PATH=" "$ENV_FILE"; then
+            sed -i "s|^LLAMACPP_MODELS_HOST_PATH=.*|LLAMACPP_MODELS_HOST_PATH=${MODEL_DIR}|" "$ENV_FILE"
+        else
+            echo "LLAMACPP_MODELS_HOST_PATH=${MODEL_DIR}" >> "$ENV_FILE"
+        fi
+        if grep -q "^#\?LLAMACPP_HOST=" "$ENV_FILE"; then
+            sed -i "s|^#\?LLAMACPP_HOST=.*|LLAMACPP_HOST=http://host.docker.internal:${PORT}|" "$ENV_FILE"
+        fi
+        echo "[llamacpp] ✓ .env updated (LLAMACPP_MODELS_HOST_PATH, LLAMACPP_HOST)"
+    fi
+
+    # ── Systemd service ───────────────────────────────────────────────────────
+    if command -v systemctl &>/dev/null && systemctl is-system-running --quiet 2>/dev/null; then
+        cat > "$SERVICE_FILE" <<SVC
+[Unit]
+Description=llama.cpp server (native CUDA)
+After=network.target
+
+[Service]
+Type=simple
+Environment="LLAMACPP_MODEL_DIR=${MODEL_DIR}"
+Environment="LLAMACPP_NGL=${NGL}"
+Environment="LLAMACPP_PORT=${PORT}"
+ExecStart=${START_SCRIPT}
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+SVC
+        systemctl daemon-reload
+        systemctl enable llamacpp
+        systemctl start llamacpp
+        echo "[llamacpp] ✓ Systemd service enabled and started"
+        echo "           sudo systemctl status llamacpp"
+        echo "           sudo journalctl -u llamacpp -f"
+    else
+        echo "[llamacpp] systemd not active (typical for WSL2 without [boot] systemd=true)."
+        echo "[llamacpp] Start/stop with:  ./docuai.sh start llamacpp"
+        echo "           Runs as a background process; log → /tmp/llamacpp.log"
+    fi
+
+    echo ""
+    echo "──────────────────────────────────────────────────────────────────────"
+    echo "[llamacpp] ✓ Setup complete!"
+    echo ""
+    echo "  Next steps:"
+    echo "  1. Install a GGUF model:"
+    echo "     DocuAI Admin → Models → llama.cpp  (downloads to ${MODEL_DIR})"
+    echo "  2. Start:  ./docuai.sh start llamacpp"
+    echo "  3. In Admin → AI Backends → llama.cpp, set Host to:"
+    echo "     http://host.docker.internal:${PORT}"
+    echo "──────────────────────────────────────────────────────────────────────"
+}
+
 # ── Entry point ───────────────────────────────────────────────────────────────
 echo "Building with BuildKit (docker driver) enabled..."
 check_requirements
@@ -424,6 +621,9 @@ case "$1" in
         ;;
     --lmstudio)
         setup_lmstudio
+        ;;
+    --llamacpp)
+        setup_llamacpp
         ;;
     --all)
         if [[ $GPU_AVAILABLE -eq 1 ]]; then

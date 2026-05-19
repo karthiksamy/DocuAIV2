@@ -10,7 +10,7 @@
 #          ./docuai.sh start vllm          (stop vLLM — frees GPU for Ollama)
 #          ./docuai.sh start lmstudio      (LM Studio local server)
 #          ./docuai.sh start localai       (LocalAI OpenAI-compatible server)
-#          ./docuai.sh start llamacpp      (llama.cpp inference server)
+#          ./docuai.sh start llamacpp      (llama.cpp — native if installed, else Docker)
 #          ./docuai.sh stop
 #          ./docuai.sh stop anythingllm
 #          ./docuai.sh stop vllm
@@ -28,6 +28,7 @@
 #          ./docuai.sh desktop
 #          ./docuai.sh build
 #          ./docuai.sh pull-embed-models  (pull nomic, granite, bge-m3, jina into Ollama)
+#          ./docuai.sh install-llamacpp   (install llama.cpp with CUDA natively on the host)
 # ============================================================
 set -euo pipefail
 
@@ -111,6 +112,47 @@ detect_ollama_mode() {
   fi
 }
 
+# ── llama.cpp mode detection ───────────────────────────────────────────────────
+# Returns "running"   — native llama-server already listening on :8081
+# Returns "installed" — binary present but server not running
+# Returns "none"      — not installed (run: sudo bash build.sh --llamacpp)
+detect_llamacpp_mode() {
+  if curl -sf --connect-timeout 2 --max-time 3 \
+       http://localhost:8081/v1/models &>/dev/null 2>&1; then
+    echo "running"
+  elif command -v llama-server &>/dev/null \
+       || [[ -x /usr/local/bin/llama-server ]]; then
+    echo "installed"
+  else
+    echo "none"
+  fi
+}
+
+_LCPP_MODEL_DIR="/opt/llamacpp/models"
+_LCPP_START_SCRIPT="/usr/local/bin/llamacpp-start.sh"
+_LCPP_LOG="/tmp/llamacpp.log"
+
+# Start native llama-server (systemd or background)
+_lcpp_start_native() {
+  if command -v systemctl &>/dev/null \
+     && systemctl is-system-running --quiet 2>/dev/null; then
+    sudo systemctl start llamacpp 2>/dev/null && return 0
+  fi
+  # No systemd (default WSL2) — background process
+  sudo bash -c "nohup ${_LCPP_START_SCRIPT} >> ${_LCPP_LOG} 2>&1 &"
+}
+
+# Stop native llama-server (systemd or kill by port)
+_lcpp_stop_native() {
+  if command -v systemctl &>/dev/null \
+     && systemctl is-system-running --quiet 2>/dev/null; then
+    sudo systemctl stop llamacpp 2>/dev/null && return 0
+  fi
+  local pid
+  pid=$(sudo lsof -ti:8081 2>/dev/null | head -1 || true)
+  [[ -n "$pid" ]] && sudo kill "$pid" 2>/dev/null || true
+}
+
 # Write or update a KEY=VALUE line in .env (creates .env if absent).
 set_env_var() {
   local key="$1" val="$2" file="$SCRIPT_DIR/.env"
@@ -167,13 +209,12 @@ show_status() {
     [docuai_anythingllm]="AnythingLLM      "
     [docuai_svc_vllm]="vLLM Server      "
     [docuai_svc_localai]="LocalAI          "
-    [docuai_svc_llamacpp]="llama.cpp        "
   )
 
   local core=(docuai_postgres docuai_redis docuai_ollama docuai_backend docuai_worker docuai_frontend docuai_nginx)
   local ocr=(docuai_svc_surya docuai_svc_tesseract docuai_svc_easyocr docuai_svc_doctr)
   local pdf=(docuai_svc_docling docuai_svc_mineru docuai_svc_pandoc)
-  local ai=(docuai_anythingllm docuai_svc_vllm docuai_svc_localai docuai_svc_llamacpp)
+  local ai=(docuai_anythingllm docuai_svc_vllm docuai_svc_localai)
 
   echo -e "  ${D}Core${N}"
   for c in "${core[@]}"; do
@@ -218,6 +259,15 @@ show_status() {
     badge=$(status_badge "$s" "$h")
     printf "    %-22s%b\n" "${NAMES[$c]}" "$badge"
   done
+  # llama.cpp — native host process (not a Docker container)
+  if curl -sf --connect-timeout 1 --max-time 2 \
+       http://localhost:8081/v1/models &>/dev/null 2>&1; then
+    printf "    %-22s%b\n" "llama.cpp        " "${G}  running ${N}${D}(host install :8081)${N}"
+  elif command -v llama-server &>/dev/null || [[ -x /usr/local/bin/llama-server ]]; then
+    printf "    %-22s%b\n" "llama.cpp        " "${Y}  stopped ${N}${D}(installed — run: ./docuai.sh start llamacpp)${N}"
+  else
+    printf "    %-22s%b\n" "llama.cpp        " "${D}  not installed${N}${D}  (run: sudo bash build.sh --llamacpp)${N}"
+  fi
 
   echo ""
 
@@ -299,6 +349,21 @@ cmd_start() {
     _ollama_p="--profile ollama"
   fi
 
+  # ── llama.cpp: auto-start native if installed ───────────────────────────────
+  # Mirrors the Ollama host-detection pattern. Runs for all general start modes
+  # (full/core/ocr/pdf) so llamacpp is always up when DocuAI starts.
+  local _lcpp_auto
+  _lcpp_auto=$(detect_llamacpp_mode)
+  if [[ "$_lcpp_auto" == "running" ]]; then
+    echo -e "  ${TICK} Native llama.cpp already running at ${C}http://localhost:8081${N}"
+  elif [[ "$_lcpp_auto" == "installed" ]]; then
+    echo -e "  ${ARROW} Native llama-server found — starting in background…"
+    set_env_var "LLAMACPP_MODELS_HOST_PATH" "$_LCPP_MODEL_DIR"
+    set_env_var "LLAMACPP_HOST" "http://host.docker.internal:8081"
+    _lcpp_start_native
+    echo -e "  ${D}llama.cpp starting (log: ${_LCPP_LOG})${N}"
+  fi
+
   case "$mode" in
     core)
       echo -e "\n  ${ARROW} Starting ${W}core services${N} (db, redis, backend, worker, frontend, nginx)…\n"
@@ -367,19 +432,37 @@ cmd_start() {
       ;;
     llamacpp)
       echo -e "\n  ${ARROW} Starting ${W}llama.cpp service${N}…\n"
-      $COMPOSE --profile llamacpp up -d svc-llamacpp
-      spin_start "Waiting for llama.cpp server to be ready"
-      local _lcpp_wait=0
-      until curl -sf --max-time 3 http://localhost:8081/v1/models >/dev/null 2>&1 \
-            || (( _lcpp_wait >= 60 )); do
-        sleep 3; (( _lcpp_wait += 3 )) || true
-      done
-      if curl -sf --max-time 3 http://localhost:8081/v1/models >/dev/null 2>&1; then
-        spin_ok "llama.cpp ready"
-        echo -e "  ${G}●${N} ${W}llama.cpp${N}  ${C}http://localhost:8081/v1${N}  ${D}(OpenAI-compatible)${N}"
-      else
-        spin_fail "llama.cpp did not respond — check logs: ${C}./docuai.sh logs svc-llamacpp${N}"
-      fi
+      local _lcpp_mode
+      _lcpp_mode=$(detect_llamacpp_mode)
+      case "$_lcpp_mode" in
+        running)
+          echo -e "  ${TICK} Native llama.cpp already running at ${C}http://localhost:8081${N}"
+          ;;
+        installed)
+          echo -e "  ${ARROW} Native llama-server found — starting…"
+          set_env_var "LLAMACPP_MODELS_HOST_PATH" "$_LCPP_MODEL_DIR"
+          set_env_var "LLAMACPP_HOST" "http://host.docker.internal:8081"
+          _lcpp_start_native
+          spin_start "Waiting for llama.cpp to be ready"
+          local _lcpp_wait=0
+          until curl -sf --max-time 3 http://localhost:8081/v1/models >/dev/null 2>&1 \
+                || (( _lcpp_wait >= 30 )); do
+            sleep 2; (( _lcpp_wait += 2 )) || true
+          done
+          if curl -sf --max-time 3 http://localhost:8081/v1/models >/dev/null 2>&1; then
+            spin_ok "llama.cpp ready"
+            echo -e "  ${G}●${N} ${W}llama.cpp${N}  ${C}http://localhost:8081/v1${N}  ${D}(native host)${N}"
+          else
+            spin_fail "Not yet ready — starts automatically once a .gguf model is in ${_LCPP_MODEL_DIR}"
+            echo -e "  ${D}Log: ${_LCPP_LOG}${N}"
+          fi
+          ;;
+        none)
+          echo -e "  ${CROSS} llama.cpp is not installed on this host."
+          echo -e "  ${ARROW} Run ${C}sudo bash build.sh --llamacpp${N} to install natively with CUDA."
+          echo -e "  ${D}After install, run this command again to start the server.${N}"
+          ;;
+      esac
       echo ""
       return 0
       ;;
@@ -491,9 +574,10 @@ show_urls() {
     echo -e "  ${D}○  LocalAI             not running${N}   ${D}→ ./docuai.sh start localai${N}"
   fi
 
-  # llama.cpp — port 8081
-  if [[ "$(container_state docuai_svc_llamacpp)" == "running" ]]; then
-    echo -e "  ${G}●${N} ${W}llama.cpp        ${N}  ${C}http://localhost:8081${N}  ${D}(OpenAI-compatible /v1)${N}"
+  # llama.cpp — native host install only (port 8081)
+  if curl -sf --connect-timeout 1 --max-time 2 \
+       http://localhost:8081/v1/models &>/dev/null 2>&1; then
+    echo -e "  ${G}●${N} ${W}llama.cpp        ${N}  ${C}http://localhost:8081${N}  ${D}(host install)${N}"
   else
     echo -e "  ${D}○  llama.cpp           not running${N}   ${D}→ ./docuai.sh start llamacpp${N}"
   fi
@@ -547,13 +631,14 @@ cmd_stop() {
       ;;
     llamacpp)
       echo -e "\n  ${ARROW} Stopping ${W}llama.cpp service${N}…\n"
-      $COMPOSE --profile llamacpp stop svc-llamacpp
-      echo -e "\n  ${TICK} llama.cpp service stopped.\n"
+      _lcpp_stop_native
+      echo -e "\n  ${TICK} llama.cpp stopped.\n"
       ;;
     *)
       echo -e "\n  ${ARROW} Stopping all services…\n"
+      _lcpp_stop_native
       $COMPOSE --profile full --profile ollama --profile anythingllm --profile vllm \
-               --profile localai --profile llamacpp down
+               --profile localai down
       echo -e "\n  ${TICK} All services stopped.\n"
       ;;
   esac
@@ -575,12 +660,12 @@ cmd_logs() {
     local services=("backend" "worker" "frontend" "nginx" "db" "redis" "svc-ollama"
                     "svc-surya" "svc-tesseract" "svc-easyocr" "svc-doctr"
                     "svc-docling" "svc-mineru" "svc-pandoc"
-                    "svc-anythingllm" "svc-vllm" "svc-localai" "svc-llamacpp"
+                    "svc-anythingllm" "svc-vllm" "svc-localai"
                     "ALL (all services)")
     select opt in "${services[@]}"; do
       if [[ "$opt" == "ALL (all services)" ]]; then
         $COMPOSE --profile full --profile ollama --profile anythingllm --profile vllm \
-                 --profile localai --profile llamacpp logs -f --tail=80
+                 --profile localai logs -f --tail=80
       elif [[ -n "$opt" ]]; then
         $COMPOSE logs -f --tail=80 "$opt"
       fi
@@ -598,7 +683,7 @@ cmd_build() {
   local opts=("All services" "backend" "worker" "frontend"
               "svc-surya" "svc-tesseract" "svc-easyocr" "svc-doctr"
               "svc-docling" "svc-mineru" "svc-pandoc"
-              "svc-anythingllm" "svc-vllm" "svc-localai" "svc-llamacpp" "Cancel")
+              "svc-anythingllm" "svc-vllm" "svc-localai" "Cancel")
   select opt in "${opts[@]}"; do
     case "$opt" in
       "All services") $COMPOSE --profile full build; break ;;
@@ -681,7 +766,7 @@ menu() {
       9)  cmd_start llamacpp    ; pause ;;
       10) cmd_stop              ; pause ;;
       11)
-        echo -e "\n  ${ARROW} Restart which profile? [full/core/ocr/pdf/anythingllm/vllm/lmstudio/localai/llamacpp] (default: full): "
+        echo -e "\n  ${ARROW} Restart which profile? [full/core/ocr/pdf/anythingllm/vllm/lmstudio/localai/llamacpp] (default: full):"
         read -rp "  > " rmode
         cmd_restart "${rmode:-full}"; pause ;;
       12) show_urls        ; pause ;;
