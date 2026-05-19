@@ -1297,12 +1297,13 @@ function AiBackendsPanel() {
     }
   }
 
-  const anyVllm = form.chat_backend === 'vllm' || form.embedding_backend === 'vllm' || form.correction_backend === 'vllm'
-  const anyOllama = form.chat_backend === 'ollama' || form.embedding_backend === 'ollama' || form.correction_backend === 'ollama'
-  const anyAnythingLlm = form.chat_backend === 'anythingllm' || form.embedding_backend === 'anythingllm' || form.correction_backend === 'anythingllm'
-  const anyLocalAi = form.chat_backend === 'localai' || form.embedding_backend === 'localai' || form.correction_backend === 'localai'
-  const anyLmStudio = form.chat_backend === 'lmstudio' || form.embedding_backend === 'lmstudio' || form.correction_backend === 'lmstudio'
-  const anyLlamaCpp = form.chat_backend === 'llamacpp' || form.embedding_backend === 'llamacpp' || form.correction_backend === 'llamacpp'
+  const _tc = form.text_correction_backend
+  const anyVllm       = ['chat_backend','embedding_backend','correction_backend'].some(k => (form as any)[k] === 'vllm')       || _tc === 'vllm'
+  const anyOllama     = ['chat_backend','embedding_backend','correction_backend'].some(k => (form as any)[k] === 'ollama')     || _tc === 'ollama'
+  const anyAnythingLlm= ['chat_backend','embedding_backend','correction_backend'].some(k => (form as any)[k] === 'anythingllm')|| _tc === 'anythingllm'
+  const anyLocalAi    = ['chat_backend','embedding_backend','correction_backend'].some(k => (form as any)[k] === 'localai')    || _tc === 'localai'
+  const anyLmStudio   = ['chat_backend','embedding_backend','correction_backend'].some(k => (form as any)[k] === 'lmstudio')   || _tc === 'lmstudio'
+  const anyLlamaCpp   = ['chat_backend','embedding_backend','correction_backend'].some(k => (form as any)[k] === 'llamacpp')   || _tc === 'llamacpp'
   
   const availableVllmModels = vllmStatus?.models || []
   const chatSelectValue = form.vllm_chat_model && availableVllmModels.includes(form.vllm_chat_model)

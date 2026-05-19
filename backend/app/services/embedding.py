@@ -48,6 +48,11 @@ EMBED_BATCH_SIZE = int(os.getenv("EMBED_BATCH_SIZE", "64"))
 # Max concurrent embedding requests (avoid overwhelming the GPU)
 EMBED_CONCURRENCY = int(os.getenv("EMBED_CONCURRENCY", "2"))
 
+# LocalAI and llama.cpp run GGUF models in a single context — sending two requests
+# simultaneously causes the second to queue indefinitely or fail with a connection
+# reset.  Cap them at 1 concurrent request regardless of EMBED_CONCURRENCY.
+_SERIAL_EMBED_BACKENDS = {"localai", "llamacpp"}
+
 def _initial_truncate(text: str) -> str:
     """
     Conservative first-pass truncation based on model context length.
@@ -282,25 +287,40 @@ async def _embed_batch_async_openai_compat(
     model: str,
     api_key: str = "",
 ) -> List[List[float]]:
-    """Shared async batch embed for LocalAI, LM Studio, and llama.cpp."""
+    """Shared async batch embed for LocalAI, LM Studio, and llama.cpp.
+    Retries up to 3 times on transient connection errors (ConnectError,
+    RemoteProtocolError) which LocalAI and llama.cpp can produce under load.
+    """
     headers: dict = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     base = _strip_api_version(host)
-    res = await client.post(
-        f"{base}/v1/embeddings",
-        headers=headers,
-        json={"input": batch, "model": model, "encoding_format": "float"},
-    )
-    if not res.is_success:
-        logger.error(
-            "OpenAI-compat embed failed (async)",
-            host=base, model=model, status=res.status_code,
-            body=res.text[:500],
-        )
-    res.raise_for_status()
-    data = res.json()["data"]
-    return [item["embedding"] for item in sorted(data, key=lambda x: x["index"])]
+    last_err: Exception | None = None
+    for attempt in range(3):
+        if attempt:
+            await asyncio.sleep(2 ** attempt)  # 2s, 4s back-off
+        try:
+            res = await client.post(
+                f"{base}/v1/embeddings",
+                headers=headers,
+                json={"input": batch, "model": model, "encoding_format": "float"},
+            )
+            if not res.is_success:
+                logger.error(
+                    "OpenAI-compat embed failed (async)",
+                    host=base, model=model, status=res.status_code,
+                    body=res.text[:500], attempt=attempt + 1,
+                )
+            res.raise_for_status()
+            data = res.json()["data"]
+            return [item["embedding"] for item in sorted(data, key=lambda x: x["index"])]
+        except (httpx.ConnectError, httpx.RemoteProtocolError) as e:
+            last_err = e
+            logger.warning(
+                "OpenAI-compat embed connection error, retrying",
+                host=base, attempt=attempt + 1, error=str(e),
+            )
+    raise last_err  # type: ignore[misc]
 
 
 async def embed_texts_concurrent(texts: List[str]) -> List[List[float]]:
@@ -320,14 +340,19 @@ async def embed_texts_concurrent(texts: List[str]) -> List[List[float]]:
     t0 = time.perf_counter()
     backend = runtime_cfg.embedding_backend
 
+    # GGUF single-context servers (LocalAI, llama.cpp) can only handle one
+    # embedding request at a time — more concurrent requests cause connection
+    # resets or indefinite queuing.
+    effective_concurrency = 1 if backend in _SERIAL_EMBED_BACKENDS else EMBED_CONCURRENCY
+
     logger.info(
         "Concurrent embedding start",
         total_texts=len(texts),
-        concurrency=EMBED_CONCURRENCY,
+        concurrency=effective_concurrency,
         backend=backend,
     )
 
-    sem = asyncio.Semaphore(EMBED_CONCURRENCY)
+    sem = asyncio.Semaphore(effective_concurrency)
     results: List[List[float]] = [None] * len(texts)  # type: ignore
 
     async with httpx.AsyncClient(timeout=180) as client:

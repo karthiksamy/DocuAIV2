@@ -507,7 +507,7 @@ services:
   # After install the container detects the file and starts the server automatically.
   # Override model via .env: LLAMACPP_MODEL (filename), default: nomic-embed-text-v1.5.Q4_K_M.gguf
   svc-llamacpp:
-    image: ghcr.io/ggml-org/llama.cpp:server-cuda
+    image: ${LLAMACPP_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-cuda}
     pull_policy: if_not_present
     container_name: docuai_svc_llamacpp
     restart: unless-stopped

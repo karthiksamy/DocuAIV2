@@ -616,8 +616,8 @@ export default function LetterAssistPage() {
       setTemplateModalCategory(null)
       return
     }
-    doSend(text)
-  }, [input, isStreaming, doSend, dbTemplates, draft])
+    doSend(text, activeTemplateId)
+  }, [input, isStreaming, doSend, dbTemplates, draft, activeTemplateId])
 
   // ── Stop ──────────────────────────────────────────────────────────────────
   const handleStop = () => {

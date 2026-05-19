@@ -926,8 +926,11 @@ async def stream_letter(
     if is_first_message and draft_text and not session.draft_text:
         session.draft_text = draft_text
         session.draft_name = attachment_name
-        if request.template_id and not session.session_template_id:
-            session.session_template_id = request.template_id
+        await db.commit()
+    # Save template link independently — needed for letterhead export even when draft_text
+    # was loaded from the template body (not uploaded by user).
+    if is_first_message and request.template_id and not session.session_template_id:
+        session.session_template_id = request.template_id
         await db.commit()
 
     # Follow-up message with no draft from frontend → inject from session (first message only)
