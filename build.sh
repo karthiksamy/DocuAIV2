@@ -553,7 +553,21 @@ setup_llamacpp() {
         sudo install -m 755 "$BINARY" "$LLAMA_BIN"
         # Copy bundled shared libs (.so) into the same bin dir
         find "$EXTRACT_DIR" -name "*.so*" -exec sudo install -m 644 {} "$BIN_DIR/" \; 2>/dev/null || true
+        # Register bundled libs so the dynamic linker finds them
+        sudo ldconfig "$BIN_DIR" 2>/dev/null || true
         echo "[llamacpp] ✓ Installed: $LLAMA_BIN"
+    fi
+
+    # Drop the OpenVINO plugin if the system OpenVINO runtime is not present.
+    # libggml-openvino.so depends on libopenvino.so at dlopen time; without the
+    # runtime installed the server crashes on startup with "cannot open shared
+    # object file: libopenvino.so.*"
+    if ls "$BIN_DIR"/libggml-openvino.so* &>/dev/null 2>&1; then
+        if ! ldconfig -p 2>/dev/null | grep -q "libopenvino\.so"; then
+            echo "[llamacpp] OpenVINO runtime not found — removing bundled openvino plugin"
+            sudo rm -f "$BIN_DIR"/libggml-openvino.so*
+            sudo ldconfig "$BIN_DIR" 2>/dev/null || true
+        fi
     fi
 
     # ── Model directory ───────────────────────────────────────────────────────
@@ -571,6 +585,10 @@ LLAMA_BIN="${LLAMA_BIN}"
 MODEL_DIR="\${LLAMACPP_MODEL_DIR:-${MODEL_DIR}}"
 PORT="\${LLAMACPP_PORT:-${PORT}}"
 NGL="\${LLAMACPP_NGL:-${NGL}}"
+BIN_DIR="${BIN_DIR}"
+
+# Bundled .so files live next to the binary — make the dynamic linker find them
+export LD_LIBRARY_PATH="\${BIN_DIR}\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
 
 while true; do
     MODEL=\$(find "\$MODEL_DIR" -name "*.gguf" 2>/dev/null | head -1)
