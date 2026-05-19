@@ -563,8 +563,7 @@ setup_llamacpp() {
     # bundled in the release archive.  Install via pip and copy all .so files into
     # $BIN_DIR so llama-server is fully self-contained.
     if ls "$BIN_DIR"/libggml-openvino.so* &>/dev/null 2>&1; then
-        if ! ls "$BIN_DIR"/libopenvino.so* &>/dev/null 2>&1 && \
-           ! ldconfig -p 2>/dev/null | grep -q "libopenvino\.so"; then
+        if ! ls "$BIN_DIR"/libopenvino.so* &>/dev/null 2>&1; then
             echo "[llamacpp] OpenVINO runtime not bundled — installing via pip…"
             local _pip_cmd=""
             command -v pip3 &>/dev/null && _pip_cmd="pip3"
