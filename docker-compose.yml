@@ -457,25 +457,32 @@ services:
               capabilities: [gpu]
     profiles: [vllm]
 
-  # ── LocalAI — OpenAI-compatible API for local inference ──────────────────────
-  # Start with: ./docuai.sh start localai
-  # Access at http://localhost:8080/v1
-  # Image variants (pick one based on your GPU):
-  #   localai/localai:latest-aio-gpu-nvidia-cuda-12  — All-in-one CUDA 12 (all backends, recommended)
-  #   localai/localai:latest-aio-cpu                 — All-in-one CPU only (all backends, no GPU)
-  # The "-aio-" images include llama-cpp and all other backends.
+  # ── LocalAI — OpenAI-compatible GPU inference (all backends, CUDA 12) ──────────
+  # Start:  ./docuai.sh start localai  |  API: http://localhost:8080/v1
+  # Image:  latest-aio-gpu-nvidia-cuda-12  (all-in-one, includes llama-cpp)
+  # CPU alt: localai/localai:latest-aio-cpu
   svc-localai:
     image: localai/localai:latest-aio-gpu-nvidia-cuda-12
+    pull_policy: if_not_present
     container_name: docuai_svc_localai
-    restart: on-failure
+    restart: unless-stopped
     ports:
       - "8080:8080"
     environment:
       - MODELS_PATH=/models
       - THREADS=8
-      - LOCALAI_DISABLE_AUTODOWNLOAD=true
+      # Allow on-demand model downloads via API (e.g. POST /models/apply)
+      - LOCALAI_DISABLE_AUTODOWNLOAD=false
+      # Gallery index — enables model discovery via the LocalAI API
+      - GALLERIES=[{"name":"huggingface","url":"github:go-skynet/model-gallery/index.yaml"}]
     volumes:
       - svc_models_localai:/models
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/readyz || exit 1"]
+      interval: 20s
+      timeout: 10s
+      retries: 15
+      start_period: 120s
     deploy:
       resources:
         reservations:
@@ -485,23 +492,58 @@ services:
               capabilities: [gpu]
     profiles: [localai, full]
 
-  # ── llama.cpp — Lightweight local inference server ───────────────────────────
-  # Start with: ./docuai.sh start llamacpp
-  # Fast inference for GGUF models. Access at http://localhost:8081/v1
-  # Place a GGUF model in the volume and update command:
-  #   command: -m /models/your-model.gguf -c 4096 --host 0.0.0.0 --port 8080 -ngl 99
-  #
-  # Registry: ghcr.io/ggml-org/llama.cpp  (moved from ggerganov → ggml-org)
-  # Tags: server (CPU) | server-cuda (CUDA 12) | server-cuda13 (CUDA 13)
-  # Docs: https://github.com/ggml-org/llama.cpp/blob/master/docs/docker.md
-  svc-llamacpp:
-    image: ghcr.io/ggml-org/llama.cpp:server-cuda
-    container_name: docuai_svc_llamacpp
-    restart: unless-stopped
-    ports:
-      - "8081:8080"
+  # ── llama.cpp model downloader ────────────────────────────────────────────────
+  # One-shot init: downloads the embedding GGUF model if not already present,
+  # then exits. svc-llamacpp waits for this to complete before starting.
+  # Override model via .env:  LLAMACPP_MODEL / LLAMACPP_MODEL_URL
+  llamacpp-init:
+    image: alpine/curl:latest
+    pull_policy: if_not_present
+    container_name: docuai_llamacpp_init
+    restart: "no"
     volumes:
       - svc_models_llamacpp:/models
+    environment:
+      LLAMACPP_MODEL: ${LLAMACPP_MODEL:-nomic-embed-text-v1.5.Q4_K_M.gguf}
+      LLAMACPP_MODEL_URL: ${LLAMACPP_MODEL_URL:-https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/main/nomic-embed-text-v1.5.Q4_K_M.gguf}
+    entrypoint: ["/bin/sh", "-c"]
+    command: |
+      if [ -f "/models/$$LLAMACPP_MODEL" ]; then
+        printf "==> Model already present: %s\n" "$$LLAMACPP_MODEL"
+      else
+        printf "==> Downloading: %s\n" "$$LLAMACPP_MODEL"
+        curl -fL --retry 3 --retry-delay 5 --progress-bar \
+          -o "/models/$$LLAMACPP_MODEL" "$$LLAMACPP_MODEL_URL" \
+          && printf "==> Download complete.\n" \
+          || { printf "==> ERROR: download failed.\n"; rm -f "/models/$$LLAMACPP_MODEL"; exit 1; }
+      fi
+    profiles: [llamacpp, full]
+
+  # ── llama.cpp — Lightweight GGUF inference server (GPU, CUDA 12) ─────────────
+  # Start:  ./docuai.sh start llamacpp  |  API: http://localhost:8081/v1
+  # Registry: ghcr.io/ggml-org/llama.cpp  Tags: server-cuda | server-cuda13 | server (CPU)
+  # Requires llamacpp-init to finish (model download) before starting.
+  # Override model via .env: LLAMACPP_MODEL (filename only, must be in the volume)
+  svc-llamacpp:
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda
+    pull_policy: if_not_present
+    container_name: docuai_svc_llamacpp
+    restart: unless-stopped
+    depends_on:
+      llamacpp-init:
+        condition: service_completed_successfully
+    ports:
+      - "8081:8080"
+    environment:
+      LLAMACPP_MODEL: ${LLAMACPP_MODEL:-nomic-embed-text-v1.5.Q4_K_M.gguf}
+    volumes:
+      - svc_models_llamacpp:/models
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 30s
     deploy:
       resources:
         reservations:
@@ -509,16 +551,16 @@ services:
             - driver: nvidia
               count: 1
               capabilities: [gpu]
-    # --embedding  enables the /v1/embeddings endpoint
-    # -ngl 99      offloads all layers to GPU
-    # -c 512       context window (granite-embedding uses 512)
+    # --embedding enables /v1/embeddings  |  -ngl 99 → full GPU offload
+    # nomic-embed-text supports 8192 context with mean pooling
     command: >
       --host 0.0.0.0 --port 8080
-      --model /models/granite-embedding-107m-multilingual-f16.gguf
+      --model /models/${LLAMACPP_MODEL:-nomic-embed-text-v1.5.Q4_K_M.gguf}
       --embedding
+      --pooling mean
       -ngl 99
-      -c 512
-    profiles: [llamacpp]
+      -c 8192
+    profiles: [llamacpp, full]
 
   # ── LM Studio — GUI/CLI for running local LLMs ───────────────────────────────
   # LM Studio does not provide an official headless Docker container.

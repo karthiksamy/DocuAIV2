@@ -65,3 +65,23 @@ services:
       resources:
         reservations:
           devices: []
+
+  svc-localai:
+    image: localai/localai:latest-aio-cpu
+    deploy:
+      resources:
+        reservations:
+          devices: []
+
+  svc-llamacpp:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    deploy:
+      resources:
+        reservations:
+          devices: []
+    command: >
+      --host 0.0.0.0 --port 8080
+      --model /models/${LLAMACPP_MODEL:-nomic-embed-text-v1.5.Q4_K_M.gguf}
+      --embedding
+      --pooling mean
+      -c 8192
