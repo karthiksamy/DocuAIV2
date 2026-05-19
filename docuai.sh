@@ -99,10 +99,12 @@ spin_ok()   { kill "$_spin_pid" 2>/dev/null; wait "$_spin_pid" 2>/dev/null; prin
 spin_fail() { kill "$_spin_pid" 2>/dev/null; wait "$_spin_pid" 2>/dev/null; printf "\r  ${CROSS} %s\n" "$1"; }
 
 # ── Ollama mode detection ──────────────────────────────────────────────────────
-# Returns "host"   — host Ollama binary found AND daemon is responsive.
-# Returns "docker" — no host Ollama; use Docker svc-ollama (profile: ollama).
+# Returns "host"   — Ollama HTTP API reachable on localhost:11434 (native install
+#                    or Windows Ollama accessible from WSL2).
+# Returns "docker" — port not reachable; use Docker svc-ollama (profile: ollama).
 detect_ollama_mode() {
-  if command -v ollama &>/dev/null 2>&1 && ollama list &>/dev/null 2>&1; then
+  if curl -sf --connect-timeout 2 --max-time 3 \
+       http://localhost:11434/api/version &>/dev/null 2>&1; then
     echo "host"
   else
     echo "docker"
@@ -177,6 +179,15 @@ show_status() {
   for c in "${core[@]}"; do
     local s h badge
     s=$(container_state "$c"); h=$(container_health "$c")
+    # Special case: if Docker Ollama is absent but host Ollama is reachable,
+    # show it as running (host mode) rather than stopped.
+    if [[ "$c" == "docuai_ollama" && "$s" == "absent" ]]; then
+      if curl -sf --connect-timeout 1 --max-time 2 \
+           http://localhost:11434/api/version &>/dev/null 2>&1; then
+        printf "    %-22s%b\n" "${NAMES[$c]}" "${G}  running ${N}${D}(host install)${N}"
+        continue
+      fi
+    fi
     badge=$(status_badge "$s" "$h")
     printf "    %-22s%b\n" "${NAMES[$c]}" "$badge"
   done
@@ -335,12 +346,12 @@ cmd_start() {
       ;;
     localai)
       echo -e "\n  ${ARROW} Starting ${W}LocalAI service${N}…\n"
-      $COMPOSE up -d svc-localai
+      $COMPOSE --profile localai up -d svc-localai
       echo -e "\n  ${TICK} LocalAI started — OpenAI-compatible API at ${C}http://localhost:8080${N}"
       ;;
     llamacpp)
       echo -e "\n  ${ARROW} Starting ${W}llama.cpp service${N}…\n"
-      $COMPOSE up -d svc-llamacpp
+      $COMPOSE --profile llamacpp up -d svc-llamacpp
       echo -e "\n  ${TICK} llama.cpp server started."
       ;;
     full|*)
@@ -420,9 +431,12 @@ show_urls() {
   echo ""
   echo -e "  ${D}── AI Backends ────────────────────────────────────────${N}"
 
-  # Ollama — port 11434
+  # Ollama — port 11434 (Docker container OR host install)
   if [[ "$(container_state docuai_ollama)" == "running" ]]; then
     echo -e "  ${G}●${N} ${W}Ollama           ${N}  ${C}http://localhost:11434${N}  ${D}(Docker LLM server)${N}"
+  elif curl -sf --connect-timeout 1 --max-time 2 \
+         http://localhost:11434/api/version &>/dev/null 2>&1; then
+    echo -e "  ${G}●${N} ${W}Ollama           ${N}  ${C}http://localhost:11434${N}  ${D}(host installation — Docker skipped)${N}"
   fi
 
   # AnythingLLM — port 3001
@@ -499,17 +513,18 @@ cmd_stop() {
       ;;
     localai)
       echo -e "\n  ${ARROW} Stopping ${W}LocalAI service${N}…\n"
-      $COMPOSE stop svc-localai
+      $COMPOSE --profile localai stop svc-localai
       echo -e "\n  ${TICK} LocalAI service stopped.\n"
       ;;
     llamacpp)
       echo -e "\n  ${ARROW} Stopping ${W}llama.cpp service${N}…\n"
-      $COMPOSE stop svc-llamacpp
+      $COMPOSE --profile llamacpp stop svc-llamacpp
       echo -e "\n  ${TICK} llama.cpp service stopped.\n"
       ;;
     *)
       echo -e "\n  ${ARROW} Stopping all services…\n"
-      $COMPOSE --profile full --profile ollama --profile anythingllm --profile vllm down
+      $COMPOSE --profile full --profile ollama --profile anythingllm --profile vllm \
+               --profile localai --profile llamacpp down
       echo -e "\n  ${TICK} All services stopped.\n"
       ;;
   esac
@@ -535,7 +550,8 @@ cmd_logs() {
                     "ALL (all services)")
     select opt in "${services[@]}"; do
       if [[ "$opt" == "ALL (all services)" ]]; then
-        $COMPOSE --profile full --profile ollama --profile anythingllm --profile vllm logs -f --tail=80
+        $COMPOSE --profile full --profile ollama --profile anythingllm --profile vllm \
+                 --profile localai --profile llamacpp logs -f --tail=80
       elif [[ -n "$opt" ]]; then
         $COMPOSE logs -f --tail=80 "$opt"
       fi

@@ -454,14 +454,14 @@ services:
     profiles: [vllm]
 
   # ── LocalAI — OpenAI-compatible API for local inference ──────────────────────
+  # Start with: ./docuai.sh start localai
   # Access at http://localhost:8080/v1
   # Image variants (pick one based on your GPU):
-  #   localai/localai:latest-cublas-cuda12-core  — CUDA 12 + llama-cpp backend (recommended)
-  #   localai/localai:latest-cublas-cuda11-core  — CUDA 11
-  #   localai/localai:latest-aio-cpu             — CPU only (all backends, no GPU)
-  # The "-core" images include llama-cpp. The plain "-gpu-nvidia-cuda-12" image does NOT.
+  #   localai/localai:latest-aio-gpu-nvidia-cuda-12  — All-in-one CUDA 12 (all backends, recommended)
+  #   localai/localai:latest-aio-cpu                 — All-in-one CPU only (all backends, no GPU)
+  # The "-aio-" images include llama-cpp and all other backends.
   svc-localai:
-    image: localai/localai:latest-cublas-cuda12
+    image: localai/localai:latest-aio-gpu-nvidia-cuda-12
     container_name: docuai_svc_localai
     restart: on-failure
     ports:
@@ -479,8 +479,10 @@ services:
             - driver: nvidia
               count: 1
               capabilities: [gpu]
+    profiles: [localai]
 
   # ── llama.cpp — Lightweight local inference server ───────────────────────────
+  # Start with: ./docuai.sh start llamacpp
   # Fast inference for GGUF models. Access at http://localhost:8081/v1
   # Place a GGUF model in the volume and update command:
   #   command: -m /models/your-model.gguf -c 4096 --host 0.0.0.0 --port 8080 -ngl 99
@@ -512,6 +514,7 @@ services:
       --embedding
       -ngl 99
       -c 512
+    profiles: [llamacpp]
 
   # ── LM Studio — GUI/CLI for running local LLMs ───────────────────────────────
   # LM Studio does not provide an official headless Docker container.
