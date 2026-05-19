@@ -1,10 +1,11 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useQuery, useQueryClient } from 'react-query'
 import {
   Bot, Download, Trash2, CheckCircle2, Loader2, Search,
   Zap, Scale, Brain, Layers, Star, RefreshCw,
   ChevronDown, ChevronUp, Info, X, AlertTriangle,
   HardDrive, Package, Database, Code2, Eye, Cpu, AlertCircle, CheckCircle,
+  Server, Cpu as CpuIcon,
 } from 'lucide-react'
 import { api, settingsApi, vllmApi } from '../services/api'
 import { useAuthStore } from '../store/authStore'
@@ -41,7 +42,148 @@ interface PullState {
   }
 }
 
-type HubTab = 'ollama' | 'huggingface' | 'installed' | 'vllm'
+type HubTab = 'ollama' | 'huggingface' | 'installed' | 'vllm' | 'localai' | 'llamacpp'
+
+// ─── GGUF catalog types ───────────────────────────────────────────────────────
+interface CatalogEntry {
+  id: string           // filename for llamacpp; model name for localai
+  displayName: string
+  description: string
+  category: 'embedding' | 'fast' | 'balanced' | 'powerful' | 'code'
+  sizeGb: number
+  url: string          // HuggingFace direct download URL
+  contextSize?: number
+  recommended?: boolean
+  embedding?: boolean
+}
+
+const LLAMACPP_CATALOG: CatalogEntry[] = [
+  {
+    id: 'nomic-embed-text-v1.5.Q4_K_M.gguf',
+    displayName: 'Nomic Embed Text v1.5',
+    description: 'Default embedding model — fast, accurate, 8K context. Ideal for DocuAI RAG.',
+    category: 'embedding',
+    sizeGb: 0.074,
+    url: 'https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/main/nomic-embed-text-v1.5.Q4_K_M.gguf',
+    contextSize: 8192,
+    recommended: true,
+    embedding: true,
+  },
+  {
+    id: 'mxbai-embed-large-v1.Q4_K_M.gguf',
+    displayName: 'MxBai Embed Large v1',
+    description: 'High-accuracy 335M embedding model from Mixedbread AI. Strong retrieval quality.',
+    category: 'embedding',
+    sizeGb: 0.34,
+    url: 'https://huggingface.co/ChristianAzinn/mxbai-embed-large-v1-gguf/resolve/main/mxbai-embed-large-v1.Q4_K_M.gguf',
+    contextSize: 512,
+    embedding: true,
+  },
+  {
+    id: 'all-MiniLM-L6-v2.Q4_K_M.gguf',
+    displayName: 'All-MiniLM-L6-v2',
+    description: 'Tiny 22 MB embedding model — ideal for very low-memory setups. 384-dim.',
+    category: 'embedding',
+    sizeGb: 0.022,
+    url: 'https://huggingface.co/leliuga/all-MiniLM-L6-v2-GGUF/resolve/main/all-MiniLM-L6-v2.Q4_K_M.gguf',
+    contextSize: 512,
+    embedding: true,
+  },
+  {
+    id: 'Llama-3.2-1B-Instruct-Q4_K_M.gguf',
+    displayName: 'Llama 3.2 · 1B Instruct',
+    description: 'Tiny 1B chat model from Meta. Runs on any hardware with minimal RAM.',
+    category: 'fast',
+    sizeGb: 0.77,
+    url: 'https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf',
+    contextSize: 8192,
+  },
+  {
+    id: 'Phi-3.5-mini-instruct-Q4_K_M.gguf',
+    displayName: 'Phi-3.5 Mini Instruct',
+    description: "Microsoft's 3.8B model with 128K context. Excellent reasoning for its size.",
+    category: 'fast',
+    sizeGb: 2.2,
+    url: 'https://huggingface.co/bartowski/Phi-3.5-mini-instruct-GGUF/resolve/main/Phi-3.5-mini-instruct-Q4_K_M.gguf',
+    contextSize: 128000,
+  },
+  {
+    id: 'Mistral-7B-Instruct-v0.3-Q4_K_M.gguf',
+    displayName: 'Mistral 7B Instruct v0.3',
+    description: 'Balanced 7B instruction model with 32K context. Great for RAG and chat.',
+    category: 'balanced',
+    sizeGb: 4.1,
+    url: 'https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF/resolve/main/Mistral-7B-Instruct-v0.3-Q4_K_M.gguf',
+    contextSize: 32768,
+  },
+]
+
+const LOCALAI_CATALOG: CatalogEntry[] = [
+  {
+    id: 'nomic-embed-text',
+    displayName: 'Nomic Embed Text v1.5',
+    description: 'Fast and accurate embedding model. Perfect for semantic search with LocalAI.',
+    category: 'embedding',
+    sizeGb: 0.074,
+    url: 'https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/main/nomic-embed-text-v1.5.Q4_K_M.gguf',
+    contextSize: 8192,
+    recommended: true,
+    embedding: true,
+  },
+  {
+    id: 'mxbai-embed-large',
+    displayName: 'MxBai Embed Large v1',
+    description: 'High-accuracy 335M embedding model from Mixedbread AI.',
+    category: 'embedding',
+    sizeGb: 0.34,
+    url: 'https://huggingface.co/ChristianAzinn/mxbai-embed-large-v1-gguf/resolve/main/mxbai-embed-large-v1.Q4_K_M.gguf',
+    contextSize: 512,
+    embedding: true,
+  },
+  {
+    id: 'llama-3.2-1b-instruct',
+    displayName: 'Llama 3.2 · 1B Instruct',
+    description: 'Tiny Meta chat model. Minimal VRAM, fast responses via LocalAI.',
+    category: 'fast',
+    sizeGb: 0.77,
+    url: 'https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf',
+    contextSize: 8192,
+  },
+  {
+    id: 'phi-3.5-mini-instruct',
+    displayName: 'Phi-3.5 Mini Instruct',
+    description: "Microsoft's compact 3.8B model. 128K context. Fast via LocalAI GPU.",
+    category: 'fast',
+    sizeGb: 2.2,
+    url: 'https://huggingface.co/bartowski/Phi-3.5-mini-instruct-GGUF/resolve/main/Phi-3.5-mini-instruct-Q4_K_M.gguf',
+    contextSize: 128000,
+  },
+  {
+    id: 'mistral-7b-instruct',
+    displayName: 'Mistral 7B Instruct v0.3',
+    description: 'Balanced 7B model. Excellent instruction following and RAG performance.',
+    category: 'balanced',
+    sizeGb: 4.1,
+    url: 'https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF/resolve/main/Mistral-7B-Instruct-v0.3-Q4_K_M.gguf',
+    contextSize: 32768,
+  },
+  {
+    id: 'deepseek-r1-7b',
+    displayName: 'DeepSeek R1 · 7B Distill',
+    description: 'Reasoning-focused 7B model distilled from R1. Strong for document analysis.',
+    category: 'powerful',
+    sizeGb: 4.7,
+    url: 'https://huggingface.co/bartowski/DeepSeek-R1-Distill-Qwen-7B-GGUF/resolve/main/DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf',
+    contextSize: 131072,
+  },
+]
+
+interface GgufInstallState {
+  status: 'idle' | 'downloading' | 'done' | 'error'
+  progress: number
+  error?: string
+  taskId?: string
+}
 
 // ─── Backend display metadata ─────────────────────────────────────────────────
 const BACKEND_DISPLAY: Record<string, { label: string; color: string }> = {
@@ -135,6 +277,22 @@ const HUB_CONFIG: Record<HubTab, {
     accent: 'rgba(99,102,241,0.12)',
     description: 'High-throughput GPU inference using HuggingFace models via the vLLM OpenAI-compatible API.',
     badge: 'GPU',
+  },
+  localai: {
+    label: 'LocalAI',
+    icon: Server,
+    color: '#f59e0b',
+    accent: 'rgba(245,158,11,0.12)',
+    description: 'Install GGUF models into the LocalAI server. LocalAI serves them via an OpenAI-compatible API.',
+    badge: 'port 8080',
+  },
+  llamacpp: {
+    label: 'llama.cpp',
+    icon: CpuIcon,
+    color: '#fb923c',
+    accent: 'rgba(251,146,60,0.12)',
+    description: 'Install GGUF models for the llama.cpp server — lightweight, GPU-accelerated embedding and chat.',
+    badge: 'port 8081',
   },
 }
 
@@ -488,6 +646,189 @@ function FamilyCard({
   )
 }
 
+// ─── GGUF Install Card ────────────────────────────────────────────────────────
+function GgufInstallCard({
+  entry,
+  installed,
+  state,
+  onInstall,
+  hubColor,
+}: {
+  entry: CatalogEntry
+  installed: boolean
+  state?: GgufInstallState
+  onInstall: (entry: CatalogEntry) => void
+  hubColor: string
+}) {
+  const catMeta = CATEGORY_META[entry.category] || CATEGORY_META.other
+  const CatIcon = catMeta.icon
+  const isDownloading = state?.status === 'downloading'
+  const isDone = state?.status === 'done' || installed
+
+  return (
+    <div className="rounded-xl p-4 border transition-all"
+      style={{
+        background: 'var(--bg-elevated)',
+        borderColor: isDone ? 'rgba(52,211,153,0.25)' : 'var(--border)',
+      }}>
+      <div className="flex items-start gap-3">
+        <div className="w-9 h-9 rounded-xl flex items-center justify-center flex-shrink-0 mt-0.5"
+          style={{ background: `${catMeta.color}18` }}>
+          <CatIcon size={17} style={{ color: catMeta.color }} />
+        </div>
+
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="font-semibold text-sm" style={{ color: 'var(--text-primary)' }}>
+              {entry.displayName}
+            </span>
+            <CategoryBadge category={entry.category} />
+            {entry.recommended && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium"
+                style={{ background: 'rgba(124,106,245,0.12)', color: 'var(--accent)' }}>
+                <Star size={9} /> Recommended
+              </span>
+            )}
+            {isDone && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium"
+                style={{ background: 'rgba(52,211,153,0.12)', color: 'var(--success)' }}>
+                <CheckCircle2 size={9} /> Installed
+              </span>
+            )}
+          </div>
+          <p className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>{entry.description}</p>
+          <div className="flex flex-wrap gap-1 mt-2">
+            {entry.contextSize && (
+              <span className="text-xs px-1.5 py-0.5 rounded"
+                style={{ background: 'var(--bg-overlay)', color: 'var(--text-muted)', border: '1px solid var(--border)' }}>
+                {entry.contextSize >= 1000 ? `${Math.round(entry.contextSize / 1000)}K ctx` : `${entry.contextSize} ctx`}
+              </span>
+            )}
+            <span className="text-xs px-1.5 py-0.5 rounded font-mono"
+              style={{ background: 'var(--bg-overlay)', color: 'var(--text-muted)', border: '1px solid var(--border)' }}>
+              {entry.id}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex flex-col items-end gap-1.5 flex-shrink-0">
+          <span className="text-xs px-2 py-1 rounded-lg"
+            style={{ background: 'var(--bg-overlay)', color: 'var(--text-muted)' }}>
+            {formatSize(entry.sizeGb)}
+          </span>
+          {!isDone && !isDownloading && (
+            <button onClick={() => onInstall(entry)}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium"
+              style={{ background: hubColor, color: '#000', opacity: 0.9 }}>
+              <Download size={12} /> Install
+            </button>
+          )}
+          {isDownloading && (
+            <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs"
+              style={{ background: 'var(--bg-overlay)', color: 'var(--text-muted)' }}>
+              <Loader2 size={12} className="animate-spin" /> Installing…
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Progress bar */}
+      {isDownloading && state && (
+        <div className="mt-3 space-y-1">
+          <div className="flex items-center justify-between text-xs" style={{ color: 'var(--text-muted)' }}>
+            <span>Downloading…</span>
+            <span>{state.progress > 0 ? `${state.progress}%` : ''}</span>
+          </div>
+          <div className="h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--bg-overlay)' }}>
+            <div
+              className="h-full rounded-full transition-all duration-500"
+              style={{
+                width: `${Math.max(state.progress, 3)}%`,
+                background: hubColor,
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      {state?.status === 'error' && (
+        <p className="text-xs mt-2" style={{ color: 'var(--danger)' }}>
+          <AlertTriangle size={10} className="inline mr-1" />{state.error}
+        </p>
+      )}
+    </div>
+  )
+}
+
+// ─── GGUF Hub Panel ───────────────────────────────────────────────────────────
+function GgufHubPanel({
+  backend,
+  catalog,
+  installedIds,
+  installStates,
+  onInstall,
+  hubColor,
+}: {
+  backend: 'llamacpp' | 'localai'
+  catalog: CatalogEntry[]
+  installedIds: string[]
+  installStates: Record<string, GgufInstallState>
+  onInstall: (entry: CatalogEntry) => void
+  hubColor: string
+}) {
+  const installedSet = new Set(installedIds)
+  const embedding = catalog.filter(e => e.embedding)
+  const chat = catalog.filter(e => !e.embedding)
+
+  const section = (title: string, entries: CatalogEntry[]) => (
+    <div>
+      <p className="text-xs font-semibold uppercase tracking-widest mb-3"
+        style={{ color: 'var(--text-muted)' }}>{title}</p>
+      <div className="space-y-3">
+        {entries.map(entry => (
+          <GgufInstallCard
+            key={entry.id}
+            entry={entry}
+            installed={installedSet.has(entry.id)}
+            state={installStates[entry.id]}
+            onInstall={onInstall}
+            hubColor={hubColor}
+          />
+        ))}
+      </div>
+    </div>
+  )
+
+  return (
+    <div className="space-y-6">
+      {embedding.length > 0 && section('Embedding Models', embedding)}
+      {chat.length > 0 && section('Chat Models', chat)}
+
+      {/* Usage note */}
+      <div className="rounded-xl p-4 text-xs space-y-1"
+        style={{ background: 'var(--bg-overlay)', border: '1px solid var(--border-subtle)', color: 'var(--text-muted)' }}>
+        <p className="font-semibold mb-2" style={{ color: 'var(--text-secondary)' }}>
+          <Info size={12} className="inline mr-1.5" />
+          After installing
+        </p>
+        {backend === 'llamacpp' ? (
+          <ul className="space-y-1 list-disc list-inside">
+            <li>The llama.cpp container detects the new file and starts automatically.</li>
+            <li>Go to <strong style={{ color: 'var(--text-secondary)' }}>Admin → AI Backends → llama.cpp</strong> and click <em>Fetch models</em> to register it.</li>
+            <li>Set it as your embedding or chat model in the Runtime config above.</li>
+          </ul>
+        ) : (
+          <ul className="space-y-1 list-disc list-inside">
+            <li>LocalAI downloads the model and registers it automatically.</li>
+            <li>Go to <strong style={{ color: 'var(--text-secondary)' }}>Admin → AI Backends → LocalAI</strong> and click <em>Fetch models</em> to confirm.</li>
+            <li>Set it as your embedding or chat model in the Runtime config above.</li>
+          </ul>
+        )}
+      </div>
+    </div>
+  )
+}
+
 // ─── Custom Pull Modal ────────────────────────────────────────────────────────
 function CustomPullModal({ onPull, onClose }: { onPull: (name: string) => void; onClose: () => void; activeHub: HubTab }) {
   const [value, setValue] = useState('')
@@ -661,6 +1002,9 @@ export default function ModelsPage() {
   const [savingModelConfig, setSavingModelConfig] = useState(false)
   const [vllmStatus, setVllmStatus] = useState<{ running: boolean; models: string[]; host: string; error?: string } | null>(null)
   const [checkingVllm, setCheckingVllm] = useState(false)
+  // GGUF install state (llamacpp + localai)
+  const [ggufInstallStates, setGgufInstallStates] = useState<Record<string, GgufInstallState>>({})
+  const ggufPollRefs = useRef<Record<string, number>>({})
   const user = useAuthStore(s => s.user)
   const token = useAuthStore(s => s.accessToken)
   const { settings, setSettings } = useSettingsStore()
@@ -679,6 +1023,15 @@ export default function ModelsPage() {
     useQuery(['models-hub', 'huggingface', debouncedSearch], () =>
       api.get(`/models/hub/huggingface?query=${encodeURIComponent(debouncedSearch)}&limit=100`).then(r => r.data.models as ModelMeta[]),
       { keepPreviousData: true })
+
+  // Model status for llamacpp / localai
+  const { data: ggufStatus, refetch: refetchGgufStatus } = useQuery(
+    ['gguf-model-status'],
+    () => settingsApi.getModelStatus().then((r: { data: { llamacpp: { installed_files: string[] }; localai: { models: string[] } } }) => r.data),
+    { staleTime: 10000, retry: false }
+  )
+  const llamacppInstalledFiles: string[] = ggufStatus?.llamacpp?.installed_files ?? []
+  const localaiInstalledModels: string[] = ggufStatus?.localai?.models ?? []
 
   const installedList = installed as ModelMeta[]
   const installedNames = new Set(installedList.map(m => m.name))
@@ -809,14 +1162,63 @@ export default function ModelsPage() {
     } catch { /* keep current */ }
   }
 
+  // ── GGUF install handler (llamacpp + localai) ────────────────────────────────
+  const handleGgufInstall = async (entry: CatalogEntry, backend: 'llamacpp' | 'localai') => {
+    const key = `${backend}:${entry.id}`
+    const upd = (s: GgufInstallState) =>
+      setGgufInstallStates((prev: Record<string, GgufInstallState>) => ({ ...prev, [key]: s }))
+
+    upd({ status: 'downloading', progress: 0 })
+
+    try {
+      const res = await settingsApi.installModel({
+        backend,
+        model: entry.id,
+        url: entry.url,
+        embedding: entry.embedding ?? false,
+      })
+      const taskId: string = res.data.task_id
+
+      // Poll every 2s until done or error
+      const poll = window.setInterval(async () => {
+        try {
+          const job = await settingsApi.getInstallJob(taskId)
+          const { status, progress, error } = job.data
+          if (status === 'done') {
+            window.clearInterval(poll)
+            delete ggufPollRefs.current[key]
+            upd({ status: 'done', progress: 100 })
+            toast.success(`${entry.displayName} installed!`)
+            refetchGgufStatus()
+          } else if (status === 'error') {
+            window.clearInterval(poll)
+            delete ggufPollRefs.current[key]
+            upd({ status: 'error', progress: 0, error })
+            toast.error(`Install failed: ${error}`)
+          } else {
+            upd({ status: 'downloading', progress: progress ?? 0 })
+          }
+        } catch (_) { /* transient */ }
+      }, 2000)
+
+      ggufPollRefs.current[key] = poll
+    } catch (err: any) {
+      upd({ status: 'error', progress: 0, error: err?.response?.data?.detail || err.message })
+      toast.error(`Failed to start install: ${entry.displayName}`)
+    }
+  }
+
   const sourceMap: Record<HubTab, ModelMeta[]> = {
     ollama: markInstalled(ollamaModels).filter(m => !m.installed),
     huggingface: markInstalled(hfModels).filter(m => !m.installed),
     installed: installedList,
     vllm: [],
+    localai: [],
+    llamacpp: [],
   }
 
-  const activeModels: ModelMeta[] = activeHub === 'vllm' ? [] : sourceMap[activeHub as Exclude<HubTab, 'vllm'>]
+  const isGgufTab = activeHub === 'localai' || activeHub === 'llamacpp'
+  const activeModels: ModelMeta[] = (activeHub === 'vllm' || isGgufTab) ? [] : sourceMap[activeHub as Exclude<HubTab, 'vllm' | 'localai' | 'llamacpp'>]
   const filtered = activeModels.filter((m: ModelMeta) => {
     const matchCat = categoryFilter === 'all' || m.category === categoryFilter
     const q = search.toLowerCase()
@@ -829,7 +1231,7 @@ export default function ModelsPage() {
 
   const isLoading = activeHub === 'ollama' ? loadingOllama
     : activeHub === 'huggingface' ? loadingHF
-    : activeHub === 'vllm' ? false
+    : (activeHub === 'vllm' || isGgufTab) ? false
     : loadingInstalled
 
   const handlePull = async (modelName: string) => {
@@ -1286,28 +1688,34 @@ export default function ModelsPage() {
       </div>
 
       {/* Hub Tabs */}
-      <div className="flex gap-1 p-1 rounded-xl" style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)' }}>
+      <div className="flex gap-1 p-1 rounded-xl flex-wrap" style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)' }}>
         {(Object.entries(HUB_CONFIG) as [HubTab, typeof HUB_CONFIG[HubTab]][]).map(([key, cfg]) => {
           const Icon = cfg.icon
-          const count = key === 'vllm' ? null : sourceMap[key as Exclude<HubTab, 'vllm'>].length
+          const isGguf = key === 'localai' || key === 'llamacpp'
+          const isStatic = key === 'vllm' || isGguf
+          const count = isStatic ? null : sourceMap[key as 'ollama' | 'huggingface' | 'installed'].length
+          const badge = isGguf
+            ? (key === 'llamacpp' ? llamacppInstalledFiles.length : localaiInstalledModels.length)
+            : count
           const isActive = activeHub === key
           return (
             <button
               key={key}
               onClick={() => { setActiveHub(key); setCategoryFilter('all'); setSearch('') }}
-              className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium transition-all"
+              className="flex-1 flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg text-sm font-medium transition-all min-w-[80px]"
               style={isActive
                 ? { background: cfg.accent, color: cfg.color, border: `1px solid ${cfg.color}40` }
                 : { color: 'var(--text-muted)' }}
             >
-              <Icon size={15} />
-              <span>{cfg.label}</span>
+              <Icon size={14} />
+              <span className="hidden sm:inline">{cfg.label}</span>
+              <span className="sm:hidden">{cfg.label.split(' ')[0]}</span>
               <span className="text-xs px-1.5 py-0.5 rounded-md"
                 style={{
                   background: isActive ? `${cfg.color}20` : 'var(--bg-overlay)',
                   color: isActive ? cfg.color : 'var(--text-muted)',
                 }}>
-                {count !== null ? count : 'GPU'}
+                {badge !== null ? badge : 'GPU'}
               </span>
             </button>
           )
@@ -1450,10 +1858,48 @@ export default function ModelsPage() {
         </div>
       )}
 
-      {/* Installed strip (shown on non-installed tabs) */}
-      {activeHub !== 'installed' && activeHub !== 'vllm' && installedList.length > 0 && (
+      {/* LocalAI Hub Panel */}
+      {activeHub === 'localai' && (
+        <GgufHubPanel
+          backend="localai"
+          catalog={LOCALAI_CATALOG}
+          installedIds={localaiInstalledModels}
+          installStates={(() => {
+            const out: Record<string, GgufInstallState> = {}
+            for (const e of LOCALAI_CATALOG) {
+              const s = ggufInstallStates[`localai:${e.id}`]
+              if (s) out[e.id] = s
+            }
+            return out
+          })()}
+          onInstall={e => handleGgufInstall(e, 'localai')}
+          hubColor={HUB_CONFIG.localai.color}
+        />
+      )}
+
+      {/* llama.cpp Hub Panel */}
+      {activeHub === 'llamacpp' && (
+        <GgufHubPanel
+          backend="llamacpp"
+          catalog={LLAMACPP_CATALOG}
+          installedIds={llamacppInstalledFiles}
+          installStates={(() => {
+            const out: Record<string, GgufInstallState> = {}
+            for (const e of LLAMACPP_CATALOG) {
+              const s = ggufInstallStates[`llamacpp:${e.id}`]
+              if (s) out[e.id] = s
+            }
+            return out
+          })()}
+          onInstall={e => handleGgufInstall(e, 'llamacpp')}
+          hubColor={HUB_CONFIG.llamacpp.color}
+        />
+      )}
+
+      {/* Installed strip (shown on Ollama / HuggingFace tabs only) */}
+      {activeHub !== 'installed' && activeHub !== 'vllm' && !isGgufTab && installedList.length > 0 && (
         <div className="rounded-xl p-4 border" style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border)' }}>
-          <p className="text-xs font-semibold mb-2" style={{ color: 'var(--text-muted)' }}>INSTALLED</p>
+          <p className="text-xs font-semibold mb-2" style={{ color: 'var(--text-muted)' }}>INSTALLED (Ollama)</p>
           <div className="flex flex-wrap gap-2">
             {installedList.map(m => (
               <div key={m.name} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg"
@@ -1467,8 +1913,8 @@ export default function ModelsPage() {
         </div>
       )}
 
-      {/* Filters + Model grid — hidden on vLLM tab */}
-      {activeHub !== 'vllm' && (
+      {/* Filters + Model grid — hidden on vLLM and GGUF tabs */}
+      {activeHub !== 'vllm' && !isGgufTab && (
         <>
           <div className="flex flex-wrap gap-3">
             <div className="relative flex-1 min-w-48">

@@ -980,6 +980,109 @@ function ModelSelect({
   )
 }
 
+// ─── InstallModelCard — on-demand model download for llamacpp ────────────────
+function InstallModelCard({ backend, color }: { backend: 'llamacpp'; color: string }) {
+  const [installed, setInstalled] = useState<boolean | null>(null)
+  const [progress, setProgress] = useState(0)
+  const [status, setStatus] = useState<'idle' | 'downloading' | 'done' | 'error'>('idle')
+  const [errMsg, setErrMsg] = useState('')
+  const pollRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    settingsApi.getModelStatus().then((r: any) => {
+      setInstalled(r.data[backend]?.installed ?? false)
+    }).catch(() => setInstalled(false))
+    return () => { if (pollRef.current) clearInterval(pollRef.current) }
+  }, [backend])
+
+  const startInstall = async () => {
+    setStatus('downloading')
+    setProgress(0)
+    setErrMsg('')
+    try {
+      const res = await settingsApi.installModel({ backend })
+      const tid = res.data.task_id
+      pollRef.current = window.setInterval(async () => {
+        try {
+          const r = await settingsApi.getInstallJob(tid)
+          const job = r.data
+          if (job.status === 'done') {
+            clearInterval(pollRef.current!)
+            setStatus('done')
+            setProgress(100)
+            setInstalled(true)
+          } else if (job.status === 'error') {
+            clearInterval(pollRef.current!)
+            setStatus('error')
+            setErrMsg(job.error || 'Download failed')
+          } else {
+            setProgress(job.progress ?? 0)
+          }
+        } catch (_) { /* keep polling */ }
+      }, 2000)
+    } catch (e: any) {
+      setStatus('error')
+      setErrMsg(e?.response?.data?.detail || 'Failed to start install')
+    }
+  }
+
+  const modelName = backend === 'llamacpp' ? 'nomic-embed-text-v1.5 (Q4_K_M, ~74 MB)' : ''
+  const isLoading = installed === null
+
+  return (
+    <div className="rounded-lg p-3 mt-3"
+      style={{ background: `${color}10`, border: `1px solid ${color}30` }}>
+      <div className="flex items-center justify-between gap-3 flex-wrap">
+        <div className="min-w-0">
+          <p className="text-xs font-semibold mb-0.5" style={{ color }}>
+            {isLoading ? 'Checking model…' : installed ? 'Model installed' : 'No model installed'}
+          </p>
+          <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+            {installed ? modelName : `Default: ${modelName}`}
+          </p>
+        </div>
+        {!installed && status !== 'done' && (
+          <button
+            onClick={startInstall}
+            disabled={status === 'downloading' || isLoading}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold flex-shrink-0"
+            style={{
+              background: color, color: '#fff',
+              opacity: (status === 'downloading' || isLoading) ? 0.6 : 1,
+              cursor: (status === 'downloading' || isLoading) ? 'not-allowed' : 'pointer',
+            }}
+          >
+            <Download size={12} />
+            {status === 'downloading' ? 'Downloading…' : 'Install Model'}
+          </button>
+        )}
+        {(installed || status === 'done') && (
+          <span className="flex items-center gap-1 text-xs font-semibold flex-shrink-0"
+            style={{ color: 'var(--success, #22c55e)' }}>
+            <CheckCircle size={14} /> Installed
+          </span>
+        )}
+      </div>
+      {status === 'downloading' && (
+        <div className="mt-2">
+          <div className="flex justify-between text-xs mb-1" style={{ color: 'var(--text-muted)' }}>
+            <span>Downloading…</span><span>{progress}%</span>
+          </div>
+          <div className="w-full rounded-full h-1.5" style={{ background: 'var(--border)' }}>
+            <div className="h-1.5 rounded-full transition-all"
+              style={{ width: `${progress}%`, background: color }} />
+          </div>
+        </div>
+      )}
+      {status === 'error' && (
+        <p className="text-xs mt-2" style={{ color: 'var(--danger)' }}>
+          <AlertCircle size={11} className="inline mr-1" />{errMsg}
+        </p>
+      )}
+    </div>
+  )
+}
+
 function AiBackendsPanel() {
   const { settings, setSettings, loaded } = useSettingsStore()
   const token = useAuthStore(s => s.accessToken)
@@ -1984,7 +2087,19 @@ function AiBackendsPanel() {
           <p className="text-xs mb-2" style={{ color: 'var(--text-muted)' }}>
             OpenAI-compatible Docker service. Enter the base host URL without the /v1 path (e.g., <span style={{ fontFamily: 'monospace' }}>http://localhost:8080</span>).
           </p>
-          <div className="grid gap-4 md:grid-cols-2">
+          <div className="rounded-lg p-3 flex items-start gap-2"
+            style={{ background: '#0ea5e910', border: '1px solid #0ea5e930' }}>
+            <Download size={14} style={{ color: '#0ea5e9', marginTop: 1, flexShrink: 0 }} />
+            <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+              LocalAI manages its own models. Once the service is running, open{' '}
+              <a href="http://localhost:8080" target="_blank" rel="noreferrer"
+                style={{ color: '#0ea5e9' }}>localhost:8080</a>{' '}
+              and use the LocalAI web UI or call{' '}
+              <code style={{ fontFamily: 'monospace' }}>POST /models/apply</code>{' '}
+              to install models from the gallery.
+            </p>
+          </div>
+          <div className="grid gap-4 md:grid-cols-2 mt-3">
             <div>
               <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>Host URL</label>
               <input value={form.localai_host} onChange={e => setForm(f => ({ ...f, localai_host: e.target.value }))}
@@ -2080,7 +2195,8 @@ function AiBackendsPanel() {
           <p className="text-xs mb-2" style={{ color: 'var(--text-muted)' }}>
             Lightweight OpenAI-compatible server. Enter the host URL <strong>without</strong> the <code>/v1</code> path (e.g., <span style={{ fontFamily: 'monospace' }}>http://127.0.0.1:8080</span>).
           </p>
-          <div className="grid gap-4 md:grid-cols-2">
+          <InstallModelCard backend="llamacpp" color="#ea580c" />
+          <div className="grid gap-4 md:grid-cols-2 mt-3">
             <div className="md:col-span-2">
               <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>Host URL</label>
               <input value={form.llamacpp_host} onChange={e => setForm(f => ({ ...f, llamacpp_host: e.target.value }))}

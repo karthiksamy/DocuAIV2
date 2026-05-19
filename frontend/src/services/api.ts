@@ -435,6 +435,10 @@ export const settingsApi = {
   detectOllama: () => api.post('/settings/detect-ollama'),
   fetchModels: (payload: { url: string; backend: string; api_key?: string }) =>
     api.post('/settings/fetch-models', payload),
+  getModelStatus: () => api.get('/settings/model-status'),
+  installModel: (payload: { backend: string; model?: string; url?: string; embedding?: boolean }) =>
+    api.post('/settings/install-model', payload),
+  getInstallJob: (taskId: string) => api.get(`/settings/install-model/${taskId}`),
   uploadLogo: (file: File) => {
     const fd = new FormData()
     fd.append('file', file)

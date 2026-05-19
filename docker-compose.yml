@@ -219,7 +219,13 @@ services:
       <<: *app-env
       REDIS_URL: redis://redis:6379
       NVIDIA_VISIBLE_DEVICES: all
-    volumes: *app-volumes
+    volumes:
+      - ./backend:/app
+      - ./data/uploads:/app/uploads
+      - ./data/huggingface:/app/models/huggingface
+      - ./data/models:/models
+      # Shared with svc-llamacpp so the backend can download GGUF models directly
+      - svc_models_llamacpp:/llamacpp-models
     deploy:
       resources:
         reservations:
@@ -492,57 +498,22 @@ services:
               capabilities: [gpu]
     profiles: [localai, full]
 
-  # ── llama.cpp model downloader ────────────────────────────────────────────────
-  # One-shot init: downloads the embedding GGUF model if not already present,
-  # then exits. svc-llamacpp waits for this to complete before starting.
-  # Override model via .env:  LLAMACPP_MODEL / LLAMACPP_MODEL_URL
-  llamacpp-init:
-    image: alpine:latest
-    pull_policy: if_not_present
-    container_name: docuai_llamacpp_init
-    restart: "no"
-    volumes:
-      - svc_models_llamacpp:/models
-    environment:
-      LLAMACPP_MODEL: ${LLAMACPP_MODEL:-nomic-embed-text-v1.5.Q4_K_M.gguf}
-      LLAMACPP_MODEL_URL: ${LLAMACPP_MODEL_URL:-https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/main/nomic-embed-text-v1.5.Q4_K_M.gguf}
-    entrypoint: ["/bin/sh", "-c"]
-    command: |
-      if [ -f "/models/$$LLAMACPP_MODEL" ]; then
-        printf "==> llama.cpp model present: %s\n" "$$LLAMACPP_MODEL"
-      else
-        printf "==> Downloading %s ...\n" "$$LLAMACPP_MODEL"
-        wget -q -O "/models/$$LLAMACPP_MODEL" "$$LLAMACPP_MODEL_URL" \
-          && printf "==> Done.\n" \
-          || { printf "==> Download failed.\n"; rm -f "/models/$$LLAMACPP_MODEL"; exit 1; }
-      fi
-    profiles: [llamacpp, full]
-
   # ── llama.cpp — Lightweight GGUF inference server (GPU, CUDA 12) ─────────────
   # Start:  ./docuai.sh start llamacpp  |  API: http://localhost:8081/v1
-  # Registry: ghcr.io/ggml-org/llama.cpp  Tags: server-cuda | server-cuda13 | server (CPU)
-  # Requires llamacpp-init to finish (model download) before starting.
-  # Override model via .env: LLAMACPP_MODEL (filename only, must be in the volume)
+  # Model is NOT downloaded automatically. Install it from Admin → AI Backends → llama.cpp.
+  # After install the container detects the file and starts the server automatically.
+  # Override model via .env: LLAMACPP_MODEL (filename), default: nomic-embed-text-v1.5.Q4_K_M.gguf
   svc-llamacpp:
     image: ghcr.io/ggml-org/llama.cpp:server-cuda
     pull_policy: if_not_present
     container_name: docuai_svc_llamacpp
     restart: unless-stopped
-    depends_on:
-      llamacpp-init:
-        condition: service_completed_successfully
     ports:
       - "8081:8080"
     environment:
       LLAMACPP_MODEL: ${LLAMACPP_MODEL:-nomic-embed-text-v1.5.Q4_K_M.gguf}
     volumes:
       - svc_models_llamacpp:/models
-    healthcheck:
-      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health || exit 1"]
-      interval: 15s
-      timeout: 5s
-      retries: 8
-      start_period: 30s
     deploy:
       resources:
         reservations:
@@ -550,15 +521,25 @@ services:
             - driver: nvidia
               count: 1
               capabilities: [gpu]
-    # --embedding enables /v1/embeddings  |  -ngl 99 → full GPU offload
-    # nomic-embed-text supports 8192 context with mean pooling
-    command: >
-      --host 0.0.0.0 --port 8080
-      --model /models/${LLAMACPP_MODEL:-nomic-embed-text-v1.5.Q4_K_M.gguf}
-      --embedding
-      --pooling mean
-      -ngl 99
-      -c 8192
+    # Wait-loop: sleeps until model file appears (downloaded via Admin panel),
+    # then launches llama-server in-place (exec replaces the shell).
+    # On server crash → container restarts → model already present → server relaunches.
+    entrypoint: ["/bin/sh", "-c"]
+    command: |
+      MODEL=/models/$$LLAMACPP_MODEL
+      while [ ! -f "$$MODEL" ]; do
+        echo "==> Model not found: $$MODEL"
+        echo "    Go to Admin -> AI Backends -> llama.cpp and click Install Model."
+        sleep 30
+      done
+      echo "==> Model found. Starting llama-server..."
+      exec /llama-server \
+        --host 0.0.0.0 --port 8080 \
+        --model "$$MODEL" \
+        --embedding \
+        --pooling mean \
+        -ngl 99 \
+        -c 8192
     profiles: [llamacpp, full]
 
   # ── LM Studio — GUI/CLI for running local LLMs ───────────────────────────────

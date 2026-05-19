@@ -1,5 +1,6 @@
 import os
 import uuid
+import asyncio
 from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -595,6 +596,184 @@ async def detect_ollama(
         "detected": reachable[0]["url"] if reachable else None,
         "results": results,
     }
+
+
+# ── Model installation ────────────────────────────────────────────────────────
+# In-memory job store (survives the request, lost on backend restart which is fine
+# because downloads only take minutes and the file persists on the volume).
+_install_jobs: dict[str, dict] = {}
+
+_LLAMACPP_MODELS_PATH = "/llamacpp-models"
+_LLAMACPP_DEFAULT_MODEL = "nomic-embed-text-v1.5.Q4_K_M.gguf"
+_LLAMACPP_DEFAULT_URL = (
+    "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF"
+    "/resolve/main/nomic-embed-text-v1.5.Q4_K_M.gguf"
+)
+# Internal Docker service URL for LocalAI (backend-to-svc-localai)
+_LOCALAI_INTERNAL_URL = os.environ.get("LOCALAI_INTERNAL_URL", "http://svc-localai:8080")
+
+
+@router.get("/model-status")
+async def get_model_status(_: User = Depends(get_current_user)):
+    """Return which optional backend models are installed on disk / running."""
+    import httpx as _httpx
+
+    # llamacpp: list every .gguf file present in the shared volume
+    llamacpp_files: list[str] = []
+    if os.path.isdir(_LLAMACPP_MODELS_PATH):
+        llamacpp_files = [
+            f for f in os.listdir(_LLAMACPP_MODELS_PATH) if f.endswith(".gguf")
+        ]
+
+    # LocalAI: query its /v1/models endpoint (fast, no GPU needed)
+    localai_models: list[str] = []
+    try:
+        async with _httpx.AsyncClient(timeout=3) as c:
+            r = await c.get(f"{_LOCALAI_INTERNAL_URL}/v1/models")
+            if r.status_code == 200:
+                localai_models = [m["id"] for m in r.json().get("data", [])]
+    except Exception:
+        pass
+
+    return {
+        "llamacpp": {"installed_files": llamacpp_files},
+        "localai": {"models": localai_models},
+    }
+
+
+@router.post("/install-model")
+async def install_model(payload: dict, _: User = Depends(get_current_user)):
+    """
+    Start a background model download for llamacpp or localai.
+    Returns a task_id to poll with GET /install-model/{task_id}.
+    """
+    backend = (payload.get("backend") or "llamacpp").strip()
+    model = (payload.get("model") or "").strip()
+    url = (payload.get("url") or "").strip()
+    task_id = str(uuid.uuid4())
+
+    if backend == "llamacpp":
+        if not model:
+            model = _LLAMACPP_DEFAULT_MODEL
+        if not url:
+            url = _LLAMACPP_DEFAULT_URL
+        _install_jobs[task_id] = {"status": "downloading", "progress": 0, "model": model, "backend": "llamacpp"}
+        asyncio.create_task(_download_llamacpp(task_id, model, url))
+
+    elif backend == "localai":
+        if not model or not url:
+            raise HTTPException(400, "model and url are required for localai install")
+        embedding = bool(payload.get("embedding", False))
+        _install_jobs[task_id] = {"status": "downloading", "progress": 0, "model": model, "backend": "localai"}
+        asyncio.create_task(_install_localai_model(task_id, model, url, embedding))
+
+    else:
+        raise HTTPException(400, f"Unsupported backend: {backend}. Use 'llamacpp' or 'localai'.")
+
+    return {"task_id": task_id, "model": model, "backend": backend}
+
+
+@router.get("/install-model/{task_id}")
+async def get_install_job(task_id: str, _: User = Depends(get_current_user)):
+    job = _install_jobs.get(task_id)
+    if not job:
+        raise HTTPException(404, "Task not found")
+    return job
+
+
+async def _download_llamacpp(task_id: str, model: str, url: str):
+    import httpx as _httpx
+
+    dest = os.path.join(_LLAMACPP_MODELS_PATH, model)
+    try:
+        if os.path.isfile(dest):
+            _install_jobs[task_id] = {"status": "done", "progress": 100, "model": model, "backend": "llamacpp"}
+            return
+
+        os.makedirs(_LLAMACPP_MODELS_PATH, exist_ok=True)
+        async with _httpx.AsyncClient(follow_redirects=True, timeout=None) as c:
+            async with c.stream("GET", url) as r:
+                r.raise_for_status()
+                total = int(r.headers.get("content-length", 0))
+                downloaded = 0
+                with open(dest, "wb") as f:
+                    async for chunk in r.aiter_bytes(1024 * 1024):
+                        f.write(chunk)
+                        downloaded += len(chunk)
+                        if total:
+                            _install_jobs[task_id]["progress"] = int(
+                                100 * downloaded / total
+                            )
+
+        _install_jobs[task_id] = {"status": "done", "progress": 100, "model": model, "backend": "llamacpp"}
+    except Exception as e:
+        _install_jobs[task_id] = {"status": "error", "error": str(e), "model": model, "backend": "llamacpp"}
+        try:
+            os.remove(dest)
+        except OSError:
+            pass
+
+
+async def _install_localai_model(task_id: str, model: str, url: str, embedding: bool = False):
+    """Trigger LocalAI's /models/apply endpoint and poll until done."""
+    import httpx as _httpx
+
+    localai_url = _LOCALAI_INTERNAL_URL
+    try:
+        body: dict = {"url": url, "name": model}
+        if embedding:
+            body["overrides"] = {"embeddings": True}
+
+        async with _httpx.AsyncClient(timeout=30) as c:
+            r = await c.post(f"{localai_url}/models/apply", json=body)
+            r.raise_for_status()
+            job_data = r.json()
+
+        localai_job_id = job_data.get("uuid") or job_data.get("id", "")
+        if not localai_job_id:
+            _install_jobs[task_id] = {
+                "status": "error", "error": "LocalAI did not return a job UUID",
+                "model": model, "backend": "localai",
+            }
+            return
+
+        # Poll LocalAI until the job completes (max 1 hour)
+        for _ in range(1200):
+            await asyncio.sleep(3)
+            try:
+                async with _httpx.AsyncClient(timeout=10) as c:
+                    r = await c.get(f"{localai_url}/models/jobs/{localai_job_id}")
+                    if r.status_code == 200:
+                        job = r.json()
+                        loaded = job.get("loaded", False)
+                        status = str(job.get("status", "")).lower()
+                        if loaded or status in ("succeeded", "done", "success"):
+                            _install_jobs[task_id] = {
+                                "status": "done", "progress": 100,
+                                "model": model, "backend": "localai",
+                            }
+                            return
+                        if "error" in status or "fail" in status:
+                            _install_jobs[task_id] = {
+                                "status": "error", "error": f"LocalAI: {job.get('status')}",
+                                "model": model, "backend": "localai",
+                            }
+                            return
+                        # Slowly increment progress (LocalAI gives no %)
+                        cur = _install_jobs[task_id].get("progress", 0)
+                        _install_jobs[task_id]["progress"] = min(cur + 2, 90)
+            except Exception:
+                pass  # transient, keep polling
+
+        _install_jobs[task_id] = {
+            "status": "error", "error": "Timed out waiting for LocalAI",
+            "model": model, "backend": "localai",
+        }
+    except Exception as e:
+        _install_jobs[task_id] = {
+            "status": "error", "error": str(e),
+            "model": model, "backend": "localai",
+        }
 
 
 @router.post("/fetch-models")
