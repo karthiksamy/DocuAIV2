@@ -596,9 +596,9 @@ services:
       - LOCALAI_BACKEND_ASSETS_PATH=/models/.backends
     volumes:
       - svc_models_localai:/models
-      # Override the AIO GPU embedding config that incorrectly maps text-embedding-ada-002
-      # to DreamShaper (a Stable Diffusion model). Replace with a CPU-compatible config.
-      - ./docker/localai/embeddings-cpu.yaml:/aio/gpu-8g/embeddings.yaml:ro
+      # Suppress the AIO image-gen config that downloads DreamShaper (~4 GB Stable Diffusion
+      # model) which is unneeded for document AI workloads.
+      - ./docker/localai/image-gen-disabled.yaml:/aio/gpu-8g/image-gen.yaml:ro
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:8080/readyz || exit 1"]
       interval: 20s
