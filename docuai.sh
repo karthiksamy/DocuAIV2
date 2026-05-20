@@ -11,6 +11,7 @@
 #          ./docuai.sh start lmstudio      (LM Studio local server)
 #          ./docuai.sh start localai       (LocalAI OpenAI-compatible server)
 #          ./docuai.sh start llamacpp      (llama.cpp — native if installed, else Docker)
+#          ./docuai.sh start ollama-embed  (dedicated embedding Ollama on port 11435)
 #          ./docuai.sh stop
 #          ./docuai.sh stop anythingllm
 #          ./docuai.sh stop vllm
@@ -653,11 +654,17 @@ cmd_start() {
   if [[ "$_ollama_mode" == "host" ]]; then
     echo -e "  ${TICK} Host Ollama detected — using local installation (Docker svc-ollama skipped)"
     set_env_var "OLLAMA_HOST" "http://host.docker.internal:11434"
+    # Host Ollama handles both chat and embedding — no dedicated embed container needed.
+    set_env_var "OLLAMA_EMBED_HOST" ""
     _ollama_p=""
+    _embed_ollama_p=""
   else
     echo -e "  ${ARROW} No host Ollama found — Docker svc-ollama will be used"
     set_env_var "OLLAMA_HOST" "http://svc-ollama:11434"
+    set_env_var "OLLAMA_EMBED_HOST" "http://svc-ollama-embed:11434"
     _ollama_p="--profile ollama"
+    _embed_ollama_p="--profile ollama-embed"
+    echo -e "  ${ARROW} Dedicated embedding Ollama (svc-ollama-embed) will also be started"
   fi
 
   # ── llama.cpp: auto-start (native if built, Docker CPU otherwise) ──────────
@@ -680,18 +687,18 @@ cmd_start() {
     core)
       echo -e "\n  ${ARROW} Starting ${W}core services${N} (db, redis, backend, worker, frontend, nginx)…\n"
       if [[ "$_ollama_mode" == "docker" ]]; then
-        $COMPOSE $_ollama_p up -d db redis svc-ollama backend worker frontend nginx
+        $COMPOSE $_ollama_p $_embed_ollama_p up -d db redis svc-ollama svc-ollama-embed backend worker frontend nginx
       else
         $COMPOSE up -d db redis backend worker frontend nginx
       fi
       ;;
     ocr)
       echo -e "\n  ${ARROW} Starting ${W}core + OCR services${N}…\n"
-      $COMPOSE $_ollama_p --profile ocr up -d
+      $COMPOSE $_ollama_p $_embed_ollama_p --profile ocr up -d
       ;;
     pdf)
       echo -e "\n  ${ARROW} Starting ${W}core + PDF services${N}…\n"
-      $COMPOSE $_ollama_p --profile pdf up -d
+      $COMPOSE $_ollama_p $_embed_ollama_p --profile pdf up -d
       ;;
     anythingllm)
       echo -e "\n  ${ARROW} Starting ${W}AnythingLLM service${N}…\n"
@@ -720,6 +727,30 @@ cmd_start() {
           echo -e "\n  ${CROSS} LM Studio CLI (lms) not found."
           echo -e "  ${D}Install: bash build.sh --lmstudio${N}\n"
       fi
+      return 0
+      ;;
+    ollama-embed)
+      echo -e "\n  ${ARROW} Starting ${W}dedicated embedding Ollama${N} (port 11435)…\n"
+      $COMPOSE --profile ollama-embed up -d svc-ollama-embed
+      set_env_var "OLLAMA_EMBED_HOST" "http://svc-ollama-embed:11434"
+      spin_start "Waiting for embedding Ollama to be ready"
+      local _oe_wait=0
+      until curl -sf --max-time 3 http://localhost:11435/api/version >/dev/null 2>&1 \
+            || (( _oe_wait >= 60 )); do
+        sleep 3; (( _oe_wait += 3 )) || true
+      done
+      if curl -sf --max-time 3 http://localhost:11435/api/version >/dev/null 2>&1; then
+        spin_ok "Embedding Ollama ready"
+        local _embed_model
+        _embed_model=$(grep -E '^EMBEDDING_MODEL=' "$SCRIPT_DIR/.env" 2>/dev/null | cut -d= -f2-)
+        _embed_model="${_embed_model:-nomic-embed-text}"
+        echo -e "  ${ARROW} Pulling embedding model: ${C}${_embed_model}${N}"
+        $_DCMD exec docuai_ollama_embed ollama pull "$_embed_model" || true
+        echo -e "  ${G}●${N} ${W}Ollama Embed     ${N}  ${C}http://localhost:11435${N}  ${D}(dedicated embedding)${N}"
+      else
+        spin_fail "Embedding Ollama did not respond — check: ./docuai.sh logs svc-ollama-embed"
+      fi
+      echo ""
       return 0
       ;;
     localai)
@@ -790,7 +821,7 @@ cmd_start() {
       ;;
     full|*)
       echo -e "\n  ${ARROW} Starting ${W}all services${N} (core + OCR + PDF)…\n"
-      $COMPOSE $_ollama_p --profile full up -d
+      $COMPOSE $_ollama_p $_embed_ollama_p --profile full up -d
       ;;
   esac
 
@@ -815,11 +846,26 @@ cmd_start() {
       _embed_model=$(grep -E '^EMBEDDING_MODEL=' "$SCRIPT_DIR/.env" 2>/dev/null | cut -d= -f2-)
       _embed_model="${_embed_model:-nomic-embed-text}"
       echo -e "  ${ARROW} Ensuring Ollama models are present (first run may download)…"
-      $_DCMD exec docuai_ollama ollama pull "$_chat_model"  || true
-      $_DCMD exec docuai_ollama ollama pull "$_embed_model" || true
-      echo -e "  ${TICK} Models ready."
+      $_DCMD exec docuai_ollama ollama pull "$_chat_model" || true
+      echo -e "  ${TICK} Chat model ready."
     else
       spin_fail "Ollama did not become healthy — check: sudo docker logs docuai_ollama"
+    fi
+  fi
+
+  # Wait for dedicated embedding Ollama and pull embedding model.
+  if [[ "$_ollama_mode" == "docker" ]] && [[ "$(container_state docuai_ollama_embed)" != "absent" ]]; then
+    spin_start "Waiting for embedding Ollama server"
+    if wait_healthy "docuai_ollama_embed" 60; then
+      spin_ok "Embedding Ollama ready"
+      local _embed_model
+      _embed_model=$(grep -E '^EMBEDDING_MODEL=' "$SCRIPT_DIR/.env" 2>/dev/null | cut -d= -f2-)
+      _embed_model="${_embed_model:-nomic-embed-text}"
+      echo -e "  ${ARROW} Ensuring embedding model is present (first run may download)…"
+      $_DCMD exec docuai_ollama_embed ollama pull "$_embed_model" || true
+      echo -e "  ${TICK} Embedding model ready."
+    else
+      spin_fail "Embedding Ollama did not become healthy — check: sudo docker logs docuai_ollama_embed"
     fi
   fi
 
@@ -871,6 +917,13 @@ show_urls() {
   elif curl -sf --connect-timeout 1 --max-time 2 \
          http://localhost:11434/api/version &>/dev/null 2>&1; then
     echo -e "  ${G}●${N} ${W}Ollama           ${N}  ${C}http://localhost:11434${N}  ${D}(host installation — Docker skipped)${N}"
+  fi
+
+  # Ollama Embed — dedicated embedding instance on port 11435
+  if [[ "$(container_state docuai_ollama_embed)" == "running" ]]; then
+    echo -e "  ${G}●${N} ${W}Ollama Embed     ${N}  ${C}http://localhost:11435${N}  ${D}(dedicated embedding Ollama)${N}"
+  else
+    echo -e "  ${D}○  Ollama Embed        not running${N}   ${D}→ ./docuai.sh start ollama-embed${N}"
   fi
 
   # AnythingLLM — port 3001

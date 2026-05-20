@@ -7,11 +7,17 @@
 #   1. Disable known audio / image / video model YAMLs by filename.
 #   2. Disable any YAML that references audio / image content by keyword.
 #   3. Remove already-downloaded audio / image / video asset files.
-#   4. Disable vllm-backend embedding configs (vllm doesn't run on CPU).
+#   4. Disable backends unavailable in the standard (non-AIO) image.
+#      4a. vllm-backend embedding configs (vllm doesn't run on CPU).
+#      4b. sentence-transformers / transformers / bert Python backends
+#          (require the AIO image; standard image only ships llama-cpp).
 #   5. Disable ANY YAML that references a remote URL (huggingface://, https://, etc.).
 #      These are AIO preload configs — they would trigger auto-downloads.
 #      Users install models on demand via the Models page instead.
 #   6. Disable YAMLs whose local model file is missing (interrupted downloads).
+#   7. Patch llama-cpp embedding YAMLs to set batch: 2048 (default 512 causes
+#      "input too large" 500 errors for chunks slightly over 512 tokens).
+#      Runs on every start — fixes gallery-installed models on all deployments.
 #
 # Re-enable a model: rename  /models/<name>.yaml.disabled → /models/<name>.yaml
 # then restart the container.
@@ -55,19 +61,34 @@ for f in /models/*.gguf /models/*.safetensors; do
     [ -f "$f" ] || continue
     base=$(basename "$f" | tr '[:upper:]' '[:lower:]')
     if echo "$base" | grep -qiE \
-        "whisper|silero|piper|stable.diff|dreamshaper|mmproj|stable-diffusion|glm-ocr|minicpm-v"; then
+        "whisper|silero|piper|stable.diff|dreamshaper|mmproj|stable-diffusion|minicpm-v"; then
         rm -f "$f"
         echo "[init] Removed (audio/image GGUF): $(basename $f)"
     fi
 done
 
-# ── 4. Disable vllm-backend embedding YAMLs ──────────────────────────────────
+# ── 4a. Disable vllm-backend embedding YAMLs ─────────────────────────────────
 for yaml in /models/*.yaml; do
     [ -f "$yaml" ] || continue
     if grep -qiE "backend:[[:space:]]*vllm" "$yaml" 2>/dev/null && \
        grep -qiE "^embeddings:[[:space:]]*true"     "$yaml" 2>/dev/null; then
         mv "$yaml" "${yaml}.disabled"
         echo "[init] Disabled (vllm embedding): $(basename "$yaml")"
+    fi
+done
+
+# ── 4b. Disable Python-only backends (not in standard image) ─────────────────
+# The standard localai/localai:latest only ships llama-cpp.
+# sentence-transformers, transformers, bert, clip, t5 require the AIO image.
+# These will always return 500 here — disable them so users get a clear error
+# instead of a silent 500: install a GGUF model (llama-cpp backend) instead.
+for yaml in /models/*.yaml; do
+    [ -f "$yaml" ] || continue
+    if grep -qiE \
+        "backend:[[:space:]]*(sentence.transformers|transformers|bert|clip|t5)" \
+        "$yaml" 2>/dev/null; then
+        mv "$yaml" "${yaml}.disabled"
+        echo "[init] Disabled (Python backend, needs AIO image): $(basename "$yaml")"
     fi
 done
 
@@ -109,6 +130,25 @@ for yaml in /models/*.yaml; do
 
     mv "$yaml" "${yaml}.disabled"
     echo "[init] Disabled (model file missing: $model_ref): $(basename "$yaml")"
+done
+
+# ── 7. Ensure llama-cpp embedding models have adequate physical batch size ──────
+# LocalAI gallery installs llama-cpp models with default batch=512.
+# Any text chunk > 512 tokens causes "input too large to process" 500 errors.
+# Setting batch: 2048 lets llama-cpp process chunks up to 2048 tokens without
+# failure.  This runs on every start so gallery-installed models are fixed
+# automatically on all deployments — no per-system manual intervention needed.
+for yaml in /models/*.yaml; do
+    [ -f "$yaml" ] || continue
+    grep -qiE "backend:[[:space:]]*llama.?cpp" "$yaml" 2>/dev/null || continue
+    grep -qiE "^embeddings:[[:space:]]*true"   "$yaml" 2>/dev/null || continue
+    if grep -q "^batch:" "$yaml" 2>/dev/null; then
+        sed -i 's/^batch:.*/batch: 2048/' "$yaml"
+        echo "[init] Updated batch → 2048: $(basename "$yaml")"
+    else
+        echo "batch: 2048" >> "$yaml"
+        echo "[init] Added batch: 2048: $(basename "$yaml")"
+    fi
 done
 
 exec /local-ai "$@"

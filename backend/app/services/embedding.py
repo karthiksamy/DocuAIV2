@@ -166,25 +166,51 @@ def _embed_anythingllm(texts: List[str]) -> List[List[float]]:
 
 
 def _embed_openai_compat(texts: List[str], host: str, model: str, api_key: str = "") -> List[List[float]]:
-    """Shared OpenAI-compatible /v1/embeddings call (LocalAI, LM Studio, llama.cpp)."""
+    """Shared OpenAI-compatible /v1/embeddings call (LocalAI, LM Studio, llama.cpp).
+    On context / physical-batch overflow halves texts and retries (up to 4 halvings).
+    """
     if not model:
         raise ValueError(f"Embedding model is not configured for backend at {host} — set it in Admin → AI Backends")
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     base = _strip_api_version(host)
+    current_texts = list(texts)
     with httpx.Client(timeout=180) as client:
-        res = client.post(
-            f"{base}/v1/embeddings",
-            headers=headers,
-            json={"input": texts, "model": model, "encoding_format": "float"},
-        )
-        if not res.is_success:
-            logger.error(
-                "OpenAI-compat embed failed",
-                host=base, model=model, status=res.status_code,
-                body=res.text[:500],
+        for _halving in range(5):
+            res = client.post(
+                f"{base}/v1/embeddings",
+                headers=headers,
+                json={"input": current_texts, "model": model, "encoding_format": "float"},
             )
+            if res.status_code == 500:
+                body_text = res.text[:500]
+                body_lc = body_text.lower()
+                if any(kw in body_lc for kw in (
+                    "too large to process", "batch size", "input length",
+                    "context", "exceeds", "token",
+                )):
+                    current_texts = [t[:max(1, len(t) // 2)] for t in current_texts]
+                    logger.debug(
+                        "LocalAI embed overflow — halving texts and retrying",
+                        halving=_halving + 1, host=base, model=model,
+                    )
+                    continue
+                logger.error(
+                    "OpenAI-compat embed failed",
+                    host=base, model=model, status=res.status_code, body=body_text,
+                )
+                if any(kw in body_lc for kw in ("model not found", "no model", "not loaded",
+                                                  "backend", "loading", "unavailable")):
+                    raise RuntimeError(
+                        f"LocalAI: model '{model}' is not loaded at {base}. "
+                        "Install it via the Models page (LocalAI tab) then retry."
+                    )
+                raise RuntimeError(
+                    f"LocalAI embedding error for model '{model}' at {base} "
+                    f"(HTTP 500): {body_text}"
+                )
+            break  # non-overflow 500 handled above; success or 4xx → exit loop
         res.raise_for_status()
         data = res.json()["data"]
         return [item["embedding"] for item in sorted(data, key=lambda x: x["index"])]
@@ -290,27 +316,44 @@ async def _embed_batch_async_openai_compat(
     """Shared async batch embed for LocalAI, LM Studio, and llama.cpp.
     Retries up to 3 times on transient connection errors (ConnectError,
     RemoteProtocolError) which LocalAI and llama.cpp can produce under load.
+    On context / physical-batch overflow (HTTP 500 with token-count message),
+    halves all texts and retries — same pattern as the Ollama path.
     """
     headers: dict = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     base = _strip_api_version(host)
+    current_batch = list(batch)
     last_err: Exception | None = None
     for attempt in range(3):
         if attempt:
             await asyncio.sleep(2 ** attempt)  # 2s, 4s back-off
         try:
-            res = await client.post(
-                f"{base}/v1/embeddings",
-                headers=headers,
-                json={"input": batch, "model": model, "encoding_format": "float"},
-            )
-            if not res.is_success:
-                logger.error(
-                    "OpenAI-compat embed failed (async)",
-                    host=base, model=model, status=res.status_code,
-                    body=res.text[:500], attempt=attempt + 1,
+            # Inner loop: halve texts on context / physical-batch overflow (up to 4 halvings)
+            for _halving in range(5):
+                res = await client.post(
+                    f"{base}/v1/embeddings",
+                    headers=headers,
+                    json={"input": current_batch, "model": model, "encoding_format": "float"},
                 )
+                if res.status_code == 500:
+                    body_lc = res.text[:300].lower()
+                    if any(kw in body_lc for kw in (
+                        "too large to process", "batch size", "input length",
+                        "context", "exceeds", "token",
+                    )):
+                        current_batch = [t[:max(1, len(t) // 2)] for t in current_batch]
+                        logger.debug(
+                            "LocalAI embed overflow — halving texts and retrying",
+                            halving=_halving + 1, host=base, model=model,
+                        )
+                        continue  # retry inner loop with shorter texts
+                    logger.error(
+                        "OpenAI-compat embed failed (async)",
+                        host=base, model=model, status=res.status_code,
+                        body=res.text[:500], attempt=attempt + 1,
+                    )
+                break  # non-overflow 500, or any non-500 status → exit inner loop
             res.raise_for_status()
             data = res.json()["data"]
             return [item["embedding"] for item in sorted(data, key=lambda x: x["index"])]
