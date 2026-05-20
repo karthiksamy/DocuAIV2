@@ -24,6 +24,7 @@ from typing import Optional
 
 _WRAPPER_RE      = re.compile(r"^===\s*(DRAFT DOCUMENT.*?|END OF DRAFT)\s*===\s*$", re.IGNORECASE)
 _NOTE_RE         = re.compile(r"^Note\s*:", re.IGNORECASE)
+_PLACEHOLDER_ONLY_RE = re.compile(r"^\[TO BE FILLED[^\]]*\]\s*$", re.IGNORECASE)
 _MD_HEADING_RE   = re.compile(r"^#{1,6}\s+")
 _MD_BOLD_RE      = re.compile(r"\*\*(.+?)\*\*")
 _MD_ITALIC_RE    = re.compile(r"\*(.+?)\*")
@@ -309,6 +310,10 @@ def _render_letter_body(doc, text: str) -> None:
                 continue         # suppress blanks inside address block
             if not in_signature:
                 doc.add_paragraph()
+            continue
+
+        # ── Drop bare [TO BE FILLED] placeholder lines ────────────────────────
+        if _PLACEHOLDER_ONLY_RE.match(stripped):
             continue
 
         ws = _leading_ws(raw)

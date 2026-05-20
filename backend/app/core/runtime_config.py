@@ -20,6 +20,7 @@ logger = structlog.get_logger()
 
 # Embedding dimensions for known models
 KNOWN_EMBED_DIMS: dict[str, int] = {
+    # ── Ollama model names ────────────────────────────────────────────────────
     "nomic-embed-text":                                    768,
     "nomic-embed-text:latest":                             768,
     "mxbai-embed-large":                                   1024,
@@ -34,15 +35,36 @@ KNOWN_EMBED_DIMS: dict[str, int] = {
     "qllama/bge-large-en-v1.5:latest":                     1024,
     "bge-m3":                                              1024,
     "bge-m3:latest":                                       1024,
-    # LocalAI / llama.cpp GGUF model names (as installed via model browser)
+    "granite-embedding":                                   384,
+    "granite-embedding:latest":                            384,
+    "granite-embedding:107m-multilingual":                 384,
+    # ── LocalAI / llama.cpp bare model IDs (filename without .gguf) ──────────
     "all-minilm-l6-v2":                                    384,
+    "all-MiniLM-L6-v2":                                    384,
+    "all-minilm-l6-v2.q4_k_m":                            384,
+    "all-MiniLM-L6-v2.Q4_K_M":                            384,
     "bge-small-en-v1.5":                                   384,
     "bge-large-en-v1.5":                                   1024,
+    "bge-large":                                           1024,
+    "bge-large:335m":                                      1024,
+    "bge-m3-q4_k_m":                                       1024,
+    "bge-m3-Q4_K_M":                                       1024,
     "nomic-embed-text-v1.5":                               768,
+    "mxbai-embed-large-v1":                                1024,
+    "mxbai-embed-large-v1-q4_k_m":                        1024,
+    "mxbai-embed-large-v1.Q4_K_M":                        1024,
+    # ── LocalAI / llama.cpp GGUF filenames (with .gguf extension) ────────────
     "nomic-embed-text-v1.5.Q4_K_M.gguf":                  768,
+    "nomic-embed-text-v1.5.q4_k_m.gguf":                  768,
+    "mxbai-embed-large-v1.Q4_K_M.gguf":                   1024,
     "mxbai-embed-large-v1-q4_k_m.gguf":                   1024,
     "bge-small-en-v1.5-q4_k_m.gguf":                      384,
     "bge-large-en-v1.5-q4_k_m.gguf":                      1024,
+    "bge-m3-Q4_K_M.gguf":                                  1024,
+    "bge-m3-q4_k_m.gguf":                                  1024,
+    "all-MiniLM-L6-v2.Q4_K_M.gguf":                       384,
+    "all-minilm-l6-v2.q4_k_m.gguf":                       384,
+    "mxbai-embed-large-v1.Q4_K_M.gguf":                   1024,
 }
 
 

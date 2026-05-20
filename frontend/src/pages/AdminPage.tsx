@@ -926,14 +926,18 @@ function ModelSelect({
     setFetchErr('')
     try {
       const res = await settingsApi.fetchModels({ url: trimmedHost, backend, api_key: apiKey })
-      const list: string[] = res.data.models ?? []
-      setModels(list)
-      setManual(list.length === 0)
-      if (list.length === 0) setFetchErr('No models returned — server may be empty')
+      const serverList: string[] = res.data.models ?? []
+      // Merge server list with static options — static list is the ground truth for
+      // backends like llama.cpp that only expose the currently-loaded model via /v1/models.
+      const merged = Array.from(new Set([...(staticOptions ?? []), ...serverList]))
+      setModels(merged.length > 0 ? merged : serverList)
+      setManual(merged.length === 0)
+      if (serverList.length === 0 && (staticOptions ?? []).length === 0)
+        setFetchErr('No models returned — server may be empty')
     } catch (e: any) {
       setFetchErr(e.response?.data?.detail || 'Could not reach server')
-      setModels(staticOptions ?? [])
-      setManual((staticOptions ?? []).length === 0)
+      // On fetch error keep the static options visible
+      if ((staticOptions ?? []).length === 0) setManual(true)
     } finally {
       setFetching(false)
     }
@@ -946,19 +950,22 @@ function ModelSelect({
     <div>
       <div className="flex items-center justify-between mb-1.5">
         <label className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>{label}</label>
-        <button
-          type="button"
-          onClick={handleFetch}
-          disabled={fetching}
-          className="flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium transition-all"
-          style={{
-            background: 'var(--bg-overlay)', color: 'var(--accent)',
-            border: '1px solid var(--border)', opacity: fetching ? 0.6 : 1,
-          }}
-        >
-          {fetching ? <Loader2 size={10} className="animate-spin" /> : <RefreshCw size={10} />}
-          {models.length > 0 ? 'Refresh' : 'Fetch models'}
-        </button>
+        {/* Hide the fetch button when static options already cover all installed models */}
+        {(staticOptions ?? []).length === 0 && (
+          <button
+            type="button"
+            onClick={handleFetch}
+            disabled={fetching}
+            className="flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium transition-all"
+            style={{
+              background: 'var(--bg-overlay)', color: 'var(--accent)',
+              border: '1px solid var(--border)', opacity: fetching ? 0.6 : 1,
+            }}
+          >
+            {fetching ? <Loader2 size={10} className="animate-spin" /> : <RefreshCw size={10} />}
+            {models.length > 0 ? 'Refresh' : 'Fetch models'}
+          </button>
+        )}
       </div>
       {showDropdown ? (
         <select

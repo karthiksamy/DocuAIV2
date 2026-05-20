@@ -54,6 +54,9 @@ DOC_TABLE = "document_chunks"
 WEB_TABLE = "web_chunks"
 EMBED_DIM = 768   # default; overridden at runtime by runtime_cfg.embed_dim
 
+# pgvector caps HNSW at 2000 dimensions; use IVFFlat for larger models.
+_HNSW_MAX_DIM = 2000
+
 
 def _embed_dim() -> int:
     """Return the current configured embedding dimension."""
@@ -62,6 +65,23 @@ def _embed_dim() -> int:
         return runtime_cfg.embed_dim
     except Exception:
         return EMBED_DIM
+
+
+def _create_vector_index(cur, table: str, dim: int, if_not_exists: bool = True) -> None:
+    """Create an ANN index — HNSW when dim ≤ 2000, IVFFlat otherwise."""
+    exists_clause = "IF NOT EXISTS " if if_not_exists else ""
+    if dim <= _HNSW_MAX_DIM:
+        cur.execute(f"""
+            CREATE INDEX {exists_clause}idx_{table}_hnsw
+            ON {table} USING hnsw (embedding vector_cosine_ops);
+        """)
+    else:
+        # IVFFlat: lists = max(1, sqrt(expected_rows)); 100 is a safe startup default.
+        cur.execute(f"""
+            CREATE INDEX {exists_clause}idx_{table}_hnsw
+            ON {table} USING ivfflat (embedding vector_cosine_ops) WITH (lists = 100);
+        """)
+        logger.info("Used IVFFlat index (dim > 2000)", table=table, dim=dim)
 
 
 # ── Connection ────────────────────────────────────────────────────────────────
@@ -121,11 +141,8 @@ def ensure_schema() -> None:
                         ADD COLUMN IF NOT EXISTS category_id INTEGER,
                         ADD COLUMN IF NOT EXISTS subcategory_id INTEGER;
                 """)
-                # HNSW index for fast cosine similarity (pgvector ≥ 0.5)
-                cur.execute(f"""
-                    CREATE INDEX IF NOT EXISTS idx_{table}_hnsw
-                    ON {table} USING hnsw (embedding vector_cosine_ops);
-                """)
+                # ANN index — HNSW (≤2000 dims) or IVFFlat (>2000 dims)
+                _create_vector_index(cur, table, EMBED_DIM, if_not_exists=True)
                 # GIN index for fast metadata key=value filters
                 cur.execute(f"""
                     CREATE INDEX IF NOT EXISTS idx_{table}_meta
@@ -297,11 +314,8 @@ def migrate_embedding_dimension(new_dim: int) -> None:
                 cur.execute(f"TRUNCATE TABLE {table};")
                 cur.execute(f"ALTER TABLE {table} DROP COLUMN IF EXISTS embedding;")
                 cur.execute(f"ALTER TABLE {table} ADD COLUMN embedding vector({new_dim});")
-                # Recreate HNSW index
-                cur.execute(f"""
-                    CREATE INDEX idx_{table}_hnsw
-                    ON {table} USING hnsw (embedding vector_cosine_ops);
-                """)
+                # Recreate ANN index (HNSW or IVFFlat depending on dimension)
+                _create_vector_index(cur, table, new_dim, if_not_exists=False)
     logger.info("Embedding dimension migration complete", new_dim=new_dim)
 
 

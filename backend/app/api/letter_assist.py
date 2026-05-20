@@ -837,6 +837,24 @@ async def export_letter_docx(
         )
         tpl = result.scalar_one_or_none()
 
+    # Fall back to the first active template that has logos or org_header so
+    # the letterhead always appears even when the session isn't linked to a template.
+    if not tpl or (not tpl.org_header and not tpl.logo_left and not tpl.logo_center and not tpl.logo_right):
+        fallback_res = await db.execute(
+            select(LetterTemplate).where(
+                LetterTemplate.is_active == True,
+                (
+                    (LetterTemplate.org_header.isnot(None)) |
+                    (LetterTemplate.logo_left.isnot(None)) |
+                    (LetterTemplate.logo_center.isnot(None)) |
+                    (LetterTemplate.logo_right.isnot(None))
+                ),
+            ).order_by(LetterTemplate.id.asc()).limit(1)
+        )
+        fallback = fallback_res.scalar_one_or_none()
+        if fallback:
+            tpl = fallback
+
     docx_bytes = generate_letter_docx(
         content=req.content,
         logo_left=tpl.logo_left if tpl else None,

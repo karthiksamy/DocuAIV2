@@ -344,16 +344,33 @@ async def update_settings(
             s.default_model = None
 
     if data.embedding_model is not None:
+        import asyncio as _asyncio
         from app.services.ai_service import get_embed_context_length
+        from app.services.embedding import probe_embed_dim
         new_embedding = data.embedding_model.strip() or None
         if new_embedding != (s.embedding_model or app_config.EMBEDDING_MODEL):
             s.embedding_model = new_embedding
-            s.embed_dim = runtime_cfg.dim_for_model(new_embedding or app_config.EMBEDDING_MODEL)
-            s.embed_context_length = get_embed_context_length(new_embedding or app_config.EMBEDDING_MODEL)
+            effective_model = new_embedding or app_config.EMBEDDING_MODEL
+            # Probe the live server for the real dimension; fall back to lookup table
+            try:
+                s.embed_dim = await _asyncio.wait_for(
+                    _asyncio.to_thread(probe_embed_dim, effective_model),
+                    timeout=10,
+                )
+            except Exception:
+                s.embed_dim = runtime_cfg.dim_for_model(effective_model)
+            s.embed_context_length = get_embed_context_length(effective_model)
         elif new_embedding is None:
             s.embedding_model = None
-            s.embed_dim = runtime_cfg.dim_for_model(app_config.EMBEDDING_MODEL)
-            s.embed_context_length = get_embed_context_length(app_config.EMBEDDING_MODEL)
+            effective_model = app_config.EMBEDDING_MODEL
+            try:
+                s.embed_dim = await _asyncio.wait_for(
+                    _asyncio.to_thread(probe_embed_dim, effective_model),
+                    timeout=10,
+                )
+            except Exception:
+                s.embed_dim = runtime_cfg.dim_for_model(effective_model)
+            s.embed_context_length = get_embed_context_length(effective_model)
 
     # Allow admin to override context lengths manually (takes precedence over auto-populate)
     if data.embed_context_length is not None:
