@@ -602,20 +602,30 @@ services:
       - svc_models_localai:/models
       # Startup wrapper — disables audio/image model configs before LocalAI loads them
       - ./docker/localai/init.sh:/docker/localai/init.sh:ro
-      # Disable audio/video/image AIO configs — cpu profile (active image)
+      # ── Disable audio/video/image AIO configs across all profiles ──────────
+      # Kept:    embeddings, rerank, text-to-text (LLM) — needed for DocuAI
+      # Disabled: image-gen, speech-to-text, text-to-speech, vad, vision
+      # Users can install any of these on demand via http://localhost:8080
+      # cpu profile (active for latest-aio-cpu image)
       - ./docker/localai/disabled.yaml:/aio/cpu/image-gen.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/cpu/speech-to-text.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/cpu/text-to-speech.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/cpu/vad.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/cpu/vision.yaml:ro
-      # Disable same configs in gpu-8g profile (belt-and-suspenders)
+      # gpu-8g profile (loaded on GPU systems or as fallback)
       - ./docker/localai/disabled.yaml:/aio/gpu-8g/image-gen.yaml:ro
-      - ./docker/localai/disabled.yaml:/aio/gpu-8g/tts.yaml:ro
-      - ./docker/localai/disabled.yaml:/aio/gpu-8g/stt.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/gpu-8g/speech-to-text.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/gpu-8g/stt.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/gpu-8g/text-to-speech.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/gpu-8g/tts.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/gpu-8g/vad.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/gpu-8g/vision.yaml:ro
+      # intel profile
+      - ./docker/localai/disabled.yaml:/aio/intel/image-gen.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/intel/speech-to-text.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/intel/text-to-speech.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/intel/vad.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/intel/vision.yaml:ro
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:8080/readyz || exit 1"]
       interval: 20s
