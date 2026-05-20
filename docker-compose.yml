@@ -10,6 +10,7 @@ x-app-env: &app-env
   POSTGRES_DB: ${POSTGRES_DB:-docuai}
   OLLAMA_HOST: ${OLLAMA_HOST:-http://svc-ollama:11434}
   OLLAMA_EMBED_HOST: ${OLLAMA_EMBED_HOST:-}
+  LLAMACPP_HOST: ${LLAMACPP_HOST:-http://svc-llamacpp:8081}
   # vLLM — OpenAI-compatible GPU inference server (optional, start with --profile vllm)
   VLLM_HOST: ${VLLM_HOST:-http://svc-vllm:8000}
   # AnythingLLM — OpenAI-compatible API proxy (optional, start with --profile anythingllm)
@@ -194,6 +195,109 @@ services:
       echo "==> All embedding models processed."
     profiles: [ollama]
 
+  # ── llama.cpp CPU server (Docker, port 8081) ─────────────────────────────────
+  # Lightweight CPU inference — no CUDA required.
+  # Start with: docker compose --profile llamacpp up -d
+  # Admin → AI Backends → set any backend to llamacpp (uses LLAMACPP_HOST).
+  # Models: place .gguf files via Admin → Models → Download, or copy to the
+  #         llamacpp_models Docker volume.  Server auto-starts once a model is found.
+  svc-llamacpp:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    pull_policy: if_not_present
+    container_name: docuai_svc_llamacpp
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "-c"]
+    command: |
+      while true; do
+        MODEL=$(find /models -name "*.gguf" -not -name "*.partial" 2>/dev/null | sort | head -1)
+        if [ -n "$$MODEL" ]; then
+          echo "==> Starting llama-server: $$MODEL"
+          /llama-server \
+            -m "$$MODEL" \
+            --host 0.0.0.0 --port 8081 \
+            --embedding \
+            -c 8192 \
+            -ngl 0 \
+            --parallel 4 || true
+          echo "==> llama-server exited — restarting in 5 s…"
+          sleep 5
+        else
+          echo "==> No .gguf model in /models — waiting (download via Admin → Models)…"
+          sleep 15
+        fi
+      done
+    volumes:
+      - llamacpp_models:/models
+    ports:
+      - "8081:8081"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8081/v1/models || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+    profiles: [llamacpp]
+
+  # ── Dedicated Ollama for embeddings only (port 11435) ────────────────────────
+  # Keeps embedding workload on a separate process so chat/RAG and embedding
+  # never queue behind each other on the same Ollama instance.
+  # Start with: docker compose --profile ollama-embed up -d
+  # Admin → AI Backends → Embedding backend → Ollama  (uses OLLAMA_EMBED_HOST)
+  svc-ollama-embed:
+    image: ollama/ollama:latest
+    pull_policy: if_not_present
+    container_name: docuai_ollama_embed
+    restart: unless-stopped
+    environment:
+      OLLAMA_KEEP_ALIVE: "-1"
+      OLLAMA_NUM_PARALLEL: "4"
+      OLLAMA_MAX_LOADED_MODELS: "2"
+    volumes:
+      - ollama_embed_data:/root/.ollama
+    ports:
+      - "11435:11434"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:11434/ || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    profiles: [ollama-embed]
+
+  # One-shot: pulls embedding models into the dedicated embedding Ollama then exits.
+  # To re-run: docker compose --profile ollama-embed run --rm embed-init-embed
+  embed-init-embed:
+    image: ollama/ollama:latest
+    pull_policy: if_not_present
+    container_name: docuai_embed_init_embed
+    restart: "no"
+    extra_hosts: *app-hosts
+    depends_on:
+      svc-ollama-embed:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: http://svc-ollama-embed:11434
+    entrypoint: ["/bin/sh", "-c"]
+    command: |
+      for model in \
+        "nomic-embed-text" \
+        "bge-m3" \
+        "granite-embedding:107m-multilingual"; do
+        printf "\n==> Pulling %s ...\n" "$$model"
+        /bin/ollama pull "$$model" \
+          && printf "==> Done: %s\n" "$$model" \
+          || printf "==> WARN: failed to pull %s (skipping)\n" "$$model"
+      done
+      echo "==> All embedding models processed."
+    profiles: [ollama-embed]
+
   # ── API server (FastAPI) — built from Dockerfile.cpu with USE_GPU=1 on GPU systems
   # On CPU-only systems docker-compose.cpu.yml overrides USE_GPU to 0 and removes
   # the GPU device reservation.
@@ -224,8 +328,8 @@ services:
       - ./data/uploads:/app/uploads
       - ./data/huggingface:/app/models/huggingface
       - ./data/models:/models
-      # GGUF model storage — native llamacpp host directory (set by build.sh --llamacpp).
-      - ${LLAMACPP_MODELS_HOST_PATH:-/opt/llamacpp/models}:/llamacpp-models
+      # GGUF model storage — shared with svc-llamacpp Docker container.
+      - llamacpp_models:/llamacpp-models
     deploy:
       resources:
         reservations:
@@ -468,7 +572,7 @@ services:
   # Image:  latest-aio-gpu-nvidia-cuda-12  (all-in-one, includes llama-cpp)
   # CPU alt: localai/localai:latest-aio-cpu
   svc-localai:
-    image: localai/localai:latest-aio-gpu-nvidia-cuda-12
+    image: localai/localai:latest-aio-cpu
     pull_policy: if_not_present
     container_name: docuai_svc_localai
     restart: unless-stopped
@@ -526,3 +630,5 @@ volumes:
   svc_models_vllm:
   svc_models_anythingllm:
   svc_models_localai:
+  ollama_embed_data:
+  llamacpp_models:

@@ -113,23 +113,22 @@ detect_ollama_mode() {
 }
 
 # ── llama.cpp mode detection ───────────────────────────────────────────────────
-# Returns "running"   — native llama-server already listening on :8081
-# Returns "installed" — binary present but server not running
-# Returns "none"      — not installed (run: sudo bash build.sh --llamacpp)
+# Returns "running" — llama-server already listening on :8081 (native or Docker)
+# Returns "native"  — native binary at /opt/llamacpp/bin/llama-server (not running)
+# Returns "docker"  — Docker CPU container is the mode (always available)
 detect_llamacpp_mode() {
   if curl -sf --connect-timeout 2 --max-time 3 \
        http://localhost:8081/v1/models &>/dev/null 2>&1; then
     echo "running"
   elif [[ -x /opt/llamacpp/bin/llama-server ]]; then
-    echo "installed"
+    echo "native"
   else
-    echo "none"
+    echo "docker"
   fi
 }
 
-_LCPP_MODEL_DIR="/opt/llamacpp/models"
-_LCPP_START_SCRIPT="/opt/llamacpp/bin/llamacpp-start.sh"
 _LCPP_LOG="/tmp/llamacpp.log"
+_LCPP_NATIVE_SCRIPT="/opt/llamacpp/bin/llamacpp-start.sh"
 
 # Start native llama-server (systemd or background)
 _lcpp_start_native() {
@@ -137,8 +136,7 @@ _lcpp_start_native() {
      && systemctl is-system-running --quiet 2>/dev/null; then
     sudo systemctl start llamacpp 2>/dev/null && return 0
   fi
-  # No systemd (default WSL2) — background process
-  sudo bash -c "nohup ${_LCPP_START_SCRIPT} >> ${_LCPP_LOG} 2>&1 &"
+  sudo bash -c "nohup ${_LCPP_NATIVE_SCRIPT} >> ${_LCPP_LOG} 2>&1 &"
 }
 
 # Stop native llama-server (systemd or kill by port)
@@ -150,6 +148,18 @@ _lcpp_stop_native() {
   local pid
   pid=$(sudo lsof -ti:8081 2>/dev/null | head -1 || true)
   [[ -n "$pid" ]] && sudo kill "$pid" 2>/dev/null || true
+}
+
+# Start Docker CPU llamacpp container
+_lcpp_start_docker() {
+  cd "$SCRIPT_DIR"
+  $COMPOSE --profile llamacpp up -d svc-llamacpp
+}
+
+# Stop Docker CPU llamacpp container
+_lcpp_stop_docker() {
+  cd "$SCRIPT_DIR"
+  $COMPOSE --profile llamacpp stop svc-llamacpp 2>/dev/null || true
 }
 
 # Write or update a KEY=VALUE line in .env (creates .env if absent).
@@ -348,19 +358,20 @@ cmd_start() {
     _ollama_p="--profile ollama"
   fi
 
-  # ── llama.cpp: auto-start native if installed ───────────────────────────────
-  # Mirrors the Ollama host-detection pattern. Runs for all general start modes
-  # (full/core/ocr/pdf) so llamacpp is always up when DocuAI starts.
+  # ── llama.cpp: auto-start (native if built, Docker CPU otherwise) ──────────
   local _lcpp_auto
   _lcpp_auto=$(detect_llamacpp_mode)
   if [[ "$_lcpp_auto" == "running" ]]; then
-    echo -e "  ${TICK} Native llama.cpp already running at ${C}http://localhost:8081${N}"
-  elif [[ "$_lcpp_auto" == "installed" ]]; then
+    echo -e "  ${TICK} llama.cpp already running at ${C}http://localhost:8081${N}"
+  elif [[ "$_lcpp_auto" == "native" ]]; then
     echo -e "  ${ARROW} Native llama-server found — starting in background…"
-    set_env_var "LLAMACPP_MODELS_HOST_PATH" "$_LCPP_MODEL_DIR"
     set_env_var "LLAMACPP_HOST" "http://host.docker.internal:8081"
     _lcpp_start_native
     echo -e "  ${D}llama.cpp starting (log: ${_LCPP_LOG})${N}"
+  else
+    echo -e "  ${ARROW} Starting llama.cpp Docker CPU container…"
+    set_env_var "LLAMACPP_HOST" "http://svc-llamacpp:8081"
+    _lcpp_start_docker
   fi
 
   case "$mode" in
@@ -435,11 +446,10 @@ cmd_start() {
       _lcpp_mode=$(detect_llamacpp_mode)
       case "$_lcpp_mode" in
         running)
-          echo -e "  ${TICK} Native llama.cpp already running at ${C}http://localhost:8081${N}"
+          echo -e "  ${TICK} llama.cpp already running at ${C}http://localhost:8081${N}"
           ;;
-        installed)
+        native)
           echo -e "  ${ARROW} Native llama-server found — starting…"
-          set_env_var "LLAMACPP_MODELS_HOST_PATH" "$_LCPP_MODEL_DIR"
           set_env_var "LLAMACPP_HOST" "http://host.docker.internal:8081"
           _lcpp_start_native
           spin_start "Waiting for llama.cpp to be ready"
@@ -452,14 +462,25 @@ cmd_start() {
             spin_ok "llama.cpp ready"
             echo -e "  ${G}●${N} ${W}llama.cpp${N}  ${C}http://localhost:8081/v1${N}  ${D}(native host)${N}"
           else
-            spin_fail "Not yet ready — starts automatically once a .gguf model is in ${_LCPP_MODEL_DIR}"
-            echo -e "  ${D}Log: ${_LCPP_LOG}${N}"
+            spin_fail "Waiting for model — place a .gguf in /opt/llamacpp/models"
           fi
           ;;
-        none)
-          echo -e "  ${CROSS} llama.cpp is not installed on this host."
-          echo -e "  ${ARROW} Run ${C}sudo bash build.sh --llamacpp${N} to install natively with CUDA."
-          echo -e "  ${D}After install, run this command again to start the server.${N}"
+        docker)
+          echo -e "  ${ARROW} Starting llama.cpp Docker CPU container…"
+          set_env_var "LLAMACPP_HOST" "http://svc-llamacpp:8081"
+          _lcpp_start_docker
+          spin_start "Waiting for llama.cpp container to be ready"
+          local _lcpp_wait=0
+          until curl -sf --max-time 3 http://localhost:8081/v1/models >/dev/null 2>&1 \
+                || (( _lcpp_wait >= 60 )); do
+            sleep 3; (( _lcpp_wait += 3 )) || true
+          done
+          if curl -sf --max-time 3 http://localhost:8081/v1/models >/dev/null 2>&1; then
+            spin_ok "llama.cpp ready"
+            echo -e "  ${G}●${N} ${W}llama.cpp${N}  ${C}http://localhost:8081/v1${N}  ${D}(Docker CPU)${N}"
+          else
+            spin_fail "Container started — waiting for a .gguf model (Admin → Models → Download)"
+          fi
           ;;
       esac
       echo ""
@@ -573,10 +594,19 @@ show_urls() {
     echo -e "  ${D}○  LocalAI             not running${N}   ${D}→ ./docuai.sh start localai${N}"
   fi
 
-  # llama.cpp — native host install only (port 8081)
+  # llama.cpp — Docker CPU (port 8081) or native
+  local _lcpp_ctr_state _lcpp_ctr_health
+  _lcpp_ctr_state=$(container_state "docuai_svc_llamacpp")
+  _lcpp_ctr_health=$(container_health "docuai_svc_llamacpp")
   if curl -sf --connect-timeout 1 --max-time 2 \
        http://localhost:8081/v1/models &>/dev/null 2>&1; then
-    echo -e "  ${G}●${N} ${W}llama.cpp        ${N}  ${C}http://localhost:8081${N}  ${D}(host install)${N}"
+    if [[ "$_lcpp_ctr_state" == "running" ]]; then
+      echo -e "  ${G}●${N} ${W}llama.cpp        ${N}  ${C}http://localhost:8081${N}  ${D}(Docker CPU)${N}"
+    else
+      echo -e "  ${G}●${N} ${W}llama.cpp        ${N}  ${C}http://localhost:8081${N}  ${D}(native host)${N}"
+    fi
+  elif [[ "$_lcpp_ctr_state" == "running" ]]; then
+    echo -e "  ${Y}●${N} ${W}llama.cpp        ${N}  ${D}container running — waiting for model${N}"
   else
     echo -e "  ${D}○  llama.cpp           not running${N}   ${D}→ ./docuai.sh start llamacpp${N}"
   fi
@@ -631,13 +661,14 @@ cmd_stop() {
     llamacpp)
       echo -e "\n  ${ARROW} Stopping ${W}llama.cpp service${N}…\n"
       _lcpp_stop_native
+      _lcpp_stop_docker
       echo -e "\n  ${TICK} llama.cpp stopped.\n"
       ;;
     *)
       echo -e "\n  ${ARROW} Stopping all services…\n"
       _lcpp_stop_native
       $COMPOSE --profile full --profile ollama --profile anythingllm --profile vllm \
-               --profile localai down
+               --profile localai --profile llamacpp --profile ollama-embed down
       echo -e "\n  ${TICK} All services stopped.\n"
       ;;
   esac

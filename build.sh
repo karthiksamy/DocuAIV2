@@ -11,7 +11,7 @@
 #   bash build.sh --services   → build all OCR microservices (--ocr + --pdf)
 #   bash build.sh --desktop    → build Electron desktop app (Windows .exe + Linux .AppImage/.deb)
 #   bash build.sh --ollama     → install Ollama + pull required and optional models
-#   bash build.sh --llamacpp   → install llama.cpp server natively with CUDA (host, not Docker)
+#   bash build.sh --llamacpp   → (optional) install llama.cpp natively with CUDA; default mode is Docker CPU (--profile llamacpp)
 #   bash build.sh backend      → build a specific compose service
 #
 # Optional AI backends (pre-built images — no build step):
@@ -692,17 +692,18 @@ SCRIPT
     echo "[llamacpp] ✓ Start script: $START_SCRIPT"
 
     # ── .env update ───────────────────────────────────────────────────────────
+    # Native install overrides LLAMACPP_HOST to host.docker.internal so Docker
+    # containers can reach the native server.  LLAMACPP_MODELS_HOST_PATH is no
+    # longer used (models live in the llamacpp_models Docker volume for Docker mode).
     local ENV_FILE="${SCRIPT_DIR}/.env"
     if [[ -f "$ENV_FILE" ]]; then
-        if grep -q "^LLAMACPP_MODELS_HOST_PATH=" "$ENV_FILE"; then
-            sed -i "s|^LLAMACPP_MODELS_HOST_PATH=.*|LLAMACPP_MODELS_HOST_PATH=${MODEL_DIR}|" "$ENV_FILE"
+        if grep -q "^LLAMACPP_HOST=" "$ENV_FILE"; then
+            sed -i "s|^LLAMACPP_HOST=.*|LLAMACPP_HOST=http://host.docker.internal:${PORT}|" "$ENV_FILE"
         else
-            echo "LLAMACPP_MODELS_HOST_PATH=${MODEL_DIR}" >> "$ENV_FILE"
+            echo "LLAMACPP_HOST=http://host.docker.internal:${PORT}" >> "$ENV_FILE"
         fi
-        if grep -q "^#\?LLAMACPP_HOST=" "$ENV_FILE"; then
-            sed -i "s|^#\?LLAMACPP_HOST=.*|LLAMACPP_HOST=http://host.docker.internal:${PORT}|" "$ENV_FILE"
-        fi
-        echo "[llamacpp] ✓ .env updated (LLAMACPP_MODELS_HOST_PATH, LLAMACPP_HOST)"
+        echo "[llamacpp] ✓ .env updated (LLAMACPP_HOST=http://host.docker.internal:${PORT})"
+        echo "[llamacpp]   Restart DocuAI containers to pick up the new host: ./docuai.sh restart"
     fi
 
     # ── Systemd service ───────────────────────────────────────────────────────
@@ -800,7 +801,8 @@ case "$1" in
         build_desktop
         setup_ollama
         setup_lmstudio
-        setup_llamacpp
+        # Note: llamacpp runs as Docker CPU container (docker compose --profile llamacpp up -d).
+        # Native CUDA install is optional — run: bash build.sh --llamacpp
         ;;
     "")
         if [[ $GPU_AVAILABLE -eq 1 ]]; then
