@@ -594,11 +594,11 @@ services:
       # Persist downloaded backend binaries (llama-cpp, whisper, etc.) across restarts.
       # Without this they are extracted to /tmp and re-downloaded on every container start (~2 GB).
       - LOCALAI_BACKEND_ASSETS_PATH=/models/.backends
-      # Prevent the AIO image's bundled GPU configs (e.g. /aio/gpu-8g/embeddings.yaml)
-      # from auto-loading DreamShaper and other image-gen models on a CPU container.
-      - PRELOAD_MODELS=[]
     volumes:
       - svc_models_localai:/models
+      # Override the AIO GPU embedding config that incorrectly maps text-embedding-ada-002
+      # to DreamShaper (a Stable Diffusion model). Replace with a CPU-compatible config.
+      - ./docker/localai/embeddings-cpu.yaml:/aio/gpu-8g/embeddings.yaml:ro
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:8080/readyz || exit 1"]
       interval: 20s

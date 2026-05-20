@@ -1,0 +1,4 @@
+name: text-embedding-ada-002
+backend: bert-embeddings
+parameters:
+  model: bert-base-uncased
