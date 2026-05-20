@@ -28,4 +28,4 @@ rm -f  /models/en-us-amy-low.onnx 2>/dev/null                      && echo "[ini
 rm -f  /models/voice-en-us-amy-low.tar.gz 2>/dev/null              && echo "[init] Removed: TTS voice archive"
 rm -f  /models/silero-vad.onnx 2>/dev/null                         && echo "[init] Removed: VAD model"
 
-exec /build/local-ai "$@"
+exec /local-ai "$@"
