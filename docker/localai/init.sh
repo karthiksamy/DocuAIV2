@@ -6,7 +6,7 @@
 # then restart the container.
 
 # ── Disable model YAMLs by name ──────────────────────────────────────────────
-for f in whisper-1.yaml tts-1.yaml silero-vad.yaml glm-ocr.yaml; do
+for f in whisper-1.yaml tts-1.yaml silero-vad.yaml; do
     [ -f "/models/$f" ] && mv "/models/$f" "/models/${f}.disabled" \
         && echo "[init] Disabled: $f"
 done
