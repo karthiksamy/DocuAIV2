@@ -602,11 +602,20 @@ services:
       - svc_models_localai:/models
       # Startup wrapper — disables audio/image model configs before LocalAI loads them
       - ./docker/localai/init.sh:/docker/localai/init.sh:ro
-      # Override AIO startup configs to prevent auto-downloading audio/image models
+      # Disable audio/video/image AIO configs — cpu profile (active image)
+      - ./docker/localai/disabled.yaml:/aio/cpu/image-gen.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/cpu/speech-to-text.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/cpu/text-to-speech.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/cpu/vad.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/cpu/vision.yaml:ro
+      # Disable same configs in gpu-8g profile (belt-and-suspenders)
       - ./docker/localai/disabled.yaml:/aio/gpu-8g/image-gen.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/gpu-8g/tts.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/gpu-8g/stt.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/gpu-8g/speech-to-text.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/gpu-8g/text-to-speech.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/gpu-8g/vad.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/gpu-8g/vision.yaml:ro
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:8080/readyz || exit 1"]
       interval: 20s

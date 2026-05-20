@@ -9,6 +9,7 @@ DISABLE_MODELS="
 whisper-1.yaml
 tts-1.yaml
 silero-vad.yaml
+glm-ocr.yaml
 "
 
 for f in $DISABLE_MODELS; do
@@ -19,13 +20,27 @@ for f in $DISABLE_MODELS; do
     fi
 done
 
-# Remove downloaded audio/image model assets to reclaim disk space.
-# These are re-downloaded automatically if the user installs the model via browser.
-rm -rf /models/stablediffusion_assets 2>/dev/null                  && echo "[init] Removed: stablediffusion_assets/"
-rm -f  /models/DreamShaper_8_pruned.safetensors.partial 2>/dev/null && echo "[init] Removed: DreamShaper partial download"
-rm -f  /models/ggml-whisper-base.bin 2>/dev/null                   && echo "[init] Removed: whisper model binary"
-rm -f  /models/en-us-amy-low.onnx 2>/dev/null                      && echo "[init] Removed: TTS voice model"
-rm -f  /models/voice-en-us-amy-low.tar.gz 2>/dev/null              && echo "[init] Removed: TTS voice archive"
-rm -f  /models/silero-vad.onnx 2>/dev/null                         && echo "[init] Removed: VAD model"
+# Remove downloaded audio/image assets from the volume to reclaim disk space.
+# Gallery metadata (._gallery_*.yaml) is left intact for browser-based install.
+# Any .partial files are stale incomplete downloads — always safe to remove.
+
+# Stable Diffusion assets (image generation)
+rm -rf /models/stablediffusion_assets                     2>/dev/null && echo "[init] Removed: stablediffusion_assets/"
+rm -f  /models/DreamShaper_8_pruned.safetensors           2>/dev/null
+rm -f  /models/DreamShaper_8_pruned.safetensors.partial   2>/dev/null && echo "[init] Removed: DreamShaper files"
+
+# Whisper (speech-to-text)
+rm -f  /models/ggml-whisper-base.bin                      2>/dev/null
+rm -f  /models/ggml-whisper-base.bin.partial              2>/dev/null && echo "[init] Removed: Whisper model"
+
+# TTS voice (text-to-speech)
+rm -f  /models/en-us-amy-low.onnx                         2>/dev/null
+rm -f  /models/voice-en-us-amy-low.tar.gz                 2>/dev/null && echo "[init] Removed: TTS voice model"
+
+# VAD (voice activity detection)
+rm -f  /models/silero-vad.onnx                            2>/dev/null && echo "[init] Removed: VAD model"
+
+# Remove any other .partial files left from interrupted downloads
+find /models -name "*.partial" -delete                    2>/dev/null && echo "[init] Removed: stale .partial downloads"
 
 exec /local-ai "$@"
