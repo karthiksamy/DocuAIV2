@@ -211,7 +211,16 @@ services:
       - |
         while true
         do
-          MODEL=$$(find /models -name "*.gguf" ! -name "*.partial" 2>/dev/null | sort | head -1)
+          # Prefer a model whose name contains embedding keywords so that a chat
+          # GGUF in the same volume is not accidentally used for embeddings.
+          # Priority: nomic > bge > mxbai > minilm > e5 > gte > anything else.
+          MODEL=""
+          for pattern in nomic bge mxbai minilm MiniLM e5 gte embed; do
+            MODEL=$$(find /models -name "*$${pattern}*.gguf" ! -name "*.partial" 2>/dev/null | sort | head -1)
+            [ -n "$$MODEL" ] && break
+          done
+          # Fall back to any GGUF if no embedding model was found
+          [ -z "$$MODEL" ] && MODEL=$$(find /models -name "*.gguf" ! -name "*.partial" 2>/dev/null | sort | head -1)
 
           if [ -n "$$MODEL" ]
           then

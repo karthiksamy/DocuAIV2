@@ -347,14 +347,26 @@ async def update_settings(
         import asyncio as _asyncio
         from app.services.ai_service import get_embed_context_length
         from app.services.embedding import probe_embed_dim
+
+        def _resolve_dim(model: str) -> int:
+            """Probe server for dim; fall back to lookup; reject > 2000 (chat model guard)."""
+            try:
+                dim = probe_embed_dim(model)
+                # If probe returns > 2000 the server is probably running a chat model,
+                # not the intended embedding model. Fall back to the lookup table.
+                if dim > 2000:
+                    dim = runtime_cfg.dim_for_model(model)
+            except Exception:
+                dim = runtime_cfg.dim_for_model(model)
+            return dim
+
         new_embedding = data.embedding_model.strip() or None
         if new_embedding != (s.embedding_model or app_config.EMBEDDING_MODEL):
             s.embedding_model = new_embedding
             effective_model = new_embedding or app_config.EMBEDDING_MODEL
-            # Probe the live server for the real dimension; fall back to lookup table
             try:
                 s.embed_dim = await _asyncio.wait_for(
-                    _asyncio.to_thread(probe_embed_dim, effective_model),
+                    _asyncio.to_thread(_resolve_dim, effective_model),
                     timeout=10,
                 )
             except Exception:
@@ -365,7 +377,7 @@ async def update_settings(
             effective_model = app_config.EMBEDDING_MODEL
             try:
                 s.embed_dim = await _asyncio.wait_for(
-                    _asyncio.to_thread(probe_embed_dim, effective_model),
+                    _asyncio.to_thread(_resolve_dim, effective_model),
                     timeout=10,
                 )
             except Exception:

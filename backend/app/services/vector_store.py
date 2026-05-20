@@ -54,8 +54,8 @@ DOC_TABLE = "document_chunks"
 WEB_TABLE = "web_chunks"
 EMBED_DIM = 768   # default; overridden at runtime by runtime_cfg.embed_dim
 
-# pgvector caps HNSW at 2000 dimensions; use IVFFlat for larger models.
-_HNSW_MAX_DIM = 2000
+# pgvector hard limit for both HNSW and IVFFlat ANN indexes.
+_PGVECTOR_MAX_DIM = 2000
 
 
 def _embed_dim() -> int:
@@ -68,20 +68,25 @@ def _embed_dim() -> int:
 
 
 def _create_vector_index(cur, table: str, dim: int, if_not_exists: bool = True) -> None:
-    """Create an ANN index — HNSW when dim ≤ 2000, IVFFlat otherwise."""
+    """
+    Create an ANN index for the embedding column.
+    pgvector supports HNSW (and IVFFlat) only up to 2000 dimensions.
+    For dims > 2000 we skip index creation — queries fall back to sequential
+    scan, which is correct but slower. Admins should use a dedicated
+    embedding model (dim ≤ 2000) to restore fast ANN search.
+    """
+    if dim > _PGVECTOR_MAX_DIM:
+        logger.warning(
+            "Skipping ANN index — embedding dimension exceeds pgvector limit. "
+            "Switch to a dedicated embedding model with ≤ 2000 dimensions to enable fast search.",
+            table=table, dim=dim, limit=_PGVECTOR_MAX_DIM,
+        )
+        return
     exists_clause = "IF NOT EXISTS " if if_not_exists else ""
-    if dim <= _HNSW_MAX_DIM:
-        cur.execute(f"""
-            CREATE INDEX {exists_clause}idx_{table}_hnsw
-            ON {table} USING hnsw (embedding vector_cosine_ops);
-        """)
-    else:
-        # IVFFlat: lists = max(1, sqrt(expected_rows)); 100 is a safe startup default.
-        cur.execute(f"""
-            CREATE INDEX {exists_clause}idx_{table}_hnsw
-            ON {table} USING ivfflat (embedding vector_cosine_ops) WITH (lists = 100);
-        """)
-        logger.info("Used IVFFlat index (dim > 2000)", table=table, dim=dim)
+    cur.execute(f"""
+        CREATE INDEX {exists_clause}idx_{table}_hnsw
+        ON {table} USING hnsw (embedding vector_cosine_ops);
+    """)
 
 
 # ── Connection ────────────────────────────────────────────────────────────────
