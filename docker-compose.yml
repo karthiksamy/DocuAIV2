@@ -604,16 +604,30 @@ services:
       - svc_models_localai:/models
       # Startup wrapper — disables audio/image model configs before LocalAI loads them
       - ./docker/localai/init.sh:/docker/localai/init.sh:ro
+      # Force AIO profile to "cpu" so our /aio/cpu/ overrides take effect.
+      # Without this the AIO image writes "default" to the capability file and
+      # re-downloads whisper / silero-vad at every startup.
+      - ./docker/localai/capability:/run/localai/capability:ro
       # ── Disable audio/video/image AIO configs across all profiles ──────────
       # Kept:    embeddings, rerank, text-to-text (LLM) — needed for DocuAI
       # Disabled: image-gen, speech-to-text, text-to-speech, vad, vision
       # Users can install any of these on demand via http://localhost:8080
-      # cpu profile (active for latest-aio-cpu image)
+      # cpu profile (active for latest-aio-cpu image when capability=cpu)
       - ./docker/localai/disabled.yaml:/aio/cpu/image-gen.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/cpu/speech-to-text.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/cpu/stt.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/cpu/text-to-speech.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/cpu/tts.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/cpu/vad.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/cpu/vision.yaml:ro
+      # default profile (fallback when GPU detection writes "default")
+      - ./docker/localai/disabled.yaml:/aio/default/image-gen.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/default/speech-to-text.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/default/stt.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/default/text-to-speech.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/default/tts.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/default/vad.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/default/vision.yaml:ro
       # gpu-8g profile (loaded on GPU systems or as fallback)
       - ./docker/localai/disabled.yaml:/aio/gpu-8g/image-gen.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/gpu-8g/speech-to-text.yaml:ro
@@ -625,7 +639,9 @@ services:
       # intel profile
       - ./docker/localai/disabled.yaml:/aio/intel/image-gen.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/intel/speech-to-text.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/intel/stt.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/intel/text-to-speech.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/intel/tts.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/intel/vad.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/intel/vision.yaml:ro
     healthcheck:

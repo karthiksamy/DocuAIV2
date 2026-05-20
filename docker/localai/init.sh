@@ -50,7 +50,7 @@ for f in /models/*.gguf /models/*.safetensors; do
     [ -f "$f" ] || continue
     base=$(basename "$f" | tr '[:upper:]' '[:lower:]')
     if echo "$base" | grep -qiE \
-        "whisper|silero|piper|stable.diff|dreamshaper|mmproj|stable-diffusion"; then
+        "whisper|silero|piper|stable.diff|dreamshaper|mmproj|stable-diffusion|glm-ocr|minicpm-v"; then
         rm -f "$f"
         echo "[init] Removed (audio/image GGUF): $(basename $f)"
     fi
