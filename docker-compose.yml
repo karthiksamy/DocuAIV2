@@ -582,6 +582,10 @@ services:
     pull_policy: if_not_present
     container_name: docuai_svc_localai
     restart: unless-stopped
+    # Wrapper that disables audio/image models before starting LocalAI.
+    # Gallery metadata (._gallery_*.yaml) is left intact so users can
+    # install any model on demand via http://localhost:8080.
+    entrypoint: ["/bin/sh", "/docker/localai/init.sh"]
     ports:
       - "8080:8080"
     environment:
@@ -596,9 +600,13 @@ services:
       - LOCALAI_BACKEND_ASSETS_PATH=/models/.backends
     volumes:
       - svc_models_localai:/models
-      # Suppress the AIO image-gen config that downloads DreamShaper (~4 GB Stable Diffusion
-      # model) which is unneeded for document AI workloads.
-      - ./docker/localai/image-gen-disabled.yaml:/aio/gpu-8g/image-gen.yaml:ro
+      # Startup wrapper — disables audio/image model configs before LocalAI loads them
+      - ./docker/localai/init.sh:/docker/localai/init.sh:ro
+      # Override AIO startup configs to prevent auto-downloading audio/image models
+      - ./docker/localai/disabled.yaml:/aio/gpu-8g/image-gen.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/gpu-8g/tts.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/gpu-8g/stt.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/gpu-8g/vad.yaml:ro
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:8080/readyz || exit 1"]
       interval: 20s
