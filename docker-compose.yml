@@ -336,6 +336,8 @@ services:
       - ./data/models:/models
       # GGUF model storage — shared with svc-llamacpp Docker container.
       - llamacpp_models:/llamacpp-models
+      # LocalAI model storage — allows backend to delete models directly.
+      - svc_models_localai:/localai-models
     deploy:
       resources:
         reservations:

@@ -44,6 +44,18 @@ rm -f  /models/silero-vad.onnx                          2>/dev/null \
 find /models -name "*.partial" -delete 2>/dev/null       \
     && echo "[init] Removed: stale .partial files"
 
+# Remove GGUF files that belong to disabled model categories.
+# We scan for GGUFs whose name contains known audio/image/vision keywords.
+for f in /models/*.gguf /models/*.safetensors; do
+    [ -f "$f" ] || continue
+    base=$(basename "$f" | tr '[:upper:]' '[:lower:]')
+    if echo "$base" | grep -qiE \
+        "whisper|silero|piper|stable.diff|dreamshaper|mmproj|stable-diffusion"; then
+        rm -f "$f"
+        echo "[init] Removed (audio/image GGUF): $(basename $f)"
+    fi
+done
+
 # ── 4. Disable vllm-backend embedding YAMLs ──────────────────────────────────
 # Gallery installs can write configs that use vllm as the embedding backend.
 # vllm cannot run on CPU-only containers; disable these so LocalAI uses the

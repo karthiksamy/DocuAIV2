@@ -706,16 +706,67 @@ async def delete_gguf_model(
     elif backend == "localai":
         if not model:
             raise HTTPException(400, "model name is required")
+
+        localai_models_dir = "/localai-models"
+        if not os.path.isdir(localai_models_dir):
+            raise HTTPException(503, "LocalAI models volume not mounted at /localai-models")
+
+        # Find all YAMLs whose 'name:' field matches the requested model name.
+        deleted_yamls: list[str] = []
+        gguf_paths_to_delete: list[str] = []
+
         try:
-            async with _httpx.AsyncClient(timeout=10) as c:
-                r = await c.delete(f"{_LOCALAI_INTERNAL_URL}/models/{model}")
-                if r.status_code not in (200, 204, 404):
-                    raise HTTPException(500, f"LocalAI returned {r.status_code}")
+            for fname in os.listdir(localai_models_dir):
+                if not fname.endswith(".yaml"):
+                    continue
+                yaml_path = os.path.join(localai_models_dir, fname)
+                try:
+                    with open(yaml_path) as fh:
+                        content = fh.read()
+                except OSError:
+                    continue
+
+                # Check if this YAML belongs to the requested model
+                # (matches on 'name: <model>' line)
+                import re as _re
+                if not _re.search(
+                    rf"^\s*name:\s*['\"]?{_re.escape(model)}['\"]?\s*$",
+                    content, _re.MULTILINE
+                ):
+                    continue
+
+                # Extract the model file path from 'model: <path>' line
+                m = _re.search(r"^\s+model:\s*['\"]?([^'\"#\r\n]+)['\"]?",
+                               content, _re.MULTILINE)
+                if m:
+                    model_file = m.group(1).strip()
+                    # Only handle local paths (not URLs)
+                    if not _re.match(r'^(https?://|huggingface://|s3://)', model_file):
+                        candidate = (model_file if model_file.startswith("/")
+                                     else os.path.join(localai_models_dir, model_file))
+                        if os.path.isfile(candidate):
+                            gguf_paths_to_delete.append(candidate)
+
+                deleted_yamls.append(yaml_path)
+
+            if not deleted_yamls:
+                raise HTTPException(404, f"No LocalAI model config found for '{model}'")
+
+            for p in deleted_yamls:
+                os.remove(p)
+            for p in gguf_paths_to_delete:
+                os.remove(p)
+
         except HTTPException:
             raise
         except Exception as e:
             raise HTTPException(500, f"Failed to delete LocalAI model: {e}")
-        return {"message": f"Deleted {model} from LocalAI"}
+
+        return {
+            "message": f"Deleted '{model}' from LocalAI",
+            "configs_removed": len(deleted_yamls),
+            "files_removed": len(gguf_paths_to_delete),
+        }
 
     else:
         raise HTTPException(400, f"Unsupported backend: {backend}")

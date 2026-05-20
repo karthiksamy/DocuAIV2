@@ -460,6 +460,7 @@ const CATEGORY_META: Record<string, { label: string; icon: any; color: string }>
 }
 
 function formatSize(gb: number) {
+  if (!gb || gb <= 0) return ''
   if (gb < 1) return `${Math.round(gb * 1000)} MB`
   return `${gb.toFixed(1)} GB`
 }
@@ -868,18 +869,22 @@ function GgufInstallCard({
                 {entry.contextSize >= 1000 ? `${Math.round(entry.contextSize / 1000)}K ctx` : `${entry.contextSize} ctx`}
               </span>
             )}
-            <span className="text-xs px-1.5 py-0.5 rounded font-mono"
-              style={{ background: 'var(--bg-overlay)', color: 'var(--text-muted)', border: '1px solid var(--border)' }}>
-              {entry.id}
-            </span>
+            {entry.id !== entry.displayName && (
+              <span className="text-xs px-1.5 py-0.5 rounded font-mono"
+                style={{ background: 'var(--bg-overlay)', color: 'var(--text-muted)', border: '1px solid var(--border)' }}>
+                {entry.id}
+              </span>
+            )}
           </div>
         </div>
 
         <div className="flex flex-col items-end gap-1.5 flex-shrink-0">
-          <span className="text-xs px-2 py-1 rounded-lg"
-            style={{ background: 'var(--bg-overlay)', color: 'var(--text-muted)' }}>
-            {formatSize(entry.sizeGb)}
-          </span>
+          {formatSize(entry.sizeGb) && (
+            <span className="text-xs px-2 py-1 rounded-lg"
+              style={{ background: 'var(--bg-overlay)', color: 'var(--text-muted)' }}>
+              {formatSize(entry.sizeGb)}
+            </span>
+          )}
           {!isDone && !isDownloading && (
             <button onClick={() => onInstall(entry)}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium"
@@ -972,7 +977,7 @@ function galleryToEntry(m: LocalAIGalleryModel): CatalogEntry {
   const cat: CatalogEntry['category'] = isEmbed ? 'embedding' : isPowerful ? 'powerful' : isCode ? 'code' : 'fast'
   return {
     id: m.name,
-    displayName: m.name.replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase()),
+    displayName: m.name,
     description: m.description || '',
     category: cat,
     sizeGb: 0,
