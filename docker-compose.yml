@@ -217,7 +217,7 @@ services:
           then
             echo "Starting llama-server: $$MODEL"
 
-            /llama-server -m "$$MODEL" \
+            /app/llama-server -m "$$MODEL" \
               --host 0.0.0.0 \
               --port 8081 \
               --embedding \
