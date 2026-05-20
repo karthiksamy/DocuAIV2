@@ -79,28 +79,3 @@ services:
       resources:
         reservations:
           devices: []
-    # CPU mode: disable GPU layers, keep the same discovery loop as the GPU variant
-    entrypoint: ["/bin/sh", "-c"]
-    command: |
-      while true; do
-        MODEL=$$(find /models -name "*.gguf" -not -name "*.partial" 2>/dev/null | sort | head -1)
-
-        if [ -n "$$MODEL" ]; then
-          echo "==> Starting llama-server: $$MODEL"
-
-          /llama-server \
-            -m "$$MODEL" \
-            --host 0.0.0.0 \
-            --port 8081 \
-            --embedding \
-            -c 8192 \
-            -ngl 0 \
-            --parallel 4 || true
-
-          echo "==> llama-server exited — restarting in 5 s..."
-          sleep 5
-        else
-          echo "==> No .gguf model in /models — waiting..."
-          sleep 15
-        fi
-      done
