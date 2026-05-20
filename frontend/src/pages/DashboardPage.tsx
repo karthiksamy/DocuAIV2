@@ -1,8 +1,9 @@
 import { useQuery } from 'react-query'
 import { Link } from 'react-router-dom'
-import { FileText, MessageSquare, Database, TrendingUp, Plus, ArrowRight, Clock, CheckCircle2, AlertCircle, Cpu } from 'lucide-react'
-import { documentsApi, chatApi } from '../services/api'
+import { FileText, MessageSquare, Database, Plus, ArrowRight, Clock, CheckCircle2, AlertCircle, Cpu, Wifi, WifiOff, Settings } from 'lucide-react'
+import { documentsApi, chatApi, api } from '../services/api'
 import { useAuthStore } from '../store/authStore'
+import { useSettingsStore } from '../store/settingsStore'
 import { formatDistanceToNow } from 'date-fns'
 import type { Document, ChatSession } from '../types'
 
@@ -39,6 +40,102 @@ function DocTypeBadge({ type }: { type: string | null }) {
   )
 }
 
+function SystemHealthBar() {
+  const user = useAuthStore(s => s.user)
+  const { settings } = useSettingsStore()
+  const isAdmin = user?.role === 'admin'
+
+  const { data: installed = [], isLoading: loadingModels } = useQuery(
+    ['dashboard-installed-models'],
+    () => api.get('/models/installed').then(r => r.data.models as { name: string }[]),
+    { staleTime: 60000, retry: false },
+  )
+
+  const { data: fnAssign } = useQuery(
+    ['dashboard-functions'],
+    () => api.get('/models/functions').then(r => r.data),
+    { staleTime: 60000, retry: false },
+  )
+
+  const ollamaOk = installed.length > 0
+  const chatModel = fnAssign?.chat?.model || settings.default_model || ''
+  const embedModel = fnAssign?.embedding?.model || settings.embedding_model || ''
+  const chatBackend = fnAssign?.chat?.backend || settings.chat_backend || 'ollama'
+  const embedBackend = fnAssign?.embedding?.backend || settings.embedding_backend || 'ollama'
+
+  const checks = [
+    {
+      label: 'AI Backend',
+      ok: ollamaOk || chatBackend !== 'ollama',
+      detail: ollamaOk ? `${installed.length} model${installed.length !== 1 ? 's' : ''} installed` : loadingModels ? 'Checking…' : 'Ollama unreachable',
+      icon: ollamaOk ? Wifi : WifiOff,
+      link: isAdmin ? '/models' : null,
+    },
+    {
+      label: 'Chat Model',
+      ok: !!chatModel,
+      detail: chatModel ? `${chatModel} (${chatBackend})` : 'Not configured',
+      icon: MessageSquare,
+      link: isAdmin ? '/models' : null,
+    },
+    {
+      label: 'Embedding Model',
+      ok: !!embedModel,
+      detail: embedModel ? `${embedModel} (${embedBackend})` : 'Not configured',
+      icon: Database,
+      link: isAdmin ? '/models' : null,
+    },
+  ]
+
+  const allOk = checks.every(c => c.ok)
+  const anyIssue = checks.some(c => !c.ok)
+
+  if (!isAdmin && allOk) return null
+
+  return (
+    <div className="rounded-xl p-4 border flex flex-col sm:flex-row sm:items-center gap-3"
+      style={{
+        background: anyIssue ? 'rgba(245,158,11,0.06)' : 'rgba(52,211,153,0.06)',
+        borderColor: anyIssue ? 'rgba(245,158,11,0.25)' : 'rgba(52,211,153,0.25)',
+      }}>
+      <div className="flex items-center gap-2 flex-shrink-0">
+        {anyIssue
+          ? <AlertCircle size={16} style={{ color: 'var(--warning)' }} />
+          : <CheckCircle2 size={16} style={{ color: 'var(--success)' }} />}
+        <span className="text-xs font-semibold" style={{ color: anyIssue ? 'var(--warning)' : 'var(--success)' }}>
+          {anyIssue ? 'Setup needed' : 'System ready'}
+        </span>
+      </div>
+      <div className="flex flex-wrap gap-3 flex-1">
+        {checks.map(c => (
+          <div key={c.label} className="flex items-center gap-1.5">
+            <span className="w-1.5 h-1.5 rounded-full flex-shrink-0"
+              style={{ background: c.ok ? 'var(--success)' : 'var(--warning)' }} />
+            <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+              <span style={{ color: 'var(--text-secondary)' }}>{c.label}:</span>{' '}
+              {c.detail}
+            </span>
+          </div>
+        ))}
+      </div>
+      {isAdmin && anyIssue && (
+        <Link to="/setup"
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold flex-shrink-0 transition-all hover:opacity-80"
+          style={{ background: 'var(--accent)', color: '#fff' }}>
+          <Settings size={12} /> Fix Setup
+        </Link>
+      )}
+      {isAdmin && !anyIssue && (
+        <Link to="/models"
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium flex-shrink-0 transition-all hover:opacity-80"
+          style={{ background: 'var(--bg-overlay)', color: 'var(--text-secondary)', border: '1px solid var(--border-subtle)' }}>
+          <Cpu size={12} /> Manage Models
+        </Link>
+      )}
+    </div>
+  )
+}
+
 export default function DashboardPage() {
   const user = useAuthStore(s => s.user)
   const { data: stats } = useQuery('doc-stats', () => documentsApi.stats().then(r => r.data))
@@ -71,6 +168,9 @@ export default function DashboardPage() {
           </Link>
         </div>
       </div>
+
+      {/* System health — shown to admins always, to users only when there's an issue */}
+      <SystemHealthBar />
 
       {/* Stats */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
