@@ -71,18 +71,16 @@ for yaml in /models/*.yaml; do
     fi
 done
 
-# ── 5. Disable any YAML that references a remote model URL ───────────────────
-# AIO ships YAMLs that point to huggingface:// / https:// / s3:// URLs.
-# When LOCALAI_DISABLE_AUTODOWNLOAD is not fully honoured these trigger
-# background downloads of hundreds of MB on every restart.
-# Disable them all — users install models explicitly via the Models page.
+# ── 5. Disable any YAML that contains ANY remote URL anywhere ────────────────
+# AIO ships YAMLs that point to huggingface:// / https:// / s3:// URLs in
+# any field (model:, voice:, download_files:, sources:, uri:, url:, etc.).
+# Scanning the whole file catches voice, rerank, and LLM preloads alike.
+# Users install models explicitly via the Models page — nothing auto-downloads.
 for yaml in /models/*.yaml; do
     [ -f "$yaml" ] || continue
-    # Check every "model:" value line in the file (top-level and nested)
-    if grep -E "^\s+model:\s" "$yaml" 2>/dev/null | \
-       grep -qiE "huggingface://|https?://|s3://|hf\.co/"; then
+    if grep -qiE "huggingface://|https?://|s3://|hf\.co/" "$yaml" 2>/dev/null; then
         mv "$yaml" "${yaml}.disabled"
-        echo "[init] Disabled (remote URL ref): $(basename "$yaml")"
+        echo "[init] Disabled (remote URL): $(basename "$yaml")"
     fi
 done
 
