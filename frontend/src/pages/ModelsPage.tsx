@@ -58,123 +58,274 @@ interface CatalogEntry {
 }
 
 const LLAMACPP_CATALOG: CatalogEntry[] = [
+  // ── Embedding Models ─────────────────────────────────────────────────────────
   {
     id: 'nomic-embed-text-v1.5.Q4_K_M.gguf',
     displayName: 'Nomic Embed Text v1.5',
     description: 'Default embedding model — fast, accurate, 8K context. Ideal for DocuAI RAG.',
-    category: 'embedding',
-    sizeGb: 0.074,
+    category: 'embedding', sizeGb: 0.074,
     url: 'https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/main/nomic-embed-text-v1.5.Q4_K_M.gguf',
-    contextSize: 8192,
-    recommended: true,
-    embedding: true,
+    contextSize: 8192, recommended: true, embedding: true,
   },
   {
     id: 'mxbai-embed-large-v1.Q4_K_M.gguf',
     displayName: 'MxBai Embed Large v1',
     description: 'High-accuracy 335M embedding model from Mixedbread AI. Strong retrieval quality.',
-    category: 'embedding',
-    sizeGb: 0.34,
+    category: 'embedding', sizeGb: 0.34,
     url: 'https://huggingface.co/ChristianAzinn/mxbai-embed-large-v1-gguf/resolve/main/mxbai-embed-large-v1.Q4_K_M.gguf',
-    contextSize: 512,
-    embedding: true,
+    contextSize: 512, embedding: true,
+  },
+  {
+    id: 'bge-large-en-v1.5-Q4_K_M.gguf',
+    displayName: 'BGE Large EN v1.5',
+    description: 'BAAI BGE large English embedding — top retrieval quality on MTEB benchmark.',
+    category: 'embedding', sizeGb: 0.34,
+    url: 'https://huggingface.co/gpustack/bge-large-en-v1.5-GGUF/resolve/main/bge-large-en-v1.5-Q4_K_M.gguf',
+    contextSize: 512, embedding: true,
+  },
+  {
+    id: 'bge-m3-Q4_K_M.gguf',
+    displayName: 'BGE-M3',
+    description: 'Multilingual embedding model. Supports 100+ languages. Best for multilingual RAG.',
+    category: 'embedding', sizeGb: 1.1,
+    url: 'https://huggingface.co/gpustack/bge-m3-GGUF/resolve/main/bge-m3-Q4_K_M.gguf',
+    contextSize: 8192, embedding: true,
   },
   {
     id: 'all-MiniLM-L6-v2.Q4_K_M.gguf',
     displayName: 'All-MiniLM-L6-v2',
     description: 'Tiny 22 MB embedding model — ideal for very low-memory setups. 384-dim.',
-    category: 'embedding',
-    sizeGb: 0.022,
+    category: 'embedding', sizeGb: 0.022,
     url: 'https://huggingface.co/leliuga/all-MiniLM-L6-v2-GGUF/resolve/main/all-MiniLM-L6-v2.Q4_K_M.gguf',
-    contextSize: 512,
-    embedding: true,
+    contextSize: 512, embedding: true,
   },
+  // ── Fast Chat Models ─────────────────────────────────────────────────────────
   {
     id: 'Llama-3.2-1B-Instruct-Q4_K_M.gguf',
     displayName: 'Llama 3.2 · 1B Instruct',
     description: 'Tiny 1B chat model from Meta. Runs on any hardware with minimal RAM.',
-    category: 'fast',
-    sizeGb: 0.77,
+    category: 'fast', sizeGb: 0.77,
     url: 'https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf',
+    contextSize: 8192,
+  },
+  {
+    id: 'Llama-3.2-3B-Instruct-Q4_K_M.gguf',
+    displayName: 'Llama 3.2 · 3B Instruct',
+    description: 'Meta 3B model — great balance of speed and quality. Ideal for LLM correction.',
+    category: 'fast', sizeGb: 1.9,
+    url: 'https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf',
     contextSize: 8192,
   },
   {
     id: 'Phi-3.5-mini-instruct-Q4_K_M.gguf',
     displayName: 'Phi-3.5 Mini Instruct',
     description: "Microsoft's 3.8B model with 128K context. Excellent reasoning for its size.",
-    category: 'fast',
-    sizeGb: 2.2,
+    category: 'fast', sizeGb: 2.2,
     url: 'https://huggingface.co/bartowski/Phi-3.5-mini-instruct-GGUF/resolve/main/Phi-3.5-mini-instruct-Q4_K_M.gguf',
     contextSize: 128000,
   },
   {
+    id: 'gemma-3-4b-it-Q4_K_M.gguf',
+    displayName: 'Gemma 3 · 4B Instruct',
+    description: "Google's 4B Gemma 3 instruction model. Strong multilingual support, fast inference.",
+    category: 'fast', sizeGb: 2.5,
+    url: 'https://huggingface.co/bartowski/gemma-3-4b-it-GGUF/resolve/main/gemma-3-4b-it-Q4_K_M.gguf',
+    contextSize: 8192,
+  },
+  // ── Balanced Chat Models ─────────────────────────────────────────────────────
+  {
     id: 'Mistral-7B-Instruct-v0.3-Q4_K_M.gguf',
     displayName: 'Mistral 7B Instruct v0.3',
     description: 'Balanced 7B instruction model with 32K context. Great for RAG and chat.',
-    category: 'balanced',
-    sizeGb: 4.1,
+    category: 'balanced', sizeGb: 4.1,
     url: 'https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF/resolve/main/Mistral-7B-Instruct-v0.3-Q4_K_M.gguf',
     contextSize: 32768,
+  },
+  {
+    id: 'Llama-3.1-8B-Instruct-Q4_K_M.gguf',
+    displayName: 'Llama 3.1 · 8B Instruct',
+    description: 'Meta 8B flagship with 128K context. Excellent all-round chat and RAG model.',
+    category: 'balanced', sizeGb: 4.7,
+    url: 'https://huggingface.co/bartowski/Llama-3.1-8B-Instruct-GGUF/resolve/main/Llama-3.1-8B-Instruct-Q4_K_M.gguf',
+    contextSize: 131072,
+  },
+  {
+    id: 'Qwen2.5-7B-Instruct-Q4_K_M.gguf',
+    displayName: 'Qwen 2.5 · 7B Instruct',
+    description: 'Alibaba 7B model. Excellent at instruction following and multilingual tasks.',
+    category: 'balanced', sizeGb: 4.4,
+    url: 'https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/Qwen2.5-7B-Instruct-Q4_K_M.gguf',
+    contextSize: 32768,
+  },
+  // ── Powerful / Reasoning ─────────────────────────────────────────────────────
+  {
+    id: 'DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf',
+    displayName: 'DeepSeek R1 · 7B Distill',
+    description: 'Reasoning-focused 7B model distilled from R1. Strong for document analysis.',
+    category: 'powerful', sizeGb: 4.7,
+    url: 'https://huggingface.co/bartowski/DeepSeek-R1-Distill-Qwen-7B-GGUF/resolve/main/DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf',
+    contextSize: 131072,
+  },
+  {
+    id: 'Qwen2.5-14B-Instruct-Q4_K_M.gguf',
+    displayName: 'Qwen 2.5 · 14B Instruct',
+    description: 'High-quality 14B model for demanding tasks. Best on machines with 16 GB+ RAM.',
+    category: 'powerful', sizeGb: 8.6,
+    url: 'https://huggingface.co/bartowski/Qwen2.5-14B-Instruct-GGUF/resolve/main/Qwen2.5-14B-Instruct-Q4_K_M.gguf',
+    contextSize: 32768,
+  },
+  // ── Code Models ──────────────────────────────────────────────────────────────
+  {
+    id: 'Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf',
+    displayName: 'Qwen 2.5 Coder · 7B',
+    description: 'Alibaba dedicated code model. Excellent at code generation and completion.',
+    category: 'code', sizeGb: 4.4,
+    url: 'https://huggingface.co/bartowski/Qwen2.5-Coder-7B-Instruct-GGUF/resolve/main/Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf',
+    contextSize: 32768,
+  },
+  {
+    id: 'DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M.gguf',
+    displayName: 'DeepSeek Coder V2 Lite',
+    description: 'Lightweight 16B MoE code model — state-of-the-art code completion in GGUF.',
+    category: 'code', sizeGb: 9.7,
+    url: 'https://huggingface.co/bartowski/DeepSeek-Coder-V2-Lite-Instruct-GGUF/resolve/main/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M.gguf',
+    contextSize: 163840,
   },
 ]
 
 const LOCALAI_CATALOG: CatalogEntry[] = [
+  // ── Embedding Models ─────────────────────────────────────────────────────────
   {
     id: 'nomic-embed-text',
     displayName: 'Nomic Embed Text v1.5',
     description: 'Fast and accurate embedding model. Perfect for semantic search with LocalAI.',
-    category: 'embedding',
-    sizeGb: 0.074,
+    category: 'embedding', sizeGb: 0.074,
     url: 'https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/main/nomic-embed-text-v1.5.Q4_K_M.gguf',
-    contextSize: 8192,
-    recommended: true,
-    embedding: true,
+    contextSize: 8192, recommended: true, embedding: true,
   },
   {
     id: 'mxbai-embed-large',
     displayName: 'MxBai Embed Large v1',
     description: 'High-accuracy 335M embedding model from Mixedbread AI.',
-    category: 'embedding',
-    sizeGb: 0.34,
+    category: 'embedding', sizeGb: 0.34,
     url: 'https://huggingface.co/ChristianAzinn/mxbai-embed-large-v1-gguf/resolve/main/mxbai-embed-large-v1.Q4_K_M.gguf',
-    contextSize: 512,
-    embedding: true,
+    contextSize: 512, embedding: true,
   },
+  {
+    id: 'bge-large-en-v1.5',
+    displayName: 'BGE Large EN v1.5',
+    description: 'BAAI BGE large English embedding — top MTEB retrieval quality via LocalAI.',
+    category: 'embedding', sizeGb: 0.34,
+    url: 'https://huggingface.co/gpustack/bge-large-en-v1.5-GGUF/resolve/main/bge-large-en-v1.5-Q4_K_M.gguf',
+    contextSize: 512, embedding: true,
+  },
+  {
+    id: 'bge-m3',
+    displayName: 'BGE-M3',
+    description: 'Multilingual embedding, 100+ languages. Best for multilingual document RAG.',
+    category: 'embedding', sizeGb: 1.1,
+    url: 'https://huggingface.co/gpustack/bge-m3-GGUF/resolve/main/bge-m3-Q4_K_M.gguf',
+    contextSize: 8192, embedding: true,
+  },
+  {
+    id: 'all-minilm-l6-v2',
+    displayName: 'All-MiniLM-L6-v2',
+    description: 'Ultra-lightweight 22 MB embedding model. Ideal for low-memory LocalAI setups.',
+    category: 'embedding', sizeGb: 0.022,
+    url: 'https://huggingface.co/leliuga/all-MiniLM-L6-v2-GGUF/resolve/main/all-MiniLM-L6-v2.Q4_K_M.gguf',
+    contextSize: 512, embedding: true,
+  },
+  // ── Fast Chat / Correction Models ────────────────────────────────────────────
   {
     id: 'llama-3.2-1b-instruct',
     displayName: 'Llama 3.2 · 1B Instruct',
-    description: 'Tiny Meta chat model. Minimal VRAM, fast responses via LocalAI.',
-    category: 'fast',
-    sizeGb: 0.77,
+    description: 'Tiny Meta model. Minimal VRAM, fast responses. Good for text/LLM correction.',
+    category: 'fast', sizeGb: 0.77,
     url: 'https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf',
+    contextSize: 8192,
+  },
+  {
+    id: 'llama-3.2-3b-instruct',
+    displayName: 'Llama 3.2 · 3B Instruct',
+    description: 'Meta 3B — ideal balance of speed and quality. Recommended for LLM correction.',
+    category: 'fast', sizeGb: 1.9,
+    url: 'https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf',
     contextSize: 8192,
   },
   {
     id: 'phi-3.5-mini-instruct',
     displayName: 'Phi-3.5 Mini Instruct',
     description: "Microsoft's compact 3.8B model. 128K context. Fast via LocalAI GPU.",
-    category: 'fast',
-    sizeGb: 2.2,
+    category: 'fast', sizeGb: 2.2,
     url: 'https://huggingface.co/bartowski/Phi-3.5-mini-instruct-GGUF/resolve/main/Phi-3.5-mini-instruct-Q4_K_M.gguf',
     contextSize: 128000,
   },
   {
+    id: 'gemma-3-4b-it',
+    displayName: 'Gemma 3 · 4B Instruct',
+    description: "Google's 4B Gemma 3 model. Multilingual, efficient OCR correction backend.",
+    category: 'fast', sizeGb: 2.5,
+    url: 'https://huggingface.co/bartowski/gemma-3-4b-it-GGUF/resolve/main/gemma-3-4b-it-Q4_K_M.gguf',
+    contextSize: 8192,
+  },
+  // ── Balanced Chat Models ─────────────────────────────────────────────────────
+  {
     id: 'mistral-7b-instruct',
     displayName: 'Mistral 7B Instruct v0.3',
     description: 'Balanced 7B model. Excellent instruction following and RAG performance.',
-    category: 'balanced',
-    sizeGb: 4.1,
+    category: 'balanced', sizeGb: 4.1,
     url: 'https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF/resolve/main/Mistral-7B-Instruct-v0.3-Q4_K_M.gguf',
     contextSize: 32768,
   },
   {
+    id: 'llama-3.1-8b-instruct',
+    displayName: 'Llama 3.1 · 8B Instruct',
+    description: 'Meta 8B flagship with 128K context. Best all-round chat and document RAG.',
+    category: 'balanced', sizeGb: 4.7,
+    url: 'https://huggingface.co/bartowski/Llama-3.1-8B-Instruct-GGUF/resolve/main/Llama-3.1-8B-Instruct-Q4_K_M.gguf',
+    contextSize: 131072,
+  },
+  {
+    id: 'qwen2.5-7b-instruct',
+    displayName: 'Qwen 2.5 · 7B Instruct',
+    description: 'Alibaba 7B model. Excellent multilingual instruction following via LocalAI.',
+    category: 'balanced', sizeGb: 4.4,
+    url: 'https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/Qwen2.5-7B-Instruct-Q4_K_M.gguf',
+    contextSize: 32768,
+  },
+  // ── Powerful / Reasoning ─────────────────────────────────────────────────────
+  {
     id: 'deepseek-r1-7b',
     displayName: 'DeepSeek R1 · 7B Distill',
     description: 'Reasoning-focused 7B model distilled from R1. Strong for document analysis.',
-    category: 'powerful',
-    sizeGb: 4.7,
+    category: 'powerful', sizeGb: 4.7,
     url: 'https://huggingface.co/bartowski/DeepSeek-R1-Distill-Qwen-7B-GGUF/resolve/main/DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf',
     contextSize: 131072,
+  },
+  {
+    id: 'qwen2.5-14b-instruct',
+    displayName: 'Qwen 2.5 · 14B Instruct',
+    description: 'High-quality 14B model for demanding tasks. Best on 16 GB+ VRAM machines.',
+    category: 'powerful', sizeGb: 8.6,
+    url: 'https://huggingface.co/bartowski/Qwen2.5-14B-Instruct-GGUF/resolve/main/Qwen2.5-14B-Instruct-Q4_K_M.gguf',
+    contextSize: 32768,
+  },
+  // ── Code Models ──────────────────────────────────────────────────────────────
+  {
+    id: 'qwen2.5-coder-7b-instruct',
+    displayName: 'Qwen 2.5 Coder · 7B',
+    description: 'Alibaba dedicated code generation model. Excellent code completion via LocalAI.',
+    category: 'code', sizeGb: 4.4,
+    url: 'https://huggingface.co/bartowski/Qwen2.5-Coder-7B-Instruct-GGUF/resolve/main/Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf',
+    contextSize: 32768,
+  },
+  {
+    id: 'deepseek-coder-v2-lite-instruct',
+    displayName: 'DeepSeek Coder V2 Lite',
+    description: 'Lightweight 16B MoE code model — state-of-the-art code completion via LocalAI.',
+    category: 'code', sizeGb: 9.7,
+    url: 'https://huggingface.co/bartowski/DeepSeek-Coder-V2-Lite-Instruct-GGUF/resolve/main/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M.gguf',
+    contextSize: 163840,
   },
 ]
 
@@ -652,18 +803,29 @@ function GgufInstallCard({
   installed,
   state,
   onInstall,
+  onAssign,
   hubColor,
 }: {
   entry: CatalogEntry
   installed: boolean
   state?: GgufInstallState
   onInstall: (entry: CatalogEntry) => void
+  onAssign?: (fn: 'chat' | 'embedding' | 'llm_correction' | 'text_correction') => void
   hubColor: string
 }) {
   const catMeta = CATEGORY_META[entry.category] || CATEGORY_META.other
   const CatIcon = catMeta.icon
   const isDownloading = state?.status === 'downloading'
   const isDone = state?.status === 'done' || installed
+  const justInstalled = state?.status === 'done'
+
+  const assignButtons = entry.embedding
+    ? [{ fn: 'embedding' as const, label: 'Set as Embedding' }]
+    : [
+        { fn: 'chat' as const, label: 'Chat & RAG' },
+        { fn: 'llm_correction' as const, label: 'LLM Correction' },
+        { fn: 'text_correction' as const, label: 'Text Correction' },
+      ]
 
   return (
     <div className="rounded-xl p-4 border transition-all"
@@ -740,13 +902,8 @@ function GgufInstallCard({
             <span>{state.progress > 0 ? `${state.progress}%` : ''}</span>
           </div>
           <div className="h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--bg-overlay)' }}>
-            <div
-              className="h-full rounded-full transition-all duration-500"
-              style={{
-                width: `${Math.max(state.progress, 3)}%`,
-                background: hubColor,
-              }}
-            />
+            <div className="h-full rounded-full transition-all duration-500"
+              style={{ width: `${Math.max(state.progress, 3)}%`, background: hubColor }} />
           </div>
         </div>
       )}
@@ -756,24 +913,202 @@ function GgufInstallCard({
           <AlertTriangle size={10} className="inline mr-1" />{state.error}
         </p>
       )}
+
+      {/* Quick-assign buttons — shown after fresh install or when already installed */}
+      {isDone && onAssign && (
+        <div className="mt-3 pt-3 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+          <p className="text-xs mb-2 font-medium" style={{ color: justInstalled ? '#34d399' : 'var(--text-muted)' }}>
+            {justInstalled ? '✓ Installed! Assign to function:' : 'Assign to function:'}
+          </p>
+          <div className="flex flex-wrap gap-1.5">
+            {assignButtons.map(btn => (
+              <button key={btn.fn} onClick={() => onAssign(btn.fn)}
+                className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition-all"
+                style={{ background: `${hubColor}20`, color: hubColor, border: `1px solid ${hubColor}40` }}>
+                {btn.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+// ─── Assign Function Modal ────────────────────────────────────────────────────
+type AssignFn = 'chat' | 'embedding' | 'llm_correction' | 'text_correction'
+
+function AssignFunctionModal({
+  fn,
+  installedList,
+  embedInstalledList,
+  localaiInstalledModels,
+  llamacppInstalledFiles,
+  currentSettings,
+  onAssign,
+  onClose,
+}: {
+  fn: AssignFn
+  installedList: ModelMeta[]
+  embedInstalledList: ModelMeta[]
+  localaiInstalledModels: string[]
+  llamacppInstalledFiles: string[]
+  currentSettings: any
+  onAssign: (backend: string, model: string) => Promise<void>
+  onClose: () => void
+}) {
+  const [assigning, setAssigning] = useState<string | null>(null)
+
+  const FN_LABEL: Record<AssignFn, string> = {
+    chat: 'Chat & RAG',
+    embedding: 'Embedding',
+    llm_correction: 'LLM Correction',
+    text_correction: 'Text Correction',
+  }
+  const FN_DESC: Record<AssignFn, string> = {
+    chat: 'Primary chat model used for document Q&A and RAG.',
+    embedding: 'Vector embedding model for indexing and retrieval.',
+    llm_correction: 'Model used to correct OCR text during document ingestion.',
+    text_correction: 'Model used to polish text in the Text Corrector tool.',
+  }
+
+  // Current assignment per function
+  const current = {
+    chat:            { backend: currentSettings.chat_backend || 'ollama',            model: currentSettings.default_model || '' },
+    embedding:       { backend: currentSettings.embedding_backend || 'ollama',        model: currentSettings.embedding_model || '' },
+    llm_correction:  { backend: currentSettings.correction_backend || 'ollama',       model: currentSettings.default_model || '' },
+    text_correction: { backend: currentSettings.text_correction_backend || 'ollama',  model: currentSettings.text_correction_model || currentSettings.default_model || '' },
+  }[fn]
+
+  const handleAssign = async (backend: string, model: string) => {
+    const key = `${backend}:${model}`
+    setAssigning(key)
+    try {
+      await onAssign(backend, model)
+    } finally {
+      setAssigning(null)
+    }
+  }
+
+  const chatModels   = installedList.filter(m => m.category !== 'embedding')
+  const embedModels  = installedList.filter(m => m.category === 'embedding')
+
+  type Section = { backend: string; label: string; color: string; note?: string; models: { id: string; label: string }[] }
+  const sections: Section[] = []
+
+  if (fn === 'embedding') {
+    if (embedModels.length > 0) sections.push({ backend: 'ollama', label: 'Primary Ollama', color: '#34d399', models: embedModels.map(m => ({ id: m.name, label: m.display_name || m.name })) })
+    if (embedInstalledList.length > 0) sections.push({ backend: 'embed_ollama', label: 'Embed Ollama', note: 'port 11435', color: '#60a5fa', models: embedInstalledList.map(m => ({ id: m.name, label: m.display_name || m.name })) })
+    if (localaiInstalledModels.length > 0) sections.push({ backend: 'localai', label: 'LocalAI', color: '#f59e0b', models: localaiInstalledModels.map(id => ({ id, label: id })) })
+    if (llamacppInstalledFiles.length > 0) sections.push({ backend: 'llamacpp', label: 'llama.cpp', color: '#fb923c', models: llamacppInstalledFiles.map(f => ({ id: f.replace('.gguf', ''), label: f.replace('.gguf', '') })) })
+  } else {
+    const ollamaModels = fn === 'llm_correction'
+      ? [{ id: '__inherit__', label: `Inherit from Chat & RAG (${currentSettings.default_model || 'not set'})` }, ...chatModels.map(m => ({ id: m.name, label: m.display_name || m.name }))]
+      : (chatModels.length > 0 ? chatModels : installedList).map(m => ({ id: m.name, label: m.display_name || m.name }))
+    if (ollamaModels.length > 0) sections.push({ backend: 'ollama', label: 'Primary Ollama', color: '#34d399', models: ollamaModels })
+    if (localaiInstalledModels.length > 0) sections.push({ backend: 'localai', label: 'LocalAI', color: '#f59e0b', models: localaiInstalledModels.map(id => ({ id, label: id })) })
+    if (llamacppInstalledFiles.length > 0) sections.push({ backend: 'llamacpp', label: 'llama.cpp', color: '#fb923c', models: llamacppInstalledFiles.map(f => ({ id: f.replace('.gguf', ''), label: f.replace('.gguf', '') })) })
+  }
+
+  const isEmpty = sections.every(s => s.models.length === 0)
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      style={{ background: 'rgba(0,0,0,0.75)' }}
+      onClick={e => e.target === e.currentTarget && onClose()}>
+      <div className="w-full max-w-lg rounded-2xl elevated animate-slide-up flex flex-col" style={{ maxHeight: '82vh' }}>
+        {/* Header */}
+        <div className="flex items-start justify-between px-6 py-5 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
+          <div>
+            <h3 className="font-semibold text-base" style={{ fontFamily: 'Syne, sans-serif', color: 'var(--text-primary)' }}>
+              Assign — {FN_LABEL[fn]}
+            </h3>
+            <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>{FN_DESC[fn]}</p>
+            {current.model && (
+              <p className="text-xs mt-1.5 font-mono" style={{ color: 'var(--accent)' }}>
+                Current: <span style={{ color: 'var(--text-secondary)' }}>{current.backend}</span> / {current.model}
+              </p>
+            )}
+          </div>
+          <button onClick={onClose} className="mt-0.5" style={{ color: 'var(--text-muted)' }}><X size={16} /></button>
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto p-6 space-y-6">
+          {isEmpty ? (
+            <div className="text-center py-10">
+              <Bot size={36} className="mx-auto mb-3 opacity-20" style={{ color: 'var(--text-muted)' }} />
+              <p className="text-sm font-medium" style={{ color: 'var(--text-muted)' }}>No models installed yet</p>
+              <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
+                Pull models from Ollama Hub, HuggingFace, LocalAI, or llama.cpp tabs first.
+              </p>
+            </div>
+          ) : sections.map(sec => (
+            <div key={sec.backend}>
+              <div className="flex items-center gap-2 mb-3">
+                <span className="text-xs font-bold px-2 py-0.5 rounded-md"
+                  style={{ background: `${sec.color}18`, color: sec.color }}>
+                  {sec.label}
+                </span>
+                {sec.note && <span className="text-xs" style={{ color: 'var(--text-muted)' }}>{sec.note}</span>}
+                <span className="h-px flex-1" style={{ background: `${sec.color}20` }} />
+              </div>
+              <div className="space-y-1.5">
+                {sec.models.map(m => {
+                  const isCurrent = current.backend === sec.backend && current.model === m.id
+                  const isAssigning = assigning === `${sec.backend}:${m.id}`
+                  return (
+                    <button key={m.id}
+                      onClick={() => !isCurrent && !isAssigning && handleAssign(sec.backend, m.id)}
+                      disabled={isAssigning}
+                      className="w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl text-left transition-all border"
+                      style={isCurrent
+                        ? { background: `${sec.color}12`, borderColor: `${sec.color}40`, color: 'var(--text-primary)' }
+                        : { background: 'var(--bg-overlay)', borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}>
+                      <div className="flex-1 min-w-0">
+                        <p className="text-xs font-mono font-medium truncate">{m.label}</p>
+                      </div>
+                      <div className="flex items-center gap-1.5 flex-shrink-0">
+                        {isCurrent && (
+                          <span className="text-xs px-1.5 py-0.5 rounded font-semibold"
+                            style={{ background: `${sec.color}20`, color: sec.color }}>Active</span>
+                        )}
+                        {isAssigning
+                          ? <Loader2 size={12} className="animate-spin" style={{ color: sec.color }} />
+                          : !isCurrent && <span className="text-xs" style={{ color: 'var(--text-muted)' }}>Set →</span>
+                        }
+                      </div>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <div className="px-6 py-4 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+          <button onClick={onClose} className="btn-ghost text-sm w-full">Close</button>
+        </div>
+      </div>
     </div>
   )
 }
 
 // ─── GGUF Hub Panel ───────────────────────────────────────────────────────────
 function GgufHubPanel({
-  backend,
   catalog,
   installedIds,
   installStates,
   onInstall,
+  onAssign,
   hubColor,
 }: {
-  backend: 'llamacpp' | 'localai'
+  backend?: 'llamacpp' | 'localai'
   catalog: CatalogEntry[]
   installedIds: string[]
   installStates: Record<string, GgufInstallState>
   onInstall: (entry: CatalogEntry) => void
+  onAssign: (entry: CatalogEntry, fn: AssignFn) => void
   hubColor: string
 }) {
   const installedSet = new Set(installedIds)
@@ -792,6 +1127,7 @@ function GgufHubPanel({
             installed={installedSet.has(entry.id)}
             state={installStates[entry.id]}
             onInstall={onInstall}
+            onAssign={fn => onAssign(entry, fn)}
             hubColor={hubColor}
           />
         ))}
@@ -803,28 +1139,6 @@ function GgufHubPanel({
     <div className="space-y-6">
       {embedding.length > 0 && section('Embedding Models', embedding)}
       {chat.length > 0 && section('Chat Models', chat)}
-
-      {/* Usage note */}
-      <div className="rounded-xl p-4 text-xs space-y-1"
-        style={{ background: 'var(--bg-overlay)', border: '1px solid var(--border-subtle)', color: 'var(--text-muted)' }}>
-        <p className="font-semibold mb-2" style={{ color: 'var(--text-secondary)' }}>
-          <Info size={12} className="inline mr-1.5" />
-          After installing
-        </p>
-        {backend === 'llamacpp' ? (
-          <ul className="space-y-1 list-disc list-inside">
-            <li>The llama.cpp container detects the new file and starts automatically.</li>
-            <li>Go to <strong style={{ color: 'var(--text-secondary)' }}>Admin → AI Backends → llama.cpp</strong> and click <em>Fetch models</em> to register it.</li>
-            <li>Set it as your embedding or chat model in the Runtime config above.</li>
-          </ul>
-        ) : (
-          <ul className="space-y-1 list-disc list-inside">
-            <li>LocalAI downloads the model and registers it automatically.</li>
-            <li>Go to <strong style={{ color: 'var(--text-secondary)' }}>Admin → AI Backends → LocalAI</strong> and click <em>Fetch models</em> to confirm.</li>
-            <li>Set it as your embedding or chat model in the Runtime config above.</li>
-          </ul>
-        )}
-      </div>
     </div>
   )
 }
@@ -993,6 +1307,7 @@ export default function ModelsPage() {
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const [categoryFilter, setCategoryFilter] = useState('all')
   const [showCustom, setShowCustom] = useState(false)
+  const [pullTarget, setPullTarget] = useState<'chat' | 'embedding'>('chat')
   
   useEffect(() => {
     const t = setTimeout(() => setDebouncedSearch(search.trim()), 400)
@@ -1013,6 +1328,14 @@ export default function ModelsPage() {
 
   const { data: installed = [], refetch: refetchInstalled, isLoading: loadingInstalled } =
     useQuery(['models-installed'], () => api.get('/models/installed').then(r => r.data.models as ModelMeta[]))
+
+  const { data: embedInstalledData, refetch: refetchEmbedInstalled } =
+    useQuery(['models-installed-embed'], () => api.get('/models/installed/embed').then(r => r.data as { models: ModelMeta[]; count: number; available: boolean }), { staleTime: 30000, retry: false })
+  const embedInstalledList: ModelMeta[] = embedInstalledData?.models ?? []
+  const embedOllamaAvailable = embedInstalledData?.available ?? false
+
+  const { data: functionAssignments } =
+    useQuery(['models-functions'], () => api.get('/models/functions').then(r => r.data), { staleTime: 10000, retry: false })
 
   const { data: ollamaModels = [], isLoading: loadingOllama } =
     useQuery(['models-hub', 'ollama', debouncedSearch], () =>
@@ -1103,6 +1426,7 @@ export default function ModelsPage() {
     system_prompt: string
     embed_context_length: number | null
     reranker_context_length: number | null
+    text_correction_model: string
   }
 
   const [modelConfig, setModelConfig] = useState<ModelConfig>({
@@ -1116,6 +1440,7 @@ export default function ModelsPage() {
     system_prompt: (settings as any).system_prompt || '',
     embed_context_length: (settings as any).embed_context_length ?? null,
     reranker_context_length: (settings as any).reranker_context_length ?? null,
+    text_correction_model: (settings as any).text_correction_model || '',
   })
 
   useEffect(() => {
@@ -1130,6 +1455,7 @@ export default function ModelsPage() {
       system_prompt: (settings as any).system_prompt || '',
       embed_context_length: (settings as any).embed_context_length ?? null,
       reranker_context_length: (settings as any).reranker_context_length ?? null,
+      text_correction_model: (settings as any).text_correction_model || '',
     })
   }, [settings, installedList.length, activeReranker])
 
@@ -1160,6 +1486,46 @@ export default function ModelsPage() {
         }
       })
     } catch { /* keep current */ }
+  }
+
+  // ── Function assignment state & helpers ─────────────────────────────────────
+  const [assignModalTarget, setAssignModalTarget] = useState<AssignFn | null>(null)
+
+  const assignModelToFunction = async (backend: string, model: string, fn: AssignFn) => {
+    const b = backend === 'embed_ollama' ? 'ollama' : backend
+    const updates: Record<string, unknown> = {}
+    if (fn === 'chat') {
+      updates.chat_backend = b
+      if (b === 'ollama') updates.default_model = model
+      else if (b === 'localai') updates.localai_chat_model = model
+      else if (b === 'llamacpp') updates.llamacpp_chat_model = model
+      else if (b === 'vllm') updates.vllm_chat_model = model
+    } else if (fn === 'embedding') {
+      updates.embedding_backend = b
+      if (b === 'ollama') updates.embedding_model = model
+      else if (b === 'localai') updates.localai_embedding_model = model
+      else if (b === 'llamacpp') updates.llamacpp_embedding_model = model
+      else if (b === 'vllm') updates.vllm_embedding_model = model
+    } else if (fn === 'llm_correction') {
+      updates.correction_backend = b
+      if (b === 'ollama' && model !== '__inherit__') updates.default_model = model
+      else if (b === 'localai') updates.localai_chat_model = model
+      else if (b === 'llamacpp') updates.llamacpp_chat_model = model
+    } else if (fn === 'text_correction') {
+      updates.text_correction_backend = b
+      if (b === 'ollama') updates.text_correction_model = model
+      else if (b === 'localai') updates.localai_chat_model = model
+      else if (b === 'llamacpp') updates.llamacpp_chat_model = model
+    }
+    const res = await settingsApi.update(updates)
+    setSettings(res.data)
+    qc.invalidateQueries(['models-functions'])
+  }
+
+  const handleGgufAssign = (entry: CatalogEntry, fn: AssignFn, backendType: 'localai' | 'llamacpp') => {
+    assignModelToFunction(backendType, entry.id, fn)
+      .then(() => toast.success(`${entry.displayName} assigned to ${fn.replace(/_/g, ' ')}!`))
+      .catch((err: any) => toast.error(err?.response?.data?.detail || 'Assignment failed'))
   }
 
   // ── GGUF install handler (llamacpp + localai) ────────────────────────────────
@@ -1234,14 +1600,14 @@ export default function ModelsPage() {
     : (activeHub === 'vllm' || isGgufTab) ? false
     : loadingInstalled
 
-  const handlePull = async (modelName: string) => {
+  const handlePull = async (modelName: string, target: 'chat' | 'embedding' = pullTarget) => {
     setPullStates(prev => ({
       ...prev,
       [modelName]: { pulling: true, percent: 0, status: 'Starting…' },
     }))
 
     try {
-      const response = await fetch(`${BASE_URL}/models/pull?model_name=${encodeURIComponent(modelName)}`, {
+      const response = await fetch(`${BASE_URL}/models/pull?model_name=${encodeURIComponent(modelName)}&target=${target}`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
       })
@@ -1265,8 +1631,9 @@ export default function ModelsPage() {
                 [modelName]: { pulling: !data.done, percent: data.percent || 0, status: data.status || '', done: data.done },
               }))
               if (data.done) {
-                toast.success(`${modelName} installed!`)
+                toast.success(`${modelName} installed!${target === 'embedding' ? ' (Embed Ollama)' : ''}`)
                 refetchInstalled()
+                if (target === 'embedding') refetchEmbedInstalled()
                 qc.invalidateQueries(['models-recommended'])
               }
             } else if (data.type === 'error') {
@@ -1319,6 +1686,23 @@ export default function ModelsPage() {
     <div className="p-6 max-w-5xl mx-auto space-y-6 animate-fade-in">
       {showCustom && <CustomPullModal onPull={handlePull} onClose={() => setShowCustom(false)} activeHub={activeHub} />}
 
+      {assignModalTarget && (
+        <AssignFunctionModal
+          fn={assignModalTarget}
+          installedList={installedList}
+          embedInstalledList={embedInstalledList}
+          localaiInstalledModels={localaiInstalledModels}
+          llamacppInstalledFiles={llamacppInstalledFiles}
+          currentSettings={settings}
+          onAssign={async (backend, model) => {
+            await assignModelToFunction(backend, model, assignModalTarget)
+            toast.success('Model assigned!')
+            setAssignModalTarget(null)
+          }}
+          onClose={() => setAssignModalTarget(null)}
+        />
+      )}
+
       {/* Header */}
       <div className="flex items-start justify-between flex-wrap gap-4">
         <div>
@@ -1340,6 +1724,91 @@ export default function ModelsPage() {
             <Download size={14} /> Pull Custom
           </button>
         </div>
+      </div>
+
+      {/* ── Function Assignment Cards ─────────────────────────────────────── */}
+      <div className="rounded-xl p-5 border" style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border)' }}>
+        <p className="text-sm font-semibold mb-4" style={{ color: 'var(--text-primary)' }}>AI Function Assignment</p>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          {(([
+            {
+              fn: 'chat' as AssignFn,
+              label: 'Chat & RAG',
+              icon: '💬',
+              backend: functionAssignments?.chat?.backend || chatBackend,
+              model: functionAssignments?.chat?.model || (chatBackend === 'ollama' ? settings.default_model : chatBackendModel),
+              color: '#34d399',
+              note: undefined as string | undefined,
+              enabled: undefined as boolean | undefined,
+            },
+            {
+              fn: 'embedding' as AssignFn,
+              label: 'Embedding',
+              icon: '🔢',
+              backend: functionAssignments?.embedding?.backend || embedBackend,
+              model: functionAssignments?.embedding?.model || (embedBackend === 'ollama' ? settings.embedding_model : embedBackendModel),
+              color: '#60a5fa',
+              note: (embedOllamaAvailable && (functionAssignments?.embedding?.backend || embedBackend) === 'ollama') ? 'Embed Ollama' : undefined as string | undefined,
+              enabled: undefined as boolean | undefined,
+            },
+            {
+              fn: 'llm_correction' as AssignFn,
+              label: 'LLM Correction',
+              icon: '🔧',
+              backend: functionAssignments?.llm_correction?.backend || (settings as any).correction_backend || 'ollama',
+              model: functionAssignments?.llm_correction?.model || '',
+              color: '#f59e0b',
+              note: undefined as string | undefined,
+              enabled: (functionAssignments?.llm_correction?.enabled ?? (settings as any).llm_correction_enabled ?? false) as boolean | undefined,
+            },
+            {
+              fn: 'text_correction' as AssignFn,
+              label: 'Text Correction',
+              icon: '✏️',
+              backend: functionAssignments?.text_correction?.backend || (settings as any).text_correction_backend || 'ollama',
+              model: functionAssignments?.text_correction?.model || (settings as any).text_correction_model || '',
+              color: '#a78bfa',
+              note: undefined as string | undefined,
+              enabled: (functionAssignments?.text_correction?.enabled ?? (settings as any).text_correction_enabled ?? false) as boolean | undefined,
+            },
+          ])).map(fn => {
+            const bdCfg = BACKEND_DISPLAY[fn.backend] || { label: fn.backend, color: '#9ca3af' }
+            return (
+              <button key={fn.label} onClick={() => setAssignModalTarget(fn.fn)}
+                className="rounded-xl p-4 border flex flex-col gap-2 text-left transition-all hover:scale-[1.02]"
+                style={{ background: 'var(--bg-overlay)', borderColor: 'var(--border-subtle)', cursor: 'pointer' }}
+                title={`Click to assign a model to ${fn.label}`}>
+                <div className="flex items-center justify-between gap-1 flex-wrap">
+                  <p className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                    {fn.icon} {fn.label}
+                  </p>
+                  {fn.enabled !== undefined && (
+                    <span className="text-xs px-1.5 py-0.5 rounded-full"
+                      style={fn.enabled
+                        ? { background: 'rgba(52,211,153,0.15)', color: '#34d399' }
+                        : { background: 'var(--bg-overlay)', color: 'var(--text-muted)', border: '1px solid var(--border-subtle)' }}>
+                      {fn.enabled ? 'On' : 'Off'}
+                    </span>
+                  )}
+                </div>
+                <div>
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-semibold"
+                    style={{ background: `${bdCfg.color}18`, color: bdCfg.color, border: `1px solid ${bdCfg.color}30` }}>
+                    {bdCfg.label}
+                    {fn.note && <span className="ml-1 opacity-70">· {fn.note}</span>}
+                  </span>
+                </div>
+                <p className="text-xs font-mono truncate" style={{ color: fn.model ? 'var(--text-primary)' : 'var(--text-muted)' }}>
+                  {fn.model || 'not set'}
+                </p>
+                <p className="text-xs" style={{ color: 'var(--accent)', opacity: 0.7 }}>Click to reassign →</p>
+              </button>
+            )
+          })}
+        </div>
+        <p className="text-xs mt-3" style={{ color: 'var(--text-muted)' }}>
+          Configure backends in <strong style={{ color: 'var(--text-secondary)' }}>Admin → AI Backends</strong>. Set models in the Runtime configuration below.
+        </p>
       </div>
 
       {/* Active configuration summary — read-only for all users */}
@@ -1437,6 +1906,9 @@ export default function ModelsPage() {
               <label className="flex items-center gap-1.5 text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
                 Embedding model
                 <BackendTag backend={embedBackend} />
+                {embedOllamaAvailable && embedBackend === 'ollama' && (
+                  <span className="text-xs font-normal" style={{ color: 'var(--text-muted)' }}>· Embed Ollama</span>
+                )}
               </label>
               {embedBackend === 'ollama' ? (
                 <>
@@ -1447,6 +1919,13 @@ export default function ModelsPage() {
                     {embeddingModelOptions.map(model => (
                       <option key={model.name} value={model.name}>{model.display_name} ({model.name})</option>
                     ))}
+                    {embedInstalledList.length > 0 && (
+                      <optgroup label="── Embed Ollama ──">
+                        {embedInstalledList.map(model => (
+                          <option key={`embed:${model.name}`} value={model.name}>{model.display_name} ({model.name}) [Embed]</option>
+                        ))}
+                      </optgroup>
+                    )}
                   </select>
                   {embedMaxChunkSize && (
                     <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
@@ -1458,6 +1937,68 @@ export default function ModelsPage() {
                 <NonOllamaModelInfo model={embedBackendModel} backend={embedBackend} />
               )}
             </div>
+            {/* LLM Correction model — only meaningful when correction_backend is ollama */}
+            {((settings as any).correction_backend || 'ollama') === 'ollama' && (
+              <div>
+                <label className="flex items-center gap-1.5 text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                  LLM Correction model
+                  <BackendTag backend={(settings as any).correction_backend || 'ollama'} />
+                  <span className="text-xs font-normal opacity-60">(uses Chat &amp; RAG model when set to Ollama)</span>
+                </label>
+                <div className="rounded-lg px-3 py-2.5 flex items-center gap-2"
+                  style={{ background: 'var(--bg-overlay)', border: '1px solid rgba(245,158,11,0.2)' }}>
+                  <p className="text-sm font-mono flex-1 truncate" style={{ color: modelConfig.default_model ? 'var(--text-primary)' : 'var(--text-muted)' }}>
+                    {modelConfig.default_model || 'Select Chat & RAG model above'}
+                  </p>
+                  <span className="text-xs px-1.5 py-0.5 rounded" style={{ background: 'rgba(245,158,11,0.12)', color: '#f59e0b' }}>
+                    inherited
+                  </span>
+                </div>
+              </div>
+            )}
+            {((settings as any).correction_backend || 'ollama') !== 'ollama' && (
+              <div>
+                <label className="flex items-center gap-1.5 text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                  LLM Correction model
+                  <BackendTag backend={(settings as any).correction_backend || 'ollama'} />
+                </label>
+                <NonOllamaModelInfo
+                  model={getBackendModel(settings, (settings as any).correction_backend || 'ollama', 'chat')}
+                  backend={(settings as any).correction_backend || 'ollama'}
+                />
+              </div>
+            )}
+            {/* Text Correction model */}
+            {((settings as any).text_correction_backend || 'ollama') === 'ollama' ? (
+              <div>
+                <label className="flex items-center gap-1.5 text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                  Text Correction model
+                  <BackendTag backend={(settings as any).text_correction_backend || 'ollama'} />
+                </label>
+                <select className="input-field w-full text-sm"
+                  value={modelConfig.text_correction_model}
+                  onChange={e => setModelConfig(c => ({ ...c, text_correction_model: e.target.value }))}>
+                  <option value="">Use Chat &amp; RAG model (default)</option>
+                  {defaultModelOptions.map(model => (
+                    <option key={model.name} value={model.name}>{model.display_name} ({model.name})</option>
+                  ))}
+                </select>
+                <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
+                  Dedicated model for text correction pipeline. Leave blank to use the Chat &amp; RAG model.
+                </p>
+              </div>
+            ) : (
+              <div>
+                <label className="flex items-center gap-1.5 text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                  Text Correction model
+                  <BackendTag backend={(settings as any).text_correction_backend || 'ollama'} />
+                </label>
+                <NonOllamaModelInfo
+                  model={(settings as any).text_correction_model || ''}
+                  backend={(settings as any).text_correction_backend || 'ollama'}
+                />
+              </div>
+            )}
             <div>
               <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
                 Reranker model <span className="text-xs font-normal opacity-60">(HuggingFace — downloads automatically)</span>
@@ -1649,6 +2190,7 @@ export default function ModelsPage() {
                     system_prompt: modelConfig.system_prompt || undefined,
                     embed_context_length: modelConfig.embed_context_length ?? undefined,
                     reranker_context_length: modelConfig.reranker_context_length ?? undefined,
+                    text_correction_model: modelConfig.text_correction_model || undefined,
                   })
                   setSettings(res.data)
                   toast.success('Model settings updated. Reindexing has been queued.')
@@ -1693,7 +2235,11 @@ export default function ModelsPage() {
           const Icon = cfg.icon
           const isGguf = key === 'localai' || key === 'llamacpp'
           const isStatic = key === 'vllm' || isGguf
-          const count = isStatic ? null : sourceMap[key as 'ollama' | 'huggingface' | 'installed'].length
+          const count = isStatic ? null : (
+            key === 'installed'
+              ? installedList.length + embedInstalledList.length
+              : sourceMap[key as 'ollama' | 'huggingface'].length
+          )
           const badge = isGguf
             ? (key === 'llamacpp' ? llamacppInstalledFiles.length : localaiInstalledModels.length)
             : count
@@ -1721,6 +2267,35 @@ export default function ModelsPage() {
           )
         })}
       </div>
+
+      {/* Pull Target toggle — shown only on Ollama/HuggingFace tabs when embed Ollama is available */}
+      {(activeHub === 'ollama' || activeHub === 'huggingface') && embedOllamaAvailable && (
+        <div className="flex items-center gap-3 px-4 py-3 rounded-xl border"
+          style={{ background: 'var(--bg-elevated)', borderColor: 'rgba(96,165,250,0.25)' }}>
+          <div className="flex items-center gap-1.5">
+            <Download size={13} style={{ color: '#60a5fa' }} />
+            <span className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>Pull to:</span>
+          </div>
+          <div className="flex gap-1.5">
+            {([
+              { value: 'chat', label: 'Primary Ollama', desc: 'Chat & RAG' },
+              { value: 'embedding', label: 'Embed Ollama', desc: 'Embedding' },
+            ] as const).map(opt => (
+              <button key={opt.value} onClick={() => setPullTarget(opt.value)}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all"
+                style={pullTarget === opt.value
+                  ? { background: 'rgba(96,165,250,0.2)', color: '#60a5fa', border: '1px solid rgba(96,165,250,0.4)' }
+                  : { background: 'var(--bg-overlay)', color: 'var(--text-muted)', border: '1px solid var(--border)' }}>
+                {opt.label}
+                <span className="opacity-60">({opt.desc})</span>
+              </button>
+            ))}
+          </div>
+          <p className="text-xs ml-auto" style={{ color: 'var(--text-muted)' }}>
+            Pulling will install to <strong style={{ color: '#60a5fa' }}>{pullTarget === 'embedding' ? 'Embed Ollama (port 11435)' : 'Primary Ollama (port 11434)'}</strong>
+          </p>
+        </div>
+      )}
 
       {/* Hub description + badge */}
       <div className="flex items-center gap-3 px-4 py-3 rounded-xl"
@@ -1873,6 +2448,7 @@ export default function ModelsPage() {
             return out
           })()}
           onInstall={e => handleGgufInstall(e, 'localai')}
+          onAssign={(e, fn) => handleGgufAssign(e, fn, 'localai')}
           hubColor={HUB_CONFIG.localai.color}
         />
       )}
@@ -1892,14 +2468,15 @@ export default function ModelsPage() {
             return out
           })()}
           onInstall={e => handleGgufInstall(e, 'llamacpp')}
+          onAssign={(e, fn) => handleGgufAssign(e, fn, 'llamacpp')}
           hubColor={HUB_CONFIG.llamacpp.color}
         />
       )}
 
       {/* Installed strip (shown on Ollama / HuggingFace tabs only) */}
-      {activeHub !== 'installed' && activeHub !== 'vllm' && !isGgufTab && installedList.length > 0 && (
+      {activeHub !== 'installed' && activeHub !== 'vllm' && !isGgufTab && (installedList.length > 0 || embedInstalledList.length > 0) && (
         <div className="rounded-xl p-4 border" style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border)' }}>
-          <p className="text-xs font-semibold mb-2" style={{ color: 'var(--text-muted)' }}>INSTALLED (Ollama)</p>
+          <p className="text-xs font-semibold mb-2" style={{ color: 'var(--text-muted)' }}>INSTALLED</p>
           <div className="flex flex-wrap gap-2">
             {installedList.map(m => (
               <div key={m.name} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg"
@@ -1907,6 +2484,15 @@ export default function ModelsPage() {
                 <CheckCircle2 size={11} style={{ color: 'var(--success)' }} />
                 <span className="text-xs font-medium font-mono" style={{ color: 'var(--text-primary)' }}>{m.name}</span>
                 <span className="text-xs" style={{ color: 'var(--text-muted)' }}>{formatSize(m.size_gb)}</span>
+              </div>
+            ))}
+            {embedInstalledList.map(m => (
+              <div key={`embed:${m.name}`} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg"
+                style={{ background: 'var(--bg-overlay)', border: '1px solid rgba(96,165,250,0.25)' }}>
+                <CheckCircle2 size={11} style={{ color: '#60a5fa' }} />
+                <span className="text-xs font-medium font-mono" style={{ color: 'var(--text-primary)' }}>{m.name}</span>
+                <span className="text-xs" style={{ color: 'var(--text-muted)' }}>{formatSize(m.size_gb)}</span>
+                <span className="text-xs px-1 rounded" style={{ background: 'rgba(96,165,250,0.15)', color: '#60a5fa' }}>Embed</span>
               </div>
             ))}
           </div>
@@ -1951,16 +2537,60 @@ export default function ModelsPage() {
                 </div>
               )}
               {activeHub === 'installed'
-                ? filtered.map(model => (
-                    <ModelCard
-                      key={model.name}
-                      model={model}
-                      pullState={pullStates[model.name]}
-                      onPull={handlePull}
-                      onDelete={handleDelete}
-                      isAdmin={user?.role === 'admin'}
-                    />
-                  ))
+                ? (
+                  <>
+                    {filtered.length > 0 && (
+                      <p className="text-xs font-semibold uppercase tracking-widest" style={{ color: 'var(--text-muted)' }}>
+                        Primary Ollama
+                      </p>
+                    )}
+                    {filtered.map(model => (
+                      <ModelCard
+                        key={model.name}
+                        model={model}
+                        pullState={pullStates[model.name]}
+                        onPull={handlePull}
+                        onDelete={handleDelete}
+                        isAdmin={user?.role === 'admin'}
+                      />
+                    ))}
+                    {embedInstalledList.length > 0 && (
+                      <>
+                        <div className="flex items-center gap-2 mt-2">
+                          <p className="text-xs font-semibold uppercase tracking-widest" style={{ color: '#60a5fa' }}>
+                            Embed Ollama (port 11435)
+                          </p>
+                          <span className="h-px flex-1" style={{ background: 'rgba(96,165,250,0.2)' }} />
+                        </div>
+                        {embedInstalledList.map(model => (
+                          <div key={`embed-${model.name}`} className="rounded-xl p-4 border"
+                            style={{ background: 'var(--bg-elevated)', borderColor: 'rgba(96,165,250,0.25)' }}>
+                            <div className="flex items-center gap-3">
+                              <div className="w-9 h-9 rounded-xl flex items-center justify-center flex-shrink-0"
+                                style={{ background: 'rgba(96,165,250,0.1)' }}>
+                                <Layers size={17} style={{ color: '#60a5fa' }} />
+                              </div>
+                              <div className="flex-1 min-w-0">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="font-semibold text-sm font-mono" style={{ color: 'var(--text-primary)' }}>{model.name}</span>
+                                  <CategoryBadge category={model.category} />
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium"
+                                    style={{ background: 'rgba(96,165,250,0.12)', color: '#60a5fa' }}>
+                                    Embed Ollama
+                                  </span>
+                                </div>
+                                <p className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>{model.description || 'Embedding model on dedicated Ollama instance'}</p>
+                              </div>
+                              <span className="text-xs px-2 py-1 rounded-lg" style={{ background: 'var(--bg-overlay)', color: 'var(--text-muted)' }}>
+                                {formatSize(model.size_gb)}
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </>
+                    )}
+                  </>
+                )
                 : groupIntoFamilies(filtered).map(family => (
                     <FamilyCard
                       key={family.key}
@@ -1984,11 +2614,12 @@ export default function ModelsPage() {
           <Info size={13} className="inline mr-1.5" />Tips
         </p>
         <ul className="space-y-1 text-xs list-disc list-inside">
-          <li>For embedding, pull <strong style={{ color: 'var(--text-secondary)' }}>qllama/bge-small-en-v1.5</strong> (default) or <strong style={{ color: 'var(--text-secondary)' }}>qllama/bge-large-en-v1.5</strong> for higher quality</li>
+          <li><strong style={{ color: 'var(--text-secondary)' }}>Chat &amp; RAG:</strong> pull any chat model to Primary Ollama (port 11434) and select it in Runtime config</li>
+          <li><strong style={{ color: 'var(--text-secondary)' }}>Embedding:</strong> pull embedding models to <em>Embed Ollama</em> (port 11435) using the "Pull to" toggle — keeps embedding separate from chat</li>
+          <li><strong style={{ color: 'var(--text-secondary)' }}>LLM Correction:</strong> uses the Chat &amp; RAG model when backend is Ollama; switch backend in Admin → AI Backends</li>
+          <li><strong style={{ color: 'var(--text-secondary)' }}>Text Correction:</strong> set a dedicated model above, or leave blank to reuse the Chat &amp; RAG model</li>
           <li>The <strong style={{ color: 'var(--text-secondary)' }}>Reranker model</strong> downloads automatically from HuggingFace on first search — no manual pull needed</li>
           <li>HuggingFace models use the <code className="px-1 rounded" style={{ background: 'var(--bg-overlay)' }}>hf.co/</code> prefix and are pulled via Ollama directly</li>
-          <li>For fast responses on limited hardware, use <strong style={{ color: 'var(--text-secondary)' }}>llama3.2</strong> or <strong style={{ color: 'var(--text-secondary)' }}>gemma2:2b</strong></li>
-          <li>For best quality, use <strong style={{ color: 'var(--text-secondary)' }}>deepseek-r1:14b</strong> or <strong style={{ color: 'var(--text-secondary)' }}>llama3.1:70b</strong></li>
           <li>Switch models per chat session — no restart needed</li>
         </ul>
       </div>

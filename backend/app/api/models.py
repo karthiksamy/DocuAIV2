@@ -2,7 +2,7 @@
 Models API — manage Ollama models: list installed, browse live hubs,
 pull new models with live progress streaming, delete models, get defaults.
 """
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from typing import Optional
 import json
@@ -28,9 +28,78 @@ router = APIRouter()
 
 @router.get("/installed")
 async def list_installed_models(current_user: User = Depends(get_current_user)):
-    """Return all currently installed Ollama models with metadata."""
+    """Return all currently installed models from primary Ollama."""
     models = await get_available_models()
     return {"models": models, "count": len(models)}
+
+
+@router.get("/installed/embed")
+async def list_installed_embed_models(current_user: User = Depends(get_current_user)):
+    """Return models installed on the dedicated embedding Ollama instance.
+
+    Returns available=False when the embed Ollama container is not reachable.
+    """
+    embed_host = runtime_cfg.ollama_embed_host
+    if not embed_host:
+        return {"models": [], "count": 0, "available": False}
+    try:
+        async with httpx.AsyncClient(timeout=4) as c:
+            r = await c.get(f"{embed_host}/api/tags")
+            if r.status_code != 200:
+                return {"models": [], "count": 0, "available": False}
+    except Exception:
+        return {"models": [], "count": 0, "available": False}
+
+    models = await get_available_models(ollama_host=embed_host)
+    for m in models:
+        m["source"] = "embed"
+    return {"models": models, "count": len(models), "available": True}
+
+
+@router.get("/functions")
+async def get_function_assignments(current_user: User = Depends(get_current_user)):
+    """Return current model assignment for each AI function."""
+    def _model_for(backend: str, btype: str) -> str:
+        if backend == "ollama":
+            return runtime_cfg.default_model if btype == "chat" else runtime_cfg.embedding_model
+        if backend == "vllm":
+            return runtime_cfg.vllm_chat_model if btype == "chat" else runtime_cfg.vllm_embedding_model
+        if backend == "localai":
+            return runtime_cfg.localai_chat_model if btype == "chat" else runtime_cfg.localai_embedding_model
+        if backend == "lmstudio":
+            return runtime_cfg.lmstudio_chat_model if btype == "chat" else runtime_cfg.lmstudio_embedding_model
+        if backend == "llamacpp":
+            return runtime_cfg.llamacpp_chat_model if btype == "chat" else runtime_cfg.llamacpp_embedding_model
+        if backend == "anythingllm":
+            return runtime_cfg.anythingllm_chat_model if btype == "chat" else runtime_cfg.anythingllm_embedding_model
+        return ""
+
+    chat_backend = runtime_cfg.chat_backend or "ollama"
+    embed_backend = runtime_cfg.embedding_backend or "ollama"
+    correction_backend = runtime_cfg.correction_backend or "ollama"
+    text_correction_backend = runtime_cfg.text_correction_backend or "ollama"
+
+    return {
+        "chat": {
+            "backend": chat_backend,
+            "model": _model_for(chat_backend, "chat"),
+        },
+        "embedding": {
+            "backend": embed_backend,
+            "model": _model_for(embed_backend, "embed"),
+            "embed_host": runtime_cfg.ollama_embed_host if embed_backend == "ollama" else None,
+        },
+        "llm_correction": {
+            "backend": correction_backend,
+            "model": _model_for(correction_backend, "chat"),
+            "enabled": runtime_cfg.llm_correction_enabled,
+        },
+        "text_correction": {
+            "backend": text_correction_backend,
+            "model": runtime_cfg.text_correction_model or _model_for(text_correction_backend, "chat"),
+            "enabled": runtime_cfg.text_correction_enabled,
+        },
+    }
 
 
 @router.get("/recommended")
@@ -100,15 +169,27 @@ async def get_defaults_for_model(
 @router.post("/pull")
 async def pull_model(
     model_name: str,
+    target: str = Query("chat", description="chat=primary Ollama, embedding=embed Ollama"),
     current_user: User = Depends(get_current_user),
 ):
-    """Pull (download) a model from Ollama registry with live SSE progress."""
+    """Pull (download) a model from Ollama registry with live SSE progress.
+
+    target='chat'      → primary Ollama (default)
+    target='embedding' → dedicated embedding Ollama (OLLAMA_EMBED_HOST)
+    """
     if not model_name or len(model_name) > 200:
         raise HTTPException(400, "Invalid model name")
 
+    ollama_host: Optional[str] = None
+    if target == "embedding":
+        embed_host = runtime_cfg.ollama_embed_host
+        if not embed_host:
+            raise HTTPException(400, "Embedding Ollama host not configured (set OLLAMA_EMBED_HOST)")
+        ollama_host = embed_host
+
     async def event_stream():
-        yield f"data: {json.dumps({'type': 'start', 'model': model_name})}\n\n"
-        async for chunk in pull_model_stream(model_name):
+        yield f"data: {json.dumps({'type': 'start', 'model': model_name, 'target': target})}\n\n"
+        async for chunk in pull_model_stream(model_name, ollama_host=ollama_host):
             yield f"data: {chunk}\n\n"
 
     return StreamingResponse(

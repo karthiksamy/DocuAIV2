@@ -559,8 +559,8 @@ def _eff_ollama_host() -> str:
     return _rc.ollama_host
 
 
-async def _ollama_get(path: str, timeout: int = 10) -> Optional[dict]:
-    url = f"{_eff_ollama_host()}{path}"
+async def _ollama_get(path: str, timeout: int = 10, host: Optional[str] = None) -> Optional[dict]:
+    url = f"{host or _eff_ollama_host()}{path}"
     try:
         async with httpx.AsyncClient(timeout=timeout) as c:
             r = await c.get(url)
@@ -573,8 +573,8 @@ async def _ollama_get(path: str, timeout: int = 10) -> Optional[dict]:
     return None
 
 
-async def get_available_models() -> List[Dict]:
-    data = await _ollama_get("/api/tags")
+async def get_available_models(ollama_host: Optional[str] = None) -> List[Dict]:
+    data = await _ollama_get("/api/tags", host=ollama_host)
     if not data:
         return []
     installed = []
@@ -617,13 +617,14 @@ def get_recommended_models(hub: Optional[str] = None) -> List[Dict]:
     return RECOMMENDED_MODELS
 
 
-async def pull_model_stream(model_name: str) -> AsyncGenerator[str, None]:
+async def pull_model_stream(model_name: str, ollama_host: Optional[str] = None) -> AsyncGenerator[str, None]:
     logger.info("Pulling model", model=model_name)
+    host = ollama_host or _eff_ollama_host()
     try:
         async with httpx.AsyncClient(timeout=600) as client:
             async with client.stream(
                 "POST",
-                f"{_eff_ollama_host()}/api/pull",
+                f"{host}/api/pull",
                 json={"name": model_name, "stream": True},
                 timeout=600,
             ) as response:

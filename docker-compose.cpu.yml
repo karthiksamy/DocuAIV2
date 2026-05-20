@@ -79,24 +79,24 @@ services:
       resources:
         reservations:
           devices: []
-    environment:
-      LLAMACPP_NGL: "0"
-    # Restore the wait-loop (CPU image also needs to wait for the model file)
+    # CPU mode: disable GPU layers, keep the same discovery loop as the GPU variant
     entrypoint: ["/bin/sh", "-c"]
     command: |
-      MODEL=/models/$$LLAMACPP_MODEL
-      while [ ! -f "$$MODEL" ]; do
-        echo "==> Waiting for model: $$MODEL"
-        echo "    Install it from Admin -> Models -> llama.cpp tab."
-        sleep 30
+      while true; do
+        MODEL=$$(find /models -name "*.gguf" -not -name "*.partial" 2>/dev/null | sort | head -1)
+        if [ -n "$$MODEL" ]; then
+          echo "==> Starting llama-server (CPU): $$MODEL"
+          /llama-server \
+            -m "$$MODEL" \
+            --host 0.0.0.0 --port 8081 \
+            --embedding \
+            -c 8192 \
+            -ngl 0 \
+            --parallel 4 || true
+          echo "==> llama-server exited — restarting in 5 s..."
+          sleep 5
+        else
+          echo "==> No .gguf model in /models — waiting (download via Admin -> Models)..."
+          sleep 15
+        fi
       done
-      echo "==> Model found. Starting llama-server (CPU mode)..."
-      /llama-server \
-        --host 0.0.0.0 --port 8080 \
-        --model "$$MODEL" \
-        --embedding \
-        --pooling mean \
-        -c 8192
-      RC=$$?
-      echo "==> llama-server exited (code $$RC). Waiting before restart..."
-      sleep 15

@@ -143,7 +143,7 @@ check_requirements() {
 build_base() {
     echo "──────────────────────────────────────────────────────────────────────"
     echo "Building GPU base image (slow — run once or on ML dependency changes)"
-    echo "  Includes: torch 2.6+cu124, yolov8, system packages"
+    echo "  Includes: torch 2.6+cu124, system packages"
     echo "  DO NOT run this for normal app / requirements changes."
     echo "  Optional: set HF_TOKEN env var to download gated HuggingFace models"
     echo "──────────────────────────────────────────────────────────────────────"
