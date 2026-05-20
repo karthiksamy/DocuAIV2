@@ -29,6 +29,7 @@
 #          ./docuai.sh build
 #          ./docuai.sh pull-embed-models  (pull nomic, granite, bge-m3, jina into Ollama)
 #          ./docuai.sh install-llamacpp   (install llama.cpp with CUDA natively on the host)
+#          ./docuai.sh configure-storage  (change where DocuAI stores data — default or custom drive)
 # ============================================================
 set -euo pipefail
 
@@ -166,12 +167,13 @@ ensure_docuai_daemon() {
     local data_root="${_DOCUAI_STORAGE_BASE}/docker"
     local cfg="${_DOCUAI_STORAGE_BASE}/daemon.json"
     if [[ -d "$data_root" && -f "$cfg" ]]; then
+      local _log="${_DOCUAI_STORAGE_BASE}/dockerd.log"
       sudo rm -f "$_DOCUAI_DOCKER_SOCK"
-      sudo dockerd \
-        --config-file "$cfg" \
-        --host "unix://$_DOCUAI_DOCKER_SOCK" \
+      sudo bash -c "dockerd \
+        --config-file '$cfg' \
+        --host 'unix://$_DOCUAI_DOCKER_SOCK' \
         --pidfile /var/run/docuai-dockerd.pid \
-        --log-level warn >> /var/log/docuai-dockerd.log 2>&1 &
+        --log-level warn >> '$_log' 2>&1 &"
       local waited=0
       until sudo env DOCKER_HOST="unix://${_DOCUAI_DOCKER_SOCK}" docker info &>/dev/null 2>&1; do
         (( waited >= 30 )) && break
@@ -183,12 +185,40 @@ ensure_docuai_daemon() {
   if sudo env DOCKER_HOST="unix://${_DOCUAI_DOCKER_SOCK}" docker info &>/dev/null 2>&1; then
     echo -e "  ${TICK} DocuAI Docker daemon started"
     return 0
-  else
-    echo -e "  ${R}✖${N}  Could not start DocuAI Docker daemon."
-    echo -e "  ${D}  The selected storage drive may be unmounted.  Check: df -h${N}"
-    echo -e "  ${D}  Re-run: bash build.sh --all  to reconfigure.${N}"
-    return 1
   fi
+
+  # Daemon could not start — offer to fall back to the default Docker daemon
+  echo -e "  ${R}✖${N}  Could not start DocuAI Docker daemon."
+  echo -e "  ${D}  Storage base: ${_DOCUAI_STORAGE_BASE}${N}"
+  echo -e "  ${D}  The selected storage drive may be unmounted (check: df -h)${N}"
+  echo ""
+  echo -e "  ${Y}Choose an option:${N}"
+  echo -e "    [1] Fall back to default Docker storage for this session (data on /var/lib/docker)"
+  echo -e "    [2] Reset permanently to default Docker storage (removes custom config)"
+  echo -e "    [3] Abort — mount the drive first, then re-run ./docuai.sh start"
+  echo ""
+  read -rp "  Your choice [1/2/3]: " _daemon_choice
+  case "${_daemon_choice}" in
+    1)
+      echo -e "  ${Y}⚠${N}  Falling back to default Docker daemon for this session."
+      echo -e "  ${D}  Data will be written to default Docker storage this run.${N}"
+      _DCMD="sudo docker"
+      COMPOSE="$_BASE_COMPOSE"
+      ;;
+    2)
+      echo -e "  ${TICK} Resetting to default Docker storage permanently."
+      rm -f "${SCRIPT_DIR}/.docuai-config" "${SCRIPT_DIR}/docker-compose.storage.yml"
+      _DOCUAI_DOCKER_SOCK=""
+      _DOCUAI_STORAGE_BASE=""
+      _DCMD="sudo docker"
+      COMPOSE="$_BASE_COMPOSE"
+      echo -e "  ${TICK} Custom config cleared. Run ${C}bash build.sh --all${N} to reconfigure storage."
+      ;;
+    *)
+      echo -e "  ${CROSS} Aborted. Mount the storage drive and re-run: ${C}./docuai.sh start${N}"
+      return 1
+      ;;
+  esac
 }
 
 # ── Docker storage guard ───────────────────────────────────────────────────────
@@ -455,10 +485,149 @@ wait_healthy() {
   return 1
 }
 
+# ── Storage location selector ─────────────────────────────────────────────────
+# Mirrors the selector in build.sh --all.  Called on first start (no config) or
+# explicitly via:  ./docuai.sh configure-storage
+# Writes .docuai-config + docker-compose.storage.yml for custom paths,
+# or clears those files when the user chooses default Docker storage.
+_storage_data_root() { docker info 2>/dev/null | awk -F': ' '/Docker Root Dir/{print $2}'; }
+
+_storage_list_mounts() {
+  local skip="tmpfs|devtmpfs|squashfs|overlay|proc|sysfs|cgroupfs|udev|devpts|fuse|nfs|iso9660"
+  df -BG --output=target,fstype,avail,size 2>/dev/null | tail -n +2 | \
+  while read -r mnt fs avail total; do
+    [[ "$fs"    =~ ^($skip) ]] && continue
+    [[ "$mnt"   == none     ]] && continue
+    [[ "$mnt"   =~ ^/snap/  ]] && continue
+    local a="${avail//G/}" t="${total//G/}"
+    [[ -n "$t" && "$t" -lt 5 ]] 2>/dev/null && continue
+    printf "%s\t%s\t%s\n" "$mnt" "${a:-?}" "${t:-?}"
+  done
+}
+
+configure_storage() {
+  local current; current=$(_storage_data_root); current="${current:-/var/lib/docker}"
+  local -a mounts avails totals
+  while IFS=$'\t' read -r m a t; do mounts+=("$m"); avails+=("$a"); totals+=("$t"); done \
+    < <(_storage_list_mounts)
+
+  echo ""
+  echo "┌──────────────────────────────────────────────────────────────────────┐"
+  echo "│      DocuAI — Storage Location                                        │"
+  echo "│                                                                      │"
+  echo "│  Choose where DocuAI stores ALL its assets:                         │"
+  echo "│    • Docker images (backend, worker, OCR services…)                 │"
+  echo "│    • Named volumes (database, uploads, AI models)                   │"
+  echo "│                                                                      │"
+  printf "│  Current Docker data-root: %-43s│\n" "$current"
+  echo "│                                                                      │"
+  echo "│  Available mount points:                                             │"
+  echo "│                                                                      │"
+  local i
+  for i in "${!mounts[@]}"; do
+    local marker=""
+    [[ "$current" == "${mounts[$i]}/docker" || "$current" == "${mounts[$i]}" ]] && marker=" ◄ current"
+    printf "│  %-70s│\n" "$(printf "[%d]  %-22s  %5s GB free / %5s GB total%s" \
+      "$((i+1))" "${mounts[$i]}" "${avails[$i]}" "${totals[$i]}" "$marker")"
+  done
+  local cidx=$(( ${#mounts[@]} + 1 ))
+  echo "│                                                                      │"
+  printf "│  [%d]  Enter a custom path                                           │\n" "$cidx"
+  echo "│                                                                      │"
+  echo "│  Press Enter — use default Docker storage (no dedicated daemon).    │"
+  echo "└──────────────────────────────────────────────────────────────────────┘"
+  echo ""
+  read -rp "  Your choice [1-${cidx}, Enter = default]: " _sc
+
+  # ── Default: clear any custom config and use standard Docker daemon ──────
+  if [[ -z "$_sc" ]]; then
+    echo -e "  ${TICK} Using default Docker storage: $current"
+    rm -f "${SCRIPT_DIR}/.docuai-config" "${SCRIPT_DIR}/docker-compose.storage.yml"
+    _DOCUAI_DOCKER_SOCK=""; _DOCUAI_STORAGE_BASE=""; _STORAGE_PATH=""
+    _DCMD="sudo docker"
+    COMPOSE="$_BASE_COMPOSE"
+    return 0
+  fi
+
+  # ── Resolve selected path ────────────────────────────────────────────────
+  local sel=""
+  if [[ "$_sc" == "$cidx" ]]; then
+    read -rp "  Enter full path for DocuAI data: " sel
+    sel="${sel//\~/$HOME}"; sel="${sel%/}"
+  elif [[ "$_sc" =~ ^[0-9]+$ ]] && (( _sc >= 1 && _sc <= ${#mounts[@]} )); then
+    sel="${mounts[$(( _sc - 1 ))]}/docuai-data"
+  else
+    echo -e "  ${Y}Invalid choice — keeping current configuration.${N}"; return 1
+  fi
+  [[ -z "$sel" ]] && { echo -e "  ${Y}No path entered — keeping current configuration.${N}"; return 1; }
+
+  echo ""
+  echo "  Selected: $sel"
+  read -rp "  Save DocuAI data here? [y/N]: " _confirm
+  [[ "${_confirm,,}" != "y" ]] && { echo "  Keeping current configuration."; return 1; }
+
+  # ── Write storage config ─────────────────────────────────────────────────
+  local vols=(
+    postgres_data ollama_data ollama_embed_data pdf_uploads llamacpp_models
+    svc_models_easyocr svc_models_surya svc_models_doctr svc_models_mineru
+    svc_models_docling svc_models_vllm svc_models_anythingllm svc_models_localai
+  )
+  echo "  ► Creating storage directories under: $sel"
+  for v in "${vols[@]}"; do
+    sudo mkdir -p "${sel}/${v}" && sudo chmod 777 "${sel}/${v}" \
+      || { echo -e "  ${CROSS} Cannot create ${sel}/${v}"; return 1; }
+  done
+  {
+    printf "# Auto-generated by docuai.sh — DocuAI volume storage override\n"
+    printf "# Volumes stored at: %s\n" "$sel"
+    printf "services: {}\n\nvolumes:\n"
+    for v in "${vols[@]}"; do
+      printf "  %s:\n    driver: local\n    driver_opts:\n      type: none\n      o: bind\n      device: %s/%s\n" \
+        "$v" "$sel" "$v"
+    done
+  } > "${SCRIPT_DIR}/docker-compose.storage.yml"
+  { printf "DOCUAI_STORAGE_BASE=%s\n" "$sel"
+    printf "DOCUAI_DOCKER_SOCK=%s\n"  "/var/run/docuai-docker.sock"; } \
+    > "${SCRIPT_DIR}/.docuai-config"
+  echo -e "  ${TICK} Storage config written."
+
+  # ── Start dedicated daemon ───────────────────────────────────────────────
+  local data_root="${sel}/docker" cfg="${sel}/daemon.json"
+  local sock="/var/run/docuai-docker.sock" pid="/var/run/docuai-dockerd.pid"
+  local log="${sel}/dockerd.log"
+  sudo mkdir -p "$data_root"
+  local nv=""
+  command -v nvidia-container-runtime &>/dev/null && \
+    nv=',\n  "runtimes":{"nvidia":{"path":"nvidia-container-runtime","runtimeArgs":[]}}'
+  printf '{"data-root":"%s"%b}\n' "$data_root" "$nv" | sudo tee "$cfg" > /dev/null
+  sudo rm -f "$sock"
+  sudo bash -c "dockerd --config-file '$cfg' --host 'unix://$sock' \
+    --pidfile '$pid' --log-level warn >> '$log' 2>&1 &"
+  local w=0
+  until sudo env DOCKER_HOST="unix://$sock" docker info &>/dev/null 2>&1; do
+    (( w >= 30 )) && { echo -e "  ${CROSS} Daemon did not start in 30s — check: sudo tail $log"; return 1; }
+    sleep 1; (( w++ )) || true
+  done
+  echo -e "  ${TICK} DocuAI Docker daemon started — data stored at: ${data_root}"
+
+  # ── Reload runtime variables ─────────────────────────────────────────────
+  _DOCUAI_DOCKER_SOCK="$sock"
+  _DOCUAI_STORAGE_BASE="$sel"
+  _STORAGE_PATH="$sel"
+  _DCMD="sudo env DOCKER_HOST=unix://${sock} docker"
+  COMPOSE="${_BASE_COMPOSE} -f ${SCRIPT_DIR}/docker-compose.storage.yml"
+}
+
 # ── Start ──────────────────────────────────────────────────────────────────────
 cmd_start() {
   local mode="${1:-full}"
   cd "$SCRIPT_DIR"
+
+  # On first run (no storage config), prompt the user to choose a storage location.
+  if [[ ! -f "${SCRIPT_DIR}/.docuai-config" && ! -f "${SCRIPT_DIR}/docker-compose.storage.yml" ]]; then
+    echo -e "  ${Y}First start — please choose where DocuAI should store its data.${N}"
+    configure_storage
+  fi
 
   # If a dedicated DocuAI Docker daemon was configured, ensure it is running.
   ensure_docuai_daemon || exit 1
@@ -950,14 +1119,15 @@ pause() {
 
 # ── Entrypoint ─────────────────────────────────────────────────────────────────
 case "${1:-menu}" in
-  start)   cmd_start   "${2:-full}" ;;
-  stop)    cmd_stop    "${2:-}" ;;
-  restart) cmd_restart "${2:-full}" ;;
-  status)  header; show_status ;;
-  urls)    header; show_urls ;;
-  logs)    cmd_logs    "${2:-}" ;;
+  start)              cmd_start   "${2:-full}" ;;
+  stop)               cmd_stop    "${2:-}" ;;
+  restart)            cmd_restart "${2:-full}" ;;
+  status)             header; show_status ;;
+  urls)               header; show_urls ;;
+  logs)               cmd_logs    "${2:-}" ;;
   build)              cmd_build ;;
   desktop)            cmd_desktop ;;
   pull-embed-models)  cmd_pull_embed ;;
+  configure-storage)  configure_storage ;;
   menu|*)             menu ;;
 esac

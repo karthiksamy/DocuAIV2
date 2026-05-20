@@ -283,9 +283,14 @@ select_storage_location() {
 
     read -rp "  Your choice [1-${custom_idx}, Enter = keep current]: " choice
 
-    # Default → keep current
+    # Default → use standard Docker daemon
     if [[ -z "$choice" ]]; then
-        echo "  [OK] Keeping current Docker data-root: $current"
+        echo "  [OK] Using default Docker storage: $current"
+        # Clear any previous custom daemon config so docuai.sh uses the default daemon
+        local _cleared=0
+        [[ -f "${SCRIPT_DIR}/.docuai-config"           ]] && rm -f "${SCRIPT_DIR}/.docuai-config"            && _cleared=1
+        [[ -f "${SCRIPT_DIR}/docker-compose.storage.yml" ]] && rm -f "${SCRIPT_DIR}/docker-compose.storage.yml" && _cleared=1
+        [[ $_cleared -eq 1 ]] && echo "  [OK] Cleared custom storage config — reverted to default Docker daemon."
         return
     fi
 
