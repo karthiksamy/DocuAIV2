@@ -603,11 +603,12 @@ services:
     environment:
       - MODELS_PATH=/models
       - THREADS=8
-      # Allow on-demand model downloads via API (e.g. POST /models/apply)
-      - LOCALAI_DISABLE_AUTODOWNLOAD=false
-      # Gallery index — enables model discovery via the LocalAI API
+      # Prevent AIO from auto-downloading models at startup.
+      # Users install models explicitly via the Models page (POST /models/apply).
+      - LOCALAI_DISABLE_AUTODOWNLOAD=true
+      # Gallery index — enables model discovery / install via the LocalAI API.
       - GALLERIES=[{"name":"huggingface","url":"github:go-skynet/model-gallery/index.yaml"}]
-      # Persist downloaded backend binaries (llama-cpp, whisper, etc.) across restarts.
+      # Persist downloaded backend binaries (llama-cpp, etc.) across restarts.
       # Without this they are extracted to /tmp and re-downloaded on every container start (~2 GB).
       - LOCALAI_BACKEND_ASSETS_PATH=/models/.backends
     volumes:
@@ -622,35 +623,53 @@ services:
       # Kept:    embeddings, rerank, text-to-text (LLM) — needed for DocuAI
       # Disabled: image-gen, speech-to-text, text-to-speech, vad, vision
       # Users can install any of these on demand via http://localhost:8080
-      # cpu profile (active for latest-aio-cpu image when capability=cpu)
+      # Disable ALL AIO preload configs across every profile.
+      # Users install models on demand via the Models page — nothing auto-downloads.
+      # cpu profile
+      - ./docker/localai/disabled.yaml:/aio/cpu/embeddings.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/cpu/image-gen.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/cpu/llm.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/cpu/rerank.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/cpu/speech-to-text.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/cpu/stt.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/cpu/text-to-speech.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/cpu/text-to-text.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/cpu/tts.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/cpu/vad.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/cpu/vision.yaml:ro
-      # default profile (fallback when GPU detection writes "default")
+      # default profile
+      - ./docker/localai/disabled.yaml:/aio/default/embeddings.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/default/image-gen.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/default/llm.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/default/rerank.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/default/speech-to-text.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/default/stt.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/default/text-to-speech.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/default/text-to-text.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/default/tts.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/default/vad.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/default/vision.yaml:ro
-      # gpu-8g profile (loaded on GPU systems or as fallback)
+      # gpu-8g profile
+      - ./docker/localai/disabled.yaml:/aio/gpu-8g/embeddings.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/gpu-8g/image-gen.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/gpu-8g/llm.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/gpu-8g/rerank.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/gpu-8g/speech-to-text.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/gpu-8g/stt.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/gpu-8g/text-to-speech.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/gpu-8g/text-to-text.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/gpu-8g/tts.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/gpu-8g/vad.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/gpu-8g/vision.yaml:ro
       # intel profile
+      - ./docker/localai/disabled.yaml:/aio/intel/embeddings.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/intel/image-gen.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/intel/llm.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/intel/rerank.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/intel/speech-to-text.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/intel/stt.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/intel/text-to-speech.yaml:ro
+      - ./docker/localai/disabled.yaml:/aio/intel/text-to-text.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/intel/tts.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/intel/vad.yaml:ro
       - ./docker/localai/disabled.yaml:/aio/intel/vision.yaml:ro

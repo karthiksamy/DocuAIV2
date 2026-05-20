@@ -1,12 +1,18 @@
 #!/bin/sh
 # LocalAI startup wrapper.
-# Keeps the models volume in a clean state before the main binary starts:
-#   1. Disables audio / image / video model configs (AIO ships them enabled).
-#   2. Disables vllm-backend embedding configs (vllm doesn't run on CPU).
-#   3. Disables any YAML whose model file is missing on disk, so LocalAI
-#      doesn't spam "file not found" errors for half-installed models.
+# Ensures NO models are auto-downloaded at startup — every model must be
+# explicitly installed by the user via the Models page.
 #
-# Nothing is hardcoded — all three passes scan whatever is on the volume.
+# Pass order:
+#   1. Disable known audio / image / video model YAMLs by filename.
+#   2. Disable any YAML that references audio / image content by keyword.
+#   3. Remove already-downloaded audio / image / video asset files.
+#   4. Disable vllm-backend embedding configs (vllm doesn't run on CPU).
+#   5. Disable ANY YAML that references a remote URL (huggingface://, https://, etc.).
+#      These are AIO preload configs — they would trigger auto-downloads.
+#      Users install models on demand via the Models page instead.
+#   6. Disable YAMLs whose local model file is missing (interrupted downloads).
+#
 # Re-enable a model: rename  /models/<name>.yaml.disabled → /models/<name>.yaml
 # then restart the container.
 
@@ -45,7 +51,6 @@ find /models -name "*.partial" -delete 2>/dev/null       \
     && echo "[init] Removed: stale .partial files"
 
 # Remove GGUF files that belong to disabled model categories.
-# We scan for GGUFs whose name contains known audio/image/vision keywords.
 for f in /models/*.gguf /models/*.safetensors; do
     [ -f "$f" ] || continue
     base=$(basename "$f" | tr '[:upper:]' '[:lower:]')
@@ -57,9 +62,6 @@ for f in /models/*.gguf /models/*.safetensors; do
 done
 
 # ── 4. Disable vllm-backend embedding YAMLs ──────────────────────────────────
-# Gallery installs can write configs that use vllm as the embedding backend.
-# vllm cannot run on CPU-only containers; disable these so LocalAI uses the
-# llama-cpp backend that's already configured in the model's named YAML.
 for yaml in /models/*.yaml; do
     [ -f "$yaml" ] || continue
     if grep -qiE "backend:[[:space:]]*vllm" "$yaml" 2>/dev/null && \
@@ -69,35 +71,44 @@ for yaml in /models/*.yaml; do
     fi
 done
 
-# ── 5. Disable YAMLs whose local model file is missing ───────────────────────
-# Interrupted downloads leave a YAML behind but no GGUF on disk.  Loading such
-# a YAML produces a "No such file or directory" error on every request.
-# Disabling it lets the user re-install cleanly from the model hub.
+# ── 5. Disable any YAML that references a remote model URL ───────────────────
+# AIO ships YAMLs that point to huggingface:// / https:// / s3:// URLs.
+# When LOCALAI_DISABLE_AUTODOWNLOAD is not fully honoured these trigger
+# background downloads of hundreds of MB on every restart.
+# Disable them all — users install models explicitly via the Models page.
+for yaml in /models/*.yaml; do
+    [ -f "$yaml" ] || continue
+    # Check every "model:" value line in the file (top-level and nested)
+    if grep -E "^\s+model:\s" "$yaml" 2>/dev/null | \
+       grep -qiE "huggingface://|https?://|s3://|hf\.co/"; then
+        mv "$yaml" "${yaml}.disabled"
+        echo "[init] Disabled (remote URL ref): $(basename "$yaml")"
+    fi
+done
+
+# ── 6. Disable YAMLs whose local model file is missing ───────────────────────
+# Interrupted downloads leave a YAML behind but no GGUF on disk.
 for yaml in /models/*.yaml; do
     [ -f "$yaml" ] || continue
 
-    # Extract the value of the first "model:" key found under parameters:
     model_ref=$(grep -E "^[[:space:]]+model:[[:space:]]" "$yaml" 2>/dev/null \
                 | head -1 \
                 | sed 's/[[:space:]]*model:[[:space:]]*//' \
                 | tr -d '"'"'"' \r\n')
     [ -z "$model_ref" ] && continue
 
-    # Skip URL references — LocalAI fetches these on first use
+    # Remote URLs are already handled in step 5; skip here
     case "$model_ref" in
-        http://*|https://*|huggingface://*|s3://*) continue ;;
+        http://*|https://*|huggingface://*|s3://*|hf.co/*) continue ;;
     esac
 
-    # Resolve relative paths against the models directory
     case "$model_ref" in
         /*) model_path="$model_ref" ;;
         *)  model_path="/models/$model_ref" ;;
     esac
 
-    # If the file is present everything is fine; move on
     [ -f "$model_path" ] && continue
 
-    # File missing — disable the YAML
     mv "$yaml" "${yaml}.disabled"
     echo "[init] Disabled (model file missing: $model_ref): $(basename "$yaml")"
 done
