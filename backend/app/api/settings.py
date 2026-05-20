@@ -661,8 +661,8 @@ async def install_model(payload: dict, _: User = Depends(get_current_user)):
         asyncio.create_task(_download_llamacpp(task_id, model, url))
 
     elif backend == "localai":
-        if not model or not url:
-            raise HTTPException(400, "model and url are required for localai install")
+        if not model:
+            raise HTTPException(400, "model is required for localai install")
         embedding = bool(payload.get("embedding", False))
         _install_jobs[task_id] = {"status": "downloading", "progress": 0, "model": model, "backend": "localai"}
         asyncio.create_task(_install_localai_model(task_id, model, url, embedding))
@@ -679,6 +679,115 @@ async def get_install_job(task_id: str, _: User = Depends(get_current_user)):
     if not job:
         raise HTTPException(404, "Task not found")
     return job
+
+
+@router.delete("/delete-gguf")
+async def delete_gguf_model(
+    backend: str = Query(..., description="llamacpp or localai"),
+    model: str = Query(..., description="filename (llamacpp) or model name (localai)"),
+    _: User = Depends(get_current_admin),
+):
+    """Delete a LocalAI or llama.cpp GGUF model. Admin only."""
+    import re
+    import httpx as _httpx
+
+    if backend == "llamacpp":
+        if not re.match(r'^[\w\-. ]+\.gguf$', model):
+            raise HTTPException(400, "Invalid filename")
+        path = os.path.join(_LLAMACPP_MODELS_PATH, model)
+        if not os.path.isfile(path):
+            raise HTTPException(404, f"Model file not found: {model}")
+        try:
+            os.remove(path)
+        except OSError as e:
+            raise HTTPException(500, f"Failed to delete: {e}")
+        return {"message": f"Deleted {model}"}
+
+    elif backend == "localai":
+        if not model:
+            raise HTTPException(400, "model name is required")
+        try:
+            async with _httpx.AsyncClient(timeout=10) as c:
+                r = await c.delete(f"{_LOCALAI_INTERNAL_URL}/models/{model}")
+                if r.status_code not in (200, 204, 404):
+                    raise HTTPException(500, f"LocalAI returned {r.status_code}")
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(500, f"Failed to delete LocalAI model: {e}")
+        return {"message": f"Deleted {model} from LocalAI"}
+
+    else:
+        raise HTTPException(400, f"Unsupported backend: {backend}")
+
+
+@router.get("/localai-gallery")
+async def get_localai_gallery(
+    query: str = "",
+    _: User = Depends(get_current_user),
+):
+    """Proxy LocalAI's /models/available gallery endpoint with optional search."""
+    import httpx as _httpx
+    try:
+        async with _httpx.AsyncClient(timeout=15) as c:
+            r = await c.get(f"{_LOCALAI_INTERNAL_URL}/models/available")
+            if r.status_code != 200:
+                return {"models": [], "error": f"LocalAI returned {r.status_code}"}
+            all_models: list = r.json() or []
+    except Exception as e:
+        return {"models": [], "error": str(e)}
+
+    if query:
+        q = query.lower()
+        all_models = [
+            m for m in all_models
+            if q in (m.get("name") or "").lower()
+            or q in (m.get("description") or "").lower()
+            or any(q in str(t).lower() for t in (m.get("tags") or []))
+        ]
+
+    return {"models": all_models[:200]}
+
+
+@router.get("/hf-gguf-search")
+async def search_hf_gguf(
+    query: str = "",
+    _: User = Depends(get_current_user),
+):
+    """Search HuggingFace for repositories that contain GGUF files."""
+    import httpx as _httpx
+    try:
+        params = {
+            "search": query or "gguf instruct",
+            "filter": "gguf",
+            "sort": "downloads",
+            "direction": -1,
+            "limit": 20,
+            "full": "true",
+        }
+        async with _httpx.AsyncClient(timeout=15, follow_redirects=True) as c:
+            r = await c.get("https://huggingface.co/api/models", params=params)
+            r.raise_for_status()
+            repos: list = r.json() or []
+    except Exception as e:
+        return {"repos": [], "error": str(e)}
+
+    result = []
+    for repo in repos:
+        gguf_files = [
+            s["rfilename"] for s in (repo.get("siblings") or [])
+            if s.get("rfilename", "").lower().endswith(".gguf")
+        ]
+        if not gguf_files:
+            continue
+        result.append({
+            "repo_id": repo.get("modelId", ""),
+            "downloads": repo.get("downloads", 0),
+            "tags": repo.get("tags", []),
+            "gguf_files": gguf_files[:12],
+        })
+
+    return {"repos": result}
 
 
 async def _download_llamacpp(task_id: str, model: str, url: str):
@@ -715,26 +824,36 @@ async def _download_llamacpp(task_id: str, model: str, url: str):
 
 
 async def _install_localai_model(task_id: str, model: str, url: str, embedding: bool = False):
-    """Trigger LocalAI's /models/apply endpoint and poll until done."""
+    """Trigger LocalAI's /models/apply endpoint and poll until done.
+
+    If url is empty the model name is sent without a URL so LocalAI resolves
+    it from its configured gallery (name-based gallery install).
+    If url is provided it is passed directly to /models/apply (GGUF URL or
+    config_url from a gallery entry).
+    """
     import httpx as _httpx
 
     localai_url = _LOCALAI_INTERNAL_URL
     try:
-        # Derive the GGUF filename from the URL for LocalAI's parameters.model field
-        gguf_filename = url.split("/")[-1].split("?")[0] if url else model
-        body: dict = {"url": url, "name": model}
-        if embedding:
-            body["overrides"] = {
-                "backend": "llama-cpp-official",
-                "embeddings": True,
-                "context_size": 512,
-                "parameters": {"model": gguf_filename},
-            }
+        if url:
+            # Direct URL install — derive GGUF filename for the overrides block
+            gguf_filename = url.split("/")[-1].split("?")[0]
+            body: dict = {"url": url, "name": model}
+            if embedding:
+                body["overrides"] = {
+                    "backend": "llama-cpp-official",
+                    "embeddings": True,
+                    "context_size": 512,
+                    "parameters": {"model": gguf_filename},
+                }
+            else:
+                body["overrides"] = {
+                    "backend": "llama-cpp-official",
+                    "parameters": {"model": gguf_filename},
+                }
         else:
-            body["overrides"] = {
-                "backend": "llama-cpp-official",
-                "parameters": {"model": gguf_filename},
-            }
+            # Gallery name install — LocalAI looks the model up in its galleries
+            body = {"name": model}
 
         async with _httpx.AsyncClient(timeout=30) as c:
             r = await c.post(f"{localai_url}/models/apply", json=body)

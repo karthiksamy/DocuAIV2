@@ -658,11 +658,12 @@ async def pull_model_stream(model_name: str, ollama_host: Optional[str] = None) 
         yield json.dumps({"type": "error", "message": str(e)})
 
 
-async def delete_model(model_name: str) -> bool:
+async def delete_model(model_name: str, ollama_host: Optional[str] = None) -> bool:
+    host = ollama_host or _eff_ollama_host()
     try:
         async with httpx.AsyncClient(timeout=30) as client:
             r = await client.delete(
-                f"{_eff_ollama_host()}/api/delete",
+                f"{host}/api/delete",
                 json={"name": model_name},
             )
             return r.status_code == 200

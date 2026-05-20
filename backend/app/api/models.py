@@ -202,10 +202,17 @@ async def pull_model(
 @router.delete("/delete/{model_name:path}")
 async def remove_model(
     model_name: str,
+    target: str = Query("chat", description="chat=primary Ollama, embedding=embed Ollama"),
     current_user: User = Depends(get_current_admin),
 ):
-    """Delete an installed model. Admin only."""
-    success = await delete_model(model_name)
+    """Delete an installed Ollama model. Admin only."""
+    ollama_host: Optional[str] = None
+    if target == "embedding":
+        embed_host = runtime_cfg.ollama_embed_host
+        if not embed_host:
+            raise HTTPException(400, "Embedding Ollama host not configured")
+        ollama_host = embed_host
+    success = await delete_model(model_name, ollama_host=ollama_host)
     if not success:
         raise HTTPException(500, f"Failed to delete model '{model_name}'")
     return {"message": f"Model '{model_name}' deleted successfully"}

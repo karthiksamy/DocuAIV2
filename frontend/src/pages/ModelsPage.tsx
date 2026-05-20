@@ -804,6 +804,7 @@ function GgufInstallCard({
   state,
   onInstall,
   onAssign,
+  onRemove,
   hubColor,
 }: {
   entry: CatalogEntry
@@ -811,6 +812,7 @@ function GgufInstallCard({
   state?: GgufInstallState
   onInstall: (entry: CatalogEntry) => void
   onAssign?: (fn: 'chat' | 'embedding' | 'llm_correction' | 'text_correction') => void
+  onRemove?: (entry: CatalogEntry) => void
   hubColor: string
 }) {
   const catMeta = CATEGORY_META[entry.category] || CATEGORY_META.other
@@ -891,6 +893,13 @@ function GgufInstallCard({
               <Loader2 size={12} className="animate-spin" /> Installing…
             </div>
           )}
+          {isDone && onRemove && (
+            <button onClick={() => onRemove(entry)}
+              className="flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-xs font-medium"
+              style={{ background: 'rgba(239,68,68,0.1)', color: 'var(--danger,#ef4444)' }}>
+              <Trash2 size={12} /> Remove
+            </button>
+          )}
         </div>
       </div>
 
@@ -929,6 +938,328 @@ function GgufInstallCard({
               </button>
             ))}
           </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+// ─── Gallery / HF types ───────────────────────────────────────────────────────
+interface LocalAIGalleryModel {
+  name: string
+  description?: string
+  tags?: string[]
+  license?: string
+  urls?: string[]
+  config_url?: string
+  icon?: string
+  installed?: boolean
+}
+
+interface HFGgufRepo {
+  repo_id: string
+  downloads: number
+  tags: string[]
+  gguf_files: string[]
+}
+
+// Build a minimal CatalogEntry from a gallery model
+function galleryToEntry(m: LocalAIGalleryModel): CatalogEntry {
+  const tags = (m.tags || []).map(t => t.toLowerCase())
+  const isEmbed = tags.some(t => ['embed', 'bert', 'e5-', 'bge', 'nomic', 'rerank'].some(k => t.includes(k)))
+  const isPowerful = tags.some(t => ['70b', '34b', '32b', '22b', '20b', '14b'].some(k => t.includes(k)))
+  const isCode = tags.some(t => ['code', 'coder', 'coding', 'starcoder'].some(k => t.includes(k)))
+  const cat: CatalogEntry['category'] = isEmbed ? 'embedding' : isPowerful ? 'powerful' : isCode ? 'code' : 'fast'
+  return {
+    id: m.name,
+    displayName: m.name.replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase()),
+    description: m.description || '',
+    category: cat,
+    sizeGb: 0,
+    url: m.config_url || (m.urls || [])[0] || '',
+    embedding: isEmbed,
+  }
+}
+
+// Build a minimal CatalogEntry from a bare model ID (already-installed, not in catalog)
+function idToEntry(id: string): CatalogEntry {
+  const lower = id.toLowerCase()
+  const isEmbed = ['embed', 'bge', 'e5-', 'nomic', 'minilm', 'rerank'].some(k => lower.includes(k))
+  return {
+    id,
+    displayName: id,
+    description: '',
+    category: isEmbed ? 'embedding' : 'fast',
+    sizeGb: 0,
+    url: '',
+    embedding: isEmbed,
+  }
+}
+
+// ─── LocalAI Hub Panel (live gallery) ────────────────────────────────────────
+function LocalAIHubPanel({
+  installedIds,
+  installStates,
+  onInstall,
+  onAssign,
+  onRemove,
+  hubColor,
+}: {
+  installedIds: string[]
+  installStates: Record<string, GgufInstallState>
+  onInstall: (entry: CatalogEntry) => void
+  onAssign: (entry: CatalogEntry, fn: AssignFn) => void
+  onRemove?: (entry: CatalogEntry) => void
+  hubColor: string
+}) {
+  const [search, setSearch] = useState('')
+  const [debSearch, setDebSearch] = useState('')
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebSearch(search.trim()), 400)
+    return () => clearTimeout(t)
+  }, [search])
+
+  const { data, isLoading, isError } = useQuery(
+    ['localai-gallery', debSearch],
+    () => api.get('/settings/localai-gallery', { params: { query: debSearch } }).then(r => r.data),
+    { staleTime: 60000, retry: 1 }
+  )
+
+  const gallery: LocalAIGalleryModel[] = data?.models ?? []
+  const installedSet = new Set(installedIds)
+  const galleryIds = new Set(gallery.map(m => m.name))
+  // Installed models not returned in current gallery results (e.g. custom installs)
+  const extraInstalled = installedIds.filter(id => !galleryIds.has(id))
+
+  return (
+    <div className="space-y-5">
+      <div className="relative">
+        <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--text-muted)' }} />
+        <input className="input-field pl-9 text-sm w-full" placeholder="Search LocalAI gallery…"
+          value={search} onChange={e => setSearch(e.target.value)} />
+      </div>
+
+      {extraInstalled.length > 0 && (
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-widest mb-3" style={{ color: 'var(--text-muted)' }}>Installed</p>
+          <div className="space-y-3">
+            {extraInstalled.map(id => {
+              const e = idToEntry(id)
+              return (
+                <GgufInstallCard key={id} entry={e} installed state={installStates[id]}
+                  onInstall={onInstall} onAssign={fn => onAssign(e, fn)}
+                  onRemove={onRemove ? () => onRemove(e) : undefined} hubColor={hubColor} />
+              )
+            })}
+          </div>
+        </div>
+      )}
+
+      {isError && (
+        <div className="rounded-xl p-6 text-center elevated">
+          <AlertTriangle size={24} className="mx-auto mb-2 opacity-40" style={{ color: 'var(--danger)' }} />
+          <p className="text-sm" style={{ color: 'var(--text-muted)' }}>Could not reach LocalAI gallery — is LocalAI running?</p>
+        </div>
+      )}
+
+      {isLoading && (
+        <div className="space-y-3">{[...Array(6)].map((_, i) => <div key={i} className="h-24 rounded-xl shimmer" />)}</div>
+      )}
+
+      {!isLoading && !isError && (
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-widest mb-3" style={{ color: 'var(--text-muted)' }}>
+            Gallery · {gallery.length} model{gallery.length !== 1 ? 's' : ''}
+          </p>
+          {gallery.length === 0
+            ? <p className="text-sm text-center py-8" style={{ color: 'var(--text-muted)' }}>No models match your search</p>
+            : <div className="space-y-3">
+                {gallery.map(m => {
+                  const entry = galleryToEntry(m)
+                  const inst = installedSet.has(m.name) || m.installed === true
+                  return (
+                    <GgufInstallCard key={m.name} entry={entry} installed={inst}
+                      state={installStates[m.name]}
+                      onInstall={onInstall}
+                      onAssign={fn => onAssign(entry, fn)}
+                      onRemove={inst && onRemove ? () => onRemove(entry) : undefined}
+                      hubColor={hubColor} />
+                  )
+                })}
+              </div>
+          }
+        </div>
+      )}
+    </div>
+  )
+}
+
+// ─── llama.cpp Hub Panel (catalog + HF GGUF search) ──────────────────────────
+function LlamaCppHubPanel({
+  installedIds,
+  installStates,
+  onInstall,
+  onAssign,
+  onRemove,
+  hubColor,
+}: {
+  installedIds: string[]
+  installStates: Record<string, GgufInstallState>
+  onInstall: (entry: CatalogEntry) => void
+  onAssign: (entry: CatalogEntry, fn: AssignFn) => void
+  onRemove?: (entry: CatalogEntry) => void
+  hubColor: string
+}) {
+  const [search, setSearch] = useState('')
+  const [debSearch, setDebSearch] = useState('')
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebSearch(search.trim()), 400)
+    return () => clearTimeout(t)
+  }, [search])
+
+  const { data: hfData, isLoading: hfLoading } = useQuery(
+    ['hf-gguf-search', debSearch],
+    () => api.get('/settings/hf-gguf-search', { params: { query: debSearch } }).then(r => r.data),
+    { enabled: debSearch.length >= 2, staleTime: 60000, keepPreviousData: true }
+  )
+
+  const hfRepos: HFGgufRepo[] = hfData?.repos ?? []
+  const installedSet = new Set(installedIds)
+  const catalogIds = new Set(LLAMACPP_CATALOG.map(e => e.id))
+  const extraInstalled = installedIds.filter(id => !catalogIds.has(id))
+
+  const catalogFiltered = debSearch
+    ? LLAMACPP_CATALOG.filter(e =>
+        e.displayName.toLowerCase().includes(debSearch.toLowerCase()) ||
+        e.id.toLowerCase().includes(debSearch.toLowerCase()) ||
+        e.description.toLowerCase().includes(debSearch.toLowerCase()))
+    : LLAMACPP_CATALOG
+
+  return (
+    <div className="space-y-5">
+      <div className="relative">
+        <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--text-muted)' }} />
+        <input className="input-field pl-9 text-sm w-full"
+          placeholder="Search catalog or HuggingFace GGUF (2+ chars to search HF)…"
+          value={search} onChange={e => setSearch(e.target.value)} />
+      </div>
+
+      {/* Extra installed files not in catalog */}
+      {extraInstalled.length > 0 && (
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-widest mb-3" style={{ color: 'var(--text-muted)' }}>Installed</p>
+          <div className="space-y-3">
+            {extraInstalled.map(id => {
+              const e = idToEntry(id)
+              return (
+                <GgufInstallCard key={id} entry={e} installed state={installStates[id]}
+                  onInstall={onInstall} onAssign={fn => onAssign(e, fn)}
+                  onRemove={onRemove ? () => onRemove(e) : undefined} hubColor={hubColor} />
+              )
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Curated catalog */}
+      {catalogFiltered.length > 0 && (
+        <GgufHubPanel
+          catalog={catalogFiltered}
+          installedIds={installedIds}
+          installStates={installStates}
+          onInstall={onInstall}
+          onAssign={(e, fn) => onAssign(e, fn)}
+          onRemove={onRemove}
+          hubColor={hubColor}
+        />
+      )}
+
+      {/* HuggingFace GGUF search results */}
+      {debSearch.length >= 2 && (
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-widest mb-3 flex items-center gap-2" style={{ color: 'var(--text-muted)' }}>
+            HuggingFace GGUF
+            {hfLoading && <Loader2 size={10} className="animate-spin" />}
+          </p>
+          {!hfLoading && hfRepos.length === 0 && (
+            <p className="text-sm text-center py-6" style={{ color: 'var(--text-muted)' }}>No HuggingFace GGUF repos found</p>
+          )}
+          <div className="space-y-3">
+            {hfRepos.map(repo => (
+              <HFGgufRepoCard key={repo.repo_id} repo={repo} installedSet={installedSet}
+                onInstall={(filename) => onInstall({
+                  id: filename,
+                  displayName: filename.replace(/\.gguf$/i, '').replace(/-/g, ' '),
+                  description: `From ${repo.repo_id}`,
+                  category: filename.toLowerCase().includes('embed') ? 'embedding' : 'fast',
+                  sizeGb: 0,
+                  url: `https://huggingface.co/${repo.repo_id}/resolve/main/${filename}`,
+                  embedding: filename.toLowerCase().includes('embed'),
+                })}
+                hubColor={hubColor} />
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+// ─── HuggingFace GGUF repo card (expandable file list) ───────────────────────
+function HFGgufRepoCard({
+  repo,
+  installedSet,
+  onInstall,
+  hubColor,
+}: {
+  repo: HFGgufRepo
+  installedSet: Set<string>
+  onInstall: (filename: string) => void
+  hubColor: string
+}) {
+  const [open, setOpen] = useState(false)
+  const dl = repo.downloads >= 1000 ? `${(repo.downloads / 1000).toFixed(0)}k` : String(repo.downloads)
+
+  return (
+    <div className="rounded-xl border overflow-hidden transition-all"
+      style={{ background: 'var(--bg-elevated)', borderColor: open ? hubColor + '40' : 'var(--border)' }}>
+      <button className="w-full flex items-center gap-3 p-4 text-left" onClick={() => setOpen(o => !o)}>
+        <div className="w-9 h-9 rounded-xl flex items-center justify-center flex-shrink-0"
+          style={{ background: `${hubColor}18` }}>
+          <HardDrive size={17} style={{ color: hubColor }} />
+        </div>
+        <div className="flex-1 min-w-0">
+          <span className="font-mono text-sm font-medium truncate block" style={{ color: 'var(--text-primary)' }}>{repo.repo_id}</span>
+          <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+            {repo.gguf_files.length} GGUF file{repo.gguf_files.length !== 1 ? 's' : ''} · {dl} downloads
+          </p>
+        </div>
+        {open ? <ChevronUp size={14} style={{ color: 'var(--text-muted)' }} /> : <ChevronDown size={14} style={{ color: 'var(--text-muted)' }} />}
+      </button>
+
+      {open && (
+        <div className="border-t px-4 pb-3 space-y-1" style={{ borderColor: 'var(--border)' }}>
+          {repo.gguf_files.map(file => {
+            const inst = installedSet.has(file)
+            return (
+              <div key={file} className="flex items-center gap-2 py-1.5">
+                <span className="flex-1 font-mono text-xs truncate" style={{ color: 'var(--text-secondary)' }}>{file}</span>
+                {inst
+                  ? <span className="flex items-center gap-1 text-xs px-2 py-1 rounded-lg"
+                      style={{ background: 'rgba(52,211,153,0.1)', color: 'var(--success)' }}>
+                      <CheckCircle2 size={10} /> Installed
+                    </span>
+                  : <button onClick={() => onInstall(file)}
+                      className="flex items-center gap-1 text-xs px-2.5 py-1 rounded-lg font-medium"
+                      style={{ background: hubColor, color: '#000' }}>
+                      <Download size={10} /> Install
+                    </button>
+                }
+              </div>
+            )
+          })}
         </div>
       )}
     </div>
@@ -1101,6 +1432,7 @@ function GgufHubPanel({
   installStates,
   onInstall,
   onAssign,
+  onRemove,
   hubColor,
 }: {
   backend?: 'llamacpp' | 'localai'
@@ -1109,6 +1441,7 @@ function GgufHubPanel({
   installStates: Record<string, GgufInstallState>
   onInstall: (entry: CatalogEntry) => void
   onAssign: (entry: CatalogEntry, fn: AssignFn) => void
+  onRemove?: (entry: CatalogEntry) => void
   hubColor: string
 }) {
   const installedSet = new Set(installedIds)
@@ -1128,6 +1461,7 @@ function GgufHubPanel({
             state={installStates[entry.id]}
             onInstall={onInstall}
             onAssign={fn => onAssign(entry, fn)}
+            onRemove={onRemove}
             hubColor={hubColor}
           />
         ))}
@@ -1664,6 +1998,28 @@ export default function ModelsPage() {
       qc.invalidateQueries(['models-recommended'])
     } catch {
       toast.error('Failed to delete model')
+    }
+  }
+
+  const handleEmbedDelete = async (modelName: string) => {
+    if (!confirm(`Delete "${modelName}" from Embed Ollama? It will need to be re-downloaded.`)) return
+    try {
+      await api.delete(`/models/delete/${encodeURIComponent(modelName)}`, { params: { target: 'embedding' } })
+      toast.success(`${modelName} deleted`)
+      refetchEmbedInstalled()
+    } catch {
+      toast.error('Failed to delete embed model')
+    }
+  }
+
+  const handleGgufRemove = async (entry: CatalogEntry, backend: 'localai' | 'llamacpp') => {
+    if (!confirm(`Remove "${entry.displayName}"? The model files will be deleted.`)) return
+    try {
+      await api.delete('/settings/delete-gguf', { params: { backend, model: entry.id } })
+      toast.success(`${entry.displayName} removed`)
+      refetchGgufStatus()
+    } catch {
+      toast.error('Failed to remove model')
     }
   }
 
@@ -2433,42 +2789,38 @@ export default function ModelsPage() {
         </div>
       )}
 
-      {/* LocalAI Hub Panel */}
+      {/* LocalAI Hub Panel — live gallery */}
       {activeHub === 'localai' && (
-        <GgufHubPanel
-          backend="localai"
-          catalog={LOCALAI_CATALOG}
+        <LocalAIHubPanel
           installedIds={localaiInstalledModels}
           installStates={(() => {
             const out: Record<string, GgufInstallState> = {}
-            for (const e of LOCALAI_CATALOG) {
-              const s = ggufInstallStates[`localai:${e.id}`]
-              if (s) out[e.id] = s
+            for (const [k, v] of Object.entries(ggufInstallStates)) {
+              if (k.startsWith('localai:')) out[k.slice('localai:'.length)] = v
             }
             return out
           })()}
           onInstall={e => handleGgufInstall(e, 'localai')}
           onAssign={(e, fn) => handleGgufAssign(e, fn, 'localai')}
+          onRemove={user?.role === 'admin' ? e => handleGgufRemove(e, 'localai') : undefined}
           hubColor={HUB_CONFIG.localai.color}
         />
       )}
 
-      {/* llama.cpp Hub Panel */}
+      {/* llama.cpp Hub Panel — catalog + HF GGUF search */}
       {activeHub === 'llamacpp' && (
-        <GgufHubPanel
-          backend="llamacpp"
-          catalog={LLAMACPP_CATALOG}
+        <LlamaCppHubPanel
           installedIds={llamacppInstalledFiles}
           installStates={(() => {
             const out: Record<string, GgufInstallState> = {}
-            for (const e of LLAMACPP_CATALOG) {
-              const s = ggufInstallStates[`llamacpp:${e.id}`]
-              if (s) out[e.id] = s
+            for (const [k, v] of Object.entries(ggufInstallStates)) {
+              if (k.startsWith('llamacpp:')) out[k.slice('llamacpp:'.length)] = v
             }
             return out
           })()}
           onInstall={e => handleGgufInstall(e, 'llamacpp')}
           onAssign={(e, fn) => handleGgufAssign(e, fn, 'llamacpp')}
+          onRemove={user?.role === 'admin' ? e => handleGgufRemove(e, 'llamacpp') : undefined}
           hubColor={HUB_CONFIG.llamacpp.color}
         />
       )}
@@ -2484,6 +2836,13 @@ export default function ModelsPage() {
                 <CheckCircle2 size={11} style={{ color: 'var(--success)' }} />
                 <span className="text-xs font-medium font-mono" style={{ color: 'var(--text-primary)' }}>{m.name}</span>
                 <span className="text-xs" style={{ color: 'var(--text-muted)' }}>{formatSize(m.size_gb)}</span>
+                {user?.role === 'admin' && (
+                  <button onClick={() => handleDelete(m.name)} title="Remove"
+                    className="ml-0.5 rounded hover:bg-red-500/20 transition-colors"
+                    style={{ color: 'var(--text-muted)', lineHeight: 0 }}>
+                    <X size={11} />
+                  </button>
+                )}
               </div>
             ))}
             {embedInstalledList.map(m => (
@@ -2493,6 +2852,13 @@ export default function ModelsPage() {
                 <span className="text-xs font-medium font-mono" style={{ color: 'var(--text-primary)' }}>{m.name}</span>
                 <span className="text-xs" style={{ color: 'var(--text-muted)' }}>{formatSize(m.size_gb)}</span>
                 <span className="text-xs px-1 rounded" style={{ background: 'rgba(96,165,250,0.15)', color: '#60a5fa' }}>Embed</span>
+                {user?.role === 'admin' && (
+                  <button onClick={() => handleEmbedDelete(m.name)} title="Remove"
+                    className="ml-0.5 rounded hover:bg-red-500/20 transition-colors"
+                    style={{ color: 'var(--text-muted)', lineHeight: 0 }}>
+                    <X size={11} />
+                  </button>
+                )}
               </div>
             ))}
           </div>
@@ -2584,6 +2950,13 @@ export default function ModelsPage() {
                               <span className="text-xs px-2 py-1 rounded-lg" style={{ background: 'var(--bg-overlay)', color: 'var(--text-muted)' }}>
                                 {formatSize(model.size_gb)}
                               </span>
+                              {user?.role === 'admin' && (
+                                <button onClick={() => handleEmbedDelete(model.name)}
+                                  className="flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium"
+                                  style={{ background: 'rgba(239,68,68,0.1)', color: 'var(--danger,#ef4444)' }}>
+                                  <Trash2 size={12} /> Remove
+                                </button>
+                              )}
                             </div>
                           </div>
                         ))}
