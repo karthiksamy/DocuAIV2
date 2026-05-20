@@ -83,11 +83,11 @@ services:
     entrypoint: ["/bin/sh", "-c"]
     command: |
       while true; do
-        MODEL=$$(find /models -name "*.gguf" -not -name "*.partial" 2>/dev/null | sort | head -1)
-        if [ -n "$$MODEL" ]; then
-          echo "==> Starting llama-server (CPU): $$MODEL"
+        MODEL=$(find /models -name "*.gguf" -not -name "*.partial" 2>/dev/null | sort | head -1)
+        if [ -n "$MODEL" ]; then
+          echo "==> Starting llama-server: $MODEL"
           /llama-server \
-            -m "$$MODEL" \
+            -m "$MODEL" \
             --host 0.0.0.0 --port 8081 \
             --embedding \
             -c 8192 \
@@ -96,7 +96,7 @@ services:
           echo "==> llama-server exited — restarting in 5 s..."
           sleep 5
         else
-          echo "==> No .gguf model in /models — waiting (download via Admin -> Models)..."
+          echo "==> No .gguf model in /models — waiting..."
           sleep 15
         fi
       done

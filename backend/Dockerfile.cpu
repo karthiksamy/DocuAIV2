@@ -82,6 +82,7 @@ fix_dir "/app/models"\n\
 fix_dir "${HF_HOME:-/app/models/huggingface}"\n\
 fix_dir "${UPLOAD_DIR:-/app/uploads}"\n\
 fix_dir "/models"\n\
+fix_dir "/llamacpp-models"\n\
 if command -v gosu >/dev/null 2>&1; then\n\
     exec gosu appuser "$@"\n\
 else\n\
