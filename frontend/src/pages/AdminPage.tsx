@@ -894,7 +894,7 @@ function BackendToggle({
 
 // ─── ModelSelect — URL + Fetch button → dropdown ─────────────────────────────
 function ModelSelect({
-  label, value, onChange, host, apiKey, backend, placeholder, hint,
+  label, value, onChange, host, apiKey, backend, placeholder, hint, staticOptions,
 }: {
   label: string
   value: string
@@ -904,11 +904,20 @@ function ModelSelect({
   backend: string
   placeholder: string
   hint?: string
+  staticOptions?: string[]
 }) {
-  const [models, setModels] = useState<string[]>([])
+  const [models, setModels] = useState<string[]>(staticOptions ?? [])
   const [fetching, setFetching] = useState(false)
   const [fetchErr, setFetchErr] = useState('')
   const [manual, setManual] = useState(false)
+
+  // Sync when staticOptions changes (e.g. after model-status query resolves)
+  useEffect(() => {
+    if (staticOptions && staticOptions.length > 0) {
+      setModels(staticOptions)
+      setManual(false)
+    }
+  }, [staticOptions?.join(',')])
 
   const handleFetch = async () => {
     const trimmedHost = host.trim()
@@ -923,8 +932,8 @@ function ModelSelect({
       if (list.length === 0) setFetchErr('No models returned — server may be empty')
     } catch (e: any) {
       setFetchErr(e.response?.data?.detail || 'Could not reach server')
-      setModels([])
-      setManual(true)
+      setModels(staticOptions ?? [])
+      setManual((staticOptions ?? []).length === 0)
     } finally {
       setFetching(false)
     }
@@ -1060,6 +1069,15 @@ function AiBackendsPanel() {
   )
   const chatModels = installed
   const embeddingModels = installed
+
+  const { data: modelStatus } = useQuery(
+    'admin-model-status',
+    () => settingsApi.getModelStatus().then((r: any) => r.data),
+    { staleTime: 30000, retry: false }
+  )
+  // Strip .gguf extension — llama.cpp server uses bare filename as model ID
+  const llamacppInstalledModels: string[] = (modelStatus?.llamacpp?.installed_files ?? [])
+    .map((f: string) => f.replace(/\.gguf$/i, ''))
 
   const [pullModelName, setPullModelName] = useState('')
   const [pulling, setPulling] = useState(false)
@@ -2126,6 +2144,7 @@ function AiBackendsPanel() {
                 host={form.llamacpp_host}
                 backend="llamacpp"
                 placeholder="e.g. llama3.2"
+                staticOptions={llamacppInstalledModels}
               />
             )}
             {form.embedding_backend === 'llamacpp' && (
@@ -2136,6 +2155,7 @@ function AiBackendsPanel() {
                 host={form.llamacpp_host}
                 backend="llamacpp"
                 placeholder="e.g. nomic-embed-text-v1.5"
+                staticOptions={llamacppInstalledModels}
               />
             )}
           </div>

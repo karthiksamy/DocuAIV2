@@ -1009,6 +1009,7 @@ function LocalAIHubPanel({
   onAssign,
   onRemove,
   hubColor,
+  installedSizes,
 }: {
   installedIds: string[]
   installStates: Record<string, GgufInstallState>
@@ -1016,6 +1017,7 @@ function LocalAIHubPanel({
   onAssign: (entry: CatalogEntry, fn: AssignFn) => void
   onRemove?: (entry: CatalogEntry) => void
   hubColor: string
+  installedSizes?: Record<string, number>
 }) {
   const [search, setSearch] = useState('')
   const [debSearch, setDebSearch] = useState('')
@@ -1034,8 +1036,9 @@ function LocalAIHubPanel({
   const gallery: LocalAIGalleryModel[] = data?.models ?? []
   const installedSet = new Set(installedIds)
   const galleryIds = new Set(gallery.map(m => m.name))
-  // Installed models not returned in current gallery results (e.g. custom installs)
   const extraInstalled = installedIds.filter(id => !galleryIds.has(id))
+  const withSize = (e: CatalogEntry): CatalogEntry =>
+    installedSizes?.[e.id] ? { ...e, sizeGb: installedSizes[e.id] } : e
 
   return (
     <div className="space-y-5">
@@ -1050,7 +1053,7 @@ function LocalAIHubPanel({
           <p className="text-xs font-semibold uppercase tracking-widest mb-3" style={{ color: 'var(--text-muted)' }}>Installed</p>
           <div className="space-y-3">
             {extraInstalled.map(id => {
-              const e = idToEntry(id)
+              const e = withSize(idToEntry(id))
               return (
                 <GgufInstallCard key={id} entry={e} installed state={installStates[id]}
                   onInstall={onInstall} onAssign={fn => onAssign(e, fn)}
@@ -1081,7 +1084,7 @@ function LocalAIHubPanel({
             ? <p className="text-sm text-center py-8" style={{ color: 'var(--text-muted)' }}>No models match your search</p>
             : <div className="space-y-3">
                 {gallery.map(m => {
-                  const entry = galleryToEntry(m)
+                  const entry = withSize(galleryToEntry(m))
                   const inst = installedSet.has(m.name) || m.installed === true
                   return (
                     <GgufInstallCard key={m.name} entry={entry} installed={inst}
@@ -1689,11 +1692,12 @@ export default function ModelsPage() {
   // Model status for llamacpp / localai
   const { data: ggufStatus, refetch: refetchGgufStatus } = useQuery(
     ['gguf-model-status'],
-    () => settingsApi.getModelStatus().then((r: { data: { llamacpp: { installed_files: string[] }; localai: { models: string[] } } }) => r.data),
+    () => settingsApi.getModelStatus().then((r: { data: { llamacpp: { installed_files: string[] }; localai: { models: string[]; sizes?: Record<string, number> } } }) => r.data),
     { staleTime: 10000, retry: false }
   )
   const llamacppInstalledFiles: string[] = ggufStatus?.llamacpp?.installed_files ?? []
   const localaiInstalledModels: string[] = ggufStatus?.localai?.models ?? []
+  const localaiSizes: Record<string, number> = ggufStatus?.localai?.sizes ?? {}
 
   const installedList = installed as ModelMeta[]
   const installedNames = new Set(installedList.map(m => m.name))
@@ -2798,6 +2802,7 @@ export default function ModelsPage() {
       {activeHub === 'localai' && (
         <LocalAIHubPanel
           installedIds={localaiInstalledModels}
+          installedSizes={localaiSizes}
           installStates={(() => {
             const out: Record<string, GgufInstallState> = {}
             for (const [k, v] of Object.entries(ggufInstallStates)) {

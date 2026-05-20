@@ -617,6 +617,7 @@ _LOCALAI_INTERNAL_URL = os.environ.get("LOCALAI_INTERNAL_URL", "http://svc-local
 async def get_model_status(_: User = Depends(get_current_user)):
     """Return which optional backend models are installed on disk / running."""
     import httpx as _httpx
+    import re as _re
 
     # llamacpp: list every .gguf file present in the shared volume
     llamacpp_files: list[str] = []
@@ -635,9 +636,41 @@ async def get_model_status(_: User = Depends(get_current_user)):
     except Exception:
         pass
 
+    # Build size map: model_name → size in GB, by scanning YAML files
+    localai_sizes: dict[str, float] = {}
+    localai_dir = "/localai-models"
+    if os.path.isdir(localai_dir):
+        for fname in os.listdir(localai_dir):
+            if not (fname.endswith(".yaml") or fname.endswith(".yaml.disabled")):
+                continue
+            try:
+                with open(os.path.join(localai_dir, fname), errors="replace") as fh:
+                    content = fh.read()
+            except OSError:
+                continue
+            yaml_name: str | None = None
+            for line in content.splitlines():
+                stripped = line.strip()
+                if stripped.startswith("name:"):
+                    yaml_name = stripped[5:].strip().strip("'\"")
+                    break
+            if not yaml_name:
+                continue
+            m = _re.search(r"^\s+model:\s*['\"]?([^'\"#\r\n]+)['\"]?", content, _re.MULTILINE)
+            if m:
+                model_file = m.group(1).strip()
+                if not _re.match(r'^(https?://|huggingface://|s3://)', model_file):
+                    candidate = (model_file if model_file.startswith("/")
+                                 else os.path.join(localai_dir, model_file))
+                    try:
+                        size_bytes = os.path.getsize(candidate)
+                        localai_sizes[yaml_name] = round(size_bytes / (1024 ** 3), 3)
+                    except OSError:
+                        pass
+
     return {
         "llamacpp": {"installed_files": llamacpp_files},
-        "localai": {"models": localai_models},
+        "localai": {"models": localai_models, "sizes": localai_sizes},
     }
 
 
@@ -711,36 +744,39 @@ async def delete_gguf_model(
         if not os.path.isdir(localai_models_dir):
             raise HTTPException(503, "LocalAI models volume not mounted at /localai-models")
 
-        # Find all YAMLs whose 'name:' field matches the requested model name.
+        import re as _re
+
         deleted_yamls: list[str] = []
         gguf_paths_to_delete: list[str] = []
 
         try:
             for fname in os.listdir(localai_models_dir):
-                if not fname.endswith(".yaml"):
+                # Scan active YAMLs and disabled YAMLs
+                if not (fname.endswith(".yaml") or fname.endswith(".yaml.disabled")):
                     continue
                 yaml_path = os.path.join(localai_models_dir, fname)
                 try:
-                    with open(yaml_path) as fh:
+                    with open(yaml_path, errors="replace") as fh:
                         content = fh.read()
                 except OSError:
                     continue
 
-                # Check if this YAML belongs to the requested model
-                # (matches on 'name: <model>' line)
-                import re as _re
-                if not _re.search(
-                    rf"^\s*name:\s*['\"]?{_re.escape(model)}['\"]?\s*$",
-                    content, _re.MULTILINE
-                ):
+                # Find the top-level 'name:' field via line scan (robust vs regex)
+                yaml_name: str | None = None
+                for line in content.splitlines():
+                    stripped = line.strip()
+                    if stripped.startswith("name:"):
+                        yaml_name = stripped[5:].strip().strip("'\"")
+                        break
+
+                if yaml_name != model:
                     continue
 
-                # Extract the model file path from 'model: <path>' line
+                # Extract the model file path from an indented 'model:' line
                 m = _re.search(r"^\s+model:\s*['\"]?([^'\"#\r\n]+)['\"]?",
                                content, _re.MULTILINE)
                 if m:
                     model_file = m.group(1).strip()
-                    # Only handle local paths (not URLs)
                     if not _re.match(r'^(https?://|huggingface://|s3://)', model_file):
                         candidate = (model_file if model_file.startswith("/")
                                      else os.path.join(localai_models_dir, model_file))
@@ -753,9 +789,15 @@ async def delete_gguf_model(
                 raise HTTPException(404, f"No LocalAI model config found for '{model}'")
 
             for p in deleted_yamls:
-                os.remove(p)
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
             for p in gguf_paths_to_delete:
-                os.remove(p)
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
 
         except HTTPException:
             raise
