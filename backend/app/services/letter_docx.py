@@ -320,9 +320,12 @@ def _render_letter_body(doc, text: str) -> None:
         if _PLACEHOLDER_ONLY_RE.match(stripped):
             continue
 
-        # ── Replace unfilled [LETTER_BODY_CONTENT] with a visible notice ──────
+        # ── Drop bare [LETTER_BODY_CONTENT] placeholder lines ────────────────
+        # The LLM sometimes echoes the placeholder before writing the body — skip
+        # it so only the real paragraphs appear. If the body was truly not generated
+        # the section will simply be blank (no false warning injected).
         if _BODY_PLACEHOLDER_RE.match(stripped):
-            stripped = "[Body content was not generated. Please regenerate the letter.]"
+            continue
 
         ws = _leading_ws(raw)
 

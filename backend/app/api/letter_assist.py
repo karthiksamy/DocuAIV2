@@ -90,14 +90,23 @@ template with [PLACEHOLDER] markers):
      • [SUBJECT_LINE] / [SUBJECT] / [विषय] → derive from the user's request topic
      • [LETTER_BODY_CONTENT] / [BODY] / [CONTENT] → MANDATORY: replace this \
        placeholder entirely with a complete, exhaustive letter body. \
-       Do NOT output the text "[LETTER_BODY_CONTENT]" — write the actual body content \
-       in its place. Write as many paragraphs as the topic demands with no length \
-       restriction — every relevant angle, background, justification, procedural detail, \
-       implication, and action point. ALL facts must come from the uploaded document \
-       (Tier 1) or the user's own instructions — never from external knowledge.
+       Do NOT output the text "[LETTER_BODY_CONTENT]" — write actual paragraphs. \
+       Content source priority (follow whichever applies to this message): \
+       SOURCE A — "⚠ TIER 1 ACTIVE": use ONLY the uploaded document provided above. \
+         Extract every fact, clause, section, obligation, timeline, and detail from it. \
+         Do not add anything absent from the document. \
+       SOURCE B — "=== RELEVANT INFORMATION ===" block present: use ALL retrieved \
+         chunks as primary content — extract every relevant fact, provision, procedure, \
+         timeline, and obligation. You may also use professional expertise for structure \
+         and tone, but do not introduce facts absent from the chunks. \
+       SOURCE C — Neither A nor B: compose from your professional expertise alone — \
+         write comprehensively covering background, applicable rules, procedural steps, \
+         obligations, timelines, implications, and a formal closing. \
+       In all cases: no internet retrieval, no invented reference numbers or amounts, \
+       no length restriction — write as many paragraphs as the content demands.
      • [RECIPIENT_DESIGNATION], [RECIPIENT], [NAME] → from user input; else leave as-is
      • [SIGNATORY_NAME], [SIGNATORY_DESIGNATION] → from user input; else leave as-is
-  e) Leave [PLACEHOLDER] only for specifics absent from both the document and the user.
+  e) Leave [PLACEHOLDER] only for specifics absent from all available sources.
   f) Do NOT add "Note:", disclaimer, or any text after the letter's last line.
 
 MODE 2 — REFERENCE DOCUMENT (the "=== DRAFT DOCUMENT ===" block is a source document \
@@ -110,9 +119,12 @@ MODE 3 — CONTENT CORRECTION / PASTING (user shares text and asks to correct/im
   Fix grammar, spelling, tone, formality, and clarity. Do NOT change facts or add new \
   information. Return the corrected version in full — no wrapper, no preamble.
 
-MODE 4 — FROM-SCRATCH (no upload, no retrieved chunks — Tier 3 fallback):
+MODE 4 — FROM-SCRATCH (no upload, no template, no retrieved chunks):
   Compose a fully structured formal letter using your professional knowledge. \
-  Use [TO BE FILLED] for any case-specific detail not provided by the user.
+  Cover the topic comprehensively: background, applicable rules/policy basis, detailed \
+  provisions, step-by-step procedures, obligations, timelines, and consequences. \
+  Use [TO BE FILLED] for case-specific details not provided by the user. \
+  No length restriction — write as many paragraphs as the topic demands.
 
 STRICT RULES:
 1. Output ONLY the letter — no introduction, no "Here is the letter:", no trailing \
@@ -135,14 +147,14 @@ FORMATTING:
 # ── RAG context retrieval ─────────────────────────────────────────────────────
 
 async def _fetch_rag_context(query: str, owner_id: int) -> str:
-    """Search indexed documents for relevant context to use in letter drafting."""
+    """Search indexed documents and web chunks for letter drafting context."""
     try:
         from app.services.embedding import embed_texts
         from app.services.pdf_service import search_documents
 
         query_vec = await asyncio.to_thread(embed_texts, [query])
         doc_chunks = await search_documents(
-            query=query, owner_id=owner_id, n_results=8, query_vector=query_vec[0]
+            query=query, owner_id=owner_id, n_results=15, query_vector=query_vec[0]
         )
     except Exception as e:
         logger.warning("LetterAssist RAG search failed", error=str(e))
@@ -151,17 +163,21 @@ async def _fetch_rag_context(query: str, owner_id: int) -> str:
     if not doc_chunks:
         return ""
 
-    parts = ["=== RELEVANT INFORMATION FROM YOUR DOCUMENTS ==="]
+    parts = ["=== RELEVANT INFORMATION FROM YOUR DOCUMENTS AND WEB PAGES ==="]
     used = 0
-    char_budget = 6000
-    for chunk in doc_chunks[:8]:
+    char_budget = 10000   # larger budget so the LLM has more material to work with
+    for chunk in doc_chunks[:15]:
         fname = chunk["metadata"].get("filename", "Unknown")
-        body = chunk["content"][:2000]
+        body = chunk["content"][:3000]
         if used + len(body) > char_budget:
-            break
+            body = chunk["content"][:max(0, char_budget - used)]
+            if not body:
+                break
         parts.append(f"\n[From: {fname}]")
         parts.append(body)
         used += len(body)
+        if used >= char_budget:
+            break
 
     return "\n".join(parts)
 
@@ -1009,26 +1025,46 @@ async def stream_letter(
                 f"Do not add any 'Note:' or explanatory text after the letter ends."
             )
         else:
-            # ── Admin template selected — generate body freely, no upload restriction ──
+            # ── Admin template selected — search RAG first, then write comprehensively ──
+            rag_context = await _fetch_rag_context(request.message, current_user.id)
+
+            if rag_context:
+                rag_section = (
+                    f"\n\n{rag_context}\n\n"
+                    f"RAG INSTRUCTION: The chunks above are retrieved from your indexed documents "
+                    f"and web pages. You MUST use ALL relevant facts, provisions, clauses, figures, "
+                    f"procedures, timelines, and obligations found in those chunks when writing the "
+                    f"[LETTER_BODY_CONTENT]. Extract every relevant point — do not omit or "
+                    f"summarise any retrieved information. Organise the material logically."
+                )
+            else:
+                rag_section = (
+                    f"\n\nNO INDEXED DOCUMENTS FOUND — compose the letter body entirely from your "
+                    f"professional expertise as a senior government officer or expert drafter. "
+                    f"Cover the topic comprehensively: full background and context, all applicable "
+                    f"rules, provisions, and legal/policy basis, precise procedural steps, "
+                    f"conditions, exceptions, timelines, obligations, and implications. "
+                    f"There is NO length restriction — write as many paragraphs as the topic demands."
+                )
+
             user_content = (
                 f"Today's date: {today_str}\n\n"
                 f"=== DRAFT DOCUMENT: {fname} ===\n"
                 f"{draft_text.strip()}\n"
-                f"=== END OF DRAFT ===\n\n"
+                f"=== END OF DRAFT ==={rag_section}\n"
                 f"USER REQUEST: {request.message}\n\n"
-                f"TEMPLATE FILL INSTRUCTION (MODE 1): The document above is a letter template. "
-                f"You MUST replace every [PLACEHOLDER] with actual content. "
-                f"CRITICAL: The [LETTER_BODY_CONTENT] placeholder MUST be replaced with actual "
-                f"written paragraphs — do NOT output the text '[LETTER_BODY_CONTENT]' literally. "
-                f"Use your professional knowledge to write a complete, authoritative letter body "
-                f"on the requested topic. There is NO length limit — write as many paragraphs as "
-                f"the topic demands. Imagine you are a senior government officer, lawyer, or "
-                f"professional drafter composing the final definitive version of this letter. "
-                f"Cover every aspect: full background, applicable rules and provisions, "
-                f"precise procedural steps, conditions and exceptions, implications, timelines, "
-                f"reporting obligations, and a formal closing. "
-                f"Use bullet points or numbered lists where they improve clarity. "
-                f"Do not add any 'Note:' or explanatory text after the letter's last line."
+                f"TEMPLATE FILL INSTRUCTION (MODE 1): The document above is a letter template.\n"
+                f"CRITICAL RULES:\n"
+                f"1. Replace every [PLACEHOLDER] with actual content.\n"
+                f"2. [LETTER_BODY_CONTENT] MUST be replaced with actual written paragraphs — "
+                f"NEVER output the literal text '[LETTER_BODY_CONTENT]'.\n"
+                f"3. The body MUST be exhaustive — include every relevant fact, rule, provision, "
+                f"procedure, timeline, obligation, and implication available from the retrieved "
+                f"chunks or your expert knowledge. There is NO length limit.\n"
+                f"4. Organise clearly: background → legal/policy basis → detailed provisions → "
+                f"procedural steps → obligations → timelines → consequences → closing action.\n"
+                f"5. Use bullet points or numbered lists where they improve clarity.\n"
+                f"6. Do not add 'Note:' or any explanatory text after the letter's last line."
             )
     else:
         # ── TIER 2 / TIER 3: no upload — search indexed chunks first ──────────────
@@ -1038,21 +1074,26 @@ async def stream_letter(
             user_content = (
                 f"{request.message}\n\n"
                 f"{rag_context}\n\n"
-                f"GROUNDING INSTRUCTION (TIER 2): Use the retrieved document chunks above as the "
-                f"primary source for the letter content. Base facts, figures, and details on what "
-                f"is found there. You may use your professional knowledge for structure, tone, and "
-                f"formal language — but do not introduce facts absent from the retrieved content. "
-                f"Write as comprehensively as the retrieved content allows."
+                f"GROUNDING INSTRUCTION (TIER 2): The chunks above are your primary source. "
+                f"You MUST extract and include EVERY relevant fact, clause, provision, figure, "
+                f"procedure, timeline, and obligation present in those chunks. "
+                f"Do not omit or summarise any retrieved information — include all of it, "
+                f"organised logically into the letter body. You may use professional knowledge "
+                f"for structure, tone, and formal language but must not introduce facts absent "
+                f"from the retrieved content. There is NO length restriction — write as many "
+                f"paragraphs as the material demands."
             )
         else:
             # Tier 3: no upload, no chunks — compose from own knowledge
             user_content = (
                 f"{request.message}\n\n"
-                f"GROUNDING INSTRUCTION (TIER 3): No document has been uploaded and no relevant "
-                f"indexed content was found. Compose the letter using your professional expertise. "
-                f"Use [TO BE FILLED] placeholders for any case-specific detail (names, dates, "
-                f"reference numbers, amounts) not provided by the user. Write as comprehensively "
-                f"as possible — no length restriction."
+                f"GROUNDING INSTRUCTION (TIER 3): No document uploaded and no indexed content "
+                f"found. Compose a comprehensive formal letter from your professional expertise. "
+                f"Cover the topic fully: background and context, all applicable rules and policy "
+                f"basis, detailed provisions and procedures, step-by-step obligations, timelines, "
+                f"consequences, and a formal closing. Use [TO BE FILLED] for case-specific details "
+                f"(names, dates, reference numbers, amounts) not provided by the user. "
+                f"There is NO length restriction — write as many paragraphs as the topic demands."
             )
 
     llm_messages.append({"role": "user", "content": user_content})

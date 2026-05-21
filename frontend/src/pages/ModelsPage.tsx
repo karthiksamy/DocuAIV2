@@ -625,12 +625,22 @@ function ModelCard({
               <Loader2 size={12} className="animate-spin" /> Pulling…
             </div>
           )}
-          {model.installed && !isPulling && isAdmin && (
-            <button onClick={() => onDelete(model.name)}
-              className="p-1.5 rounded-lg transition-all hover:bg-red-500/10 hover:text-red-400"
-              style={{ color: 'var(--text-muted)' }} title="Delete">
-              <Trash2 size={14} />
-            </button>
+          {model.installed && !isPulling && (
+            <div className="flex items-center gap-1.5">
+              <button onClick={() => onPull(model.name)}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all"
+                style={{ background: 'var(--bg-overlay)', color: 'var(--text-secondary)', border: '1px solid var(--border)' }}
+                title="Re-download the latest version">
+                <RefreshCw size={12} /> Reinstall
+              </button>
+              {isAdmin && (
+                <button onClick={() => onDelete(model.name)}
+                  className="p-1.5 rounded-lg transition-all hover:bg-red-500/10 hover:text-red-400"
+                  style={{ color: 'var(--text-muted)' }} title="Delete model">
+                  <Trash2 size={14} />
+                </button>
+              )}
+            </div>
           )}
         </div>
       </div>
@@ -777,12 +787,22 @@ function FamilyCard({
             </div>
           )}
 
-          {selected.installed && !isPulling && isAdmin && (
-            <button onClick={() => onDelete(selected.name)}
-              className="p-1.5 rounded-lg transition-all hover:bg-red-500/10 hover:text-red-400"
-              style={{ color: 'var(--text-muted)' }} title="Delete">
-              <Trash2 size={14} />
-            </button>
+          {selected.installed && !isPulling && (
+            <div className="flex items-center gap-1.5">
+              <button onClick={() => onPull(selected.name)}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all"
+                style={{ background: 'var(--bg-overlay)', color: 'var(--text-secondary)', border: '1px solid var(--border)' }}
+                title="Re-download the latest version">
+                <RefreshCw size={12} /> Reinstall
+              </button>
+              {isAdmin && (
+                <button onClick={() => onDelete(selected.name)}
+                  className="p-1.5 rounded-lg transition-all hover:bg-red-500/10 hover:text-red-400"
+                  style={{ color: 'var(--text-muted)' }} title="Delete model">
+                  <Trash2 size={14} />
+                </button>
+              )}
+            </div>
           )}
         </div>
       </div>
@@ -898,12 +918,22 @@ function GgufInstallCard({
               <Loader2 size={12} className="animate-spin" /> Installing…
             </div>
           )}
-          {isDone && onRemove && (
-            <button onClick={() => onRemove(entry)}
-              className="flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-xs font-medium"
-              style={{ background: 'rgba(239,68,68,0.1)', color: 'var(--danger,#ef4444)' }}>
-              <Trash2 size={12} /> Remove
-            </button>
+          {isDone && (
+            <div className="flex items-center gap-1.5">
+              <button onClick={() => onInstall(entry)}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all"
+                style={{ background: 'var(--bg-overlay)', color: 'var(--text-secondary)', border: '1px solid var(--border)' }}
+                title="Re-download the latest version">
+                <RefreshCw size={12} /> Reinstall
+              </button>
+              {onRemove && (
+                <button onClick={() => onRemove(entry)}
+                  className="p-1.5 rounded-lg transition-all hover:bg-red-500/10 hover:text-red-400"
+                  style={{ color: 'var(--text-muted)' }} title="Remove model">
+                  <Trash2 size={14} />
+                </button>
+              )}
+            </div>
           )}
         </div>
       </div>
@@ -1206,6 +1236,14 @@ function LlamaCppHubPanel({
                   url: `https://huggingface.co/${repo.repo_id}/resolve/main/${filename}`,
                   embedding: filename.toLowerCase().includes('embed'),
                 })}
+                onRemove={onRemove ? (filename) => onRemove({
+                  id: filename,
+                  displayName: filename.replace(/\.gguf$/i, '').replace(/-/g, ' '),
+                  description: `From ${repo.repo_id}`,
+                  category: filename.toLowerCase().includes('embed') ? 'embedding' : 'fast',
+                  sizeGb: 0,
+                  embedding: filename.toLowerCase().includes('embed'),
+                }) : undefined}
                 hubColor={hubColor} />
             ))}
           </div>
@@ -1220,11 +1258,13 @@ function HFGgufRepoCard({
   repo,
   installedSet,
   onInstall,
+  onRemove,
   hubColor,
 }: {
   repo: HFGgufRepo
   installedSet: Set<string>
   onInstall: (filename: string) => void
+  onRemove?: (filename: string) => void
   hubColor: string
 }) {
   const [open, setOpen] = useState(false)
@@ -1255,10 +1295,21 @@ function HFGgufRepoCard({
               <div key={file} className="flex items-center gap-2 py-1.5">
                 <span className="flex-1 font-mono text-xs truncate" style={{ color: 'var(--text-secondary)' }}>{file}</span>
                 {inst
-                  ? <span className="flex items-center gap-1 text-xs px-2 py-1 rounded-lg"
-                      style={{ background: 'rgba(52,211,153,0.1)', color: 'var(--success)' }}>
-                      <CheckCircle2 size={10} /> Installed
-                    </span>
+                  ? <div className="flex items-center gap-1.5">
+                      <button onClick={() => onInstall(file)}
+                        className="flex items-center gap-1 text-xs px-2 py-1 rounded-lg font-medium transition-all"
+                        style={{ background: 'var(--bg-overlay)', color: 'var(--text-secondary)', border: '1px solid var(--border)' }}
+                        title="Re-download">
+                        <RefreshCw size={10} /> Reinstall
+                      </button>
+                      {onRemove && (
+                        <button onClick={() => onRemove(file)}
+                          className="p-1 rounded-lg transition-all hover:bg-red-500/10 hover:text-red-400"
+                          style={{ color: 'var(--text-muted)' }} title="Delete">
+                          <Trash2 size={12} />
+                        </button>
+                      )}
+                    </div>
                   : <button onClick={() => onInstall(file)}
                       className="flex items-center gap-1 text-xs px-2.5 py-1 rounded-lg font-medium"
                       style={{ background: hubColor, color: '#000' }}>
@@ -2964,13 +3015,21 @@ export default function ModelsPage() {
                               <span className="text-xs px-2 py-1 rounded-lg" style={{ background: 'var(--bg-overlay)', color: 'var(--text-muted)' }}>
                                 {formatSize(model.size_gb)}
                               </span>
-                              {user?.role === 'admin' && (
-                                <button onClick={() => handleEmbedDelete(model.name)}
-                                  className="flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium"
-                                  style={{ background: 'rgba(239,68,68,0.1)', color: 'var(--danger,#ef4444)' }}>
-                                  <Trash2 size={12} /> Remove
+                              <div className="flex items-center gap-1.5">
+                                <button onClick={() => handlePull(model.name, 'embedding')}
+                                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all"
+                                  style={{ background: 'var(--bg-overlay)', color: 'var(--text-secondary)', border: '1px solid var(--border)' }}
+                                  title="Re-download the latest version">
+                                  <RefreshCw size={12} /> Reinstall
                                 </button>
-                              )}
+                                {user?.role === 'admin' && (
+                                  <button onClick={() => handleEmbedDelete(model.name)}
+                                    className="p-1.5 rounded-lg transition-all hover:bg-red-500/10 hover:text-red-400"
+                                    style={{ color: 'var(--text-muted)' }} title="Delete model">
+                                    <Trash2 size={14} />
+                                  </button>
+                                )}
+                              </div>
                             </div>
                           </div>
                         ))}
