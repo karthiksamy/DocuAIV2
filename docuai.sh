@@ -141,11 +141,15 @@ _setup_data_dirs() {
 _migrate_legacy_data() {
   local old="${SCRIPT_DIR}/data"
   local new="$DOCUAI_DATA_DIR"
+  local sentinel="${new}/.migrated_from_legacy"
 
-  [[ ! -d "$old" ]] && return 0
-
-  # Skip if destination already has postgres data (migration already done)
+  # One-time only — sentinel written at end of a successful migration
+  [[ -f "$sentinel" ]]   && return 0
+  # Nothing to migrate
+  [[ ! -d "$old" ]]      && return 0
+  # Destination already has data (previous run used old code without sentinel) — backfill it
   if [[ -d "${new}/postgres" && -n "$(ls -A "${new}/postgres" 2>/dev/null)" ]]; then
+    sudo touch "$sentinel"
     return 0
   fi
 
@@ -153,6 +157,8 @@ _migrate_legacy_data() {
   sudo mkdir -p "$new"
   sudo cp -a "${old}/." "${new}/"
   sudo chmod -R 777 "$new"
+  # Write sentinel so this block never runs again
+  sudo touch "$sentinel"
   echo -e "  ${TICK} Migration complete."
   echo -e "  ${D}  Original data kept at ${old} as backup.${N}"
   echo -e "  ${D}  Remove when confirmed safe:  sudo rm -rf ${old}${N}"
