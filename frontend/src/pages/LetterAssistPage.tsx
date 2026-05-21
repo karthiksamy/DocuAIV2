@@ -315,6 +315,7 @@ export default function LetterAssistPage() {
   const [templateModalCategory, setTemplateModalCategory] = useState<string | null>(null)
   // Tracks which DB template is active for the current session (for official DOCX export)
   const [activeTemplateId, setActiveTemplateId] = useState<number | undefined>(undefined)
+  const [activeTemplateName, setActiveTemplateName] = useState<string>('')
 
   // Model selector
   const [selectedModel, setSelectedModel]         = useState('')
@@ -388,19 +389,27 @@ export default function LetterAssistPage() {
     if (!id) {
       setDraft(null)
       setActiveTemplateId(undefined)
+      setActiveTemplateName('')
       return
     }
-    // Restore document/template badge from session metadata (works after page reload)
+    // Restore document/template badges from session metadata (works after page reload)
     const session = (sessions as any[]).find(s => s.id === id)
+    // Document badge — only set when an actual file was uploaded (not a template)
     if (session?.draft_name) {
-      // Keep draft.text empty — backend stored the full text; frontend only needs the name for display
       setDraft({ name: session.draft_name, text: '', truncated: false })
-      if (session.session_template_id) setActiveTemplateId(session.session_template_id)
     } else {
       setDraft(null)
-      setActiveTemplateId(undefined)
     }
-  }, [paramSessionId, sessions])
+    // Template badge — independent of whether a doc was uploaded
+    if (session?.session_template_id) {
+      setActiveTemplateId(session.session_template_id)
+      const tpl = dbTemplates.find((t: any) => t.id === session.session_template_id)
+      if (tpl) setActiveTemplateName(tpl.name)
+    } else {
+      setActiveTemplateId(undefined)
+      setActiveTemplateName('')
+    }
+  }, [paramSessionId, sessions, dbTemplates])
 
   // ── Auto-scroll ────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -504,13 +513,16 @@ export default function LetterAssistPage() {
     setAbortCtrl(ctrl)
   }, [pasteContent, isStreaming])
 
-  // ── Apply a DB template as draft ─────────────────────────────────────────
+  // ── Apply a DB template ───────────────────────────────────────────────────
+  // Templates are tracked separately from uploaded documents.
+  // The backend loads the template body from DB via template_id — we never
+  // put template text into draft (which is reserved for user-uploaded docs).
   const applyTemplate = useCallback((tpl: LetterTemplate) => {
-    setDraft({ name: tpl.name, text: tpl.body, truncated: false })
     setActiveTemplateId(tpl.id)
+    setActiveTemplateName(tpl.name)
     setShowTemplates(false)
     setTemplateCategory(null)
-    toast.success(`Template loaded: ${tpl.name}`)
+    toast.success(`Template selected: ${tpl.name}`)
     setTimeout(() => textareaRef.current?.focus(), 50)
   }, [])
 
@@ -518,23 +530,30 @@ export default function LetterAssistPage() {
   const doSend = useCallback((text: string, templateId?: number) => {
     if (!text || isStreaming) return
 
-    // Resolve the active draft: prefer existing draft, else hydrate from selected template
-    let activeDraft = draft
+    // Uploaded document is the primary draft source — template is structural/letterhead only.
+    // Backend loads template body from DB via template_id; we never send template body as draft_text.
+    const activeDraft = draft
+    let resolvedTemplateName = activeTemplateName
     if (templateId) {
       setActiveTemplateId(templateId)
-      if (!activeDraft) {
-        const tpl = dbTemplates.find(t => t.id === templateId)
-        if (tpl) {
-          activeDraft = { name: tpl.name, text: tpl.body, truncated: false }
-          setDraft(activeDraft)
-        }
+      const tpl = dbTemplates.find((t: any) => t.id === templateId)
+      if (tpl) {
+        resolvedTemplateName = tpl.name
+        setActiveTemplateName(tpl.name)
       }
     }
+
+    // Message bubble shows doc name (preferred) or template name for context
+    const displayAttachment = activeDraft?.name || resolvedTemplateName || undefined
+    // API only stores the uploaded doc name — template is tracked via template_id.
+    // This ensures session.draft_name is never populated by a template name,
+    // so badge restore after page reload stays correct.
+    const docAttachmentName = activeDraft?.name || undefined
 
     const userMsg: LocalMessage = {
       role: 'user',
       content: text,
-      attachment_name: activeDraft?.name,
+      attachment_name: displayAttachment,
     }
     setMessages(prev => [...prev, userMsg])
     setMessages(prev => [...prev, { role: 'assistant', content: '', isStreaming: true }])
@@ -552,8 +571,8 @@ export default function LetterAssistPage() {
         session_id: sessionId ?? undefined,
         message: text,
         draft_text: isFirstMessage ? activeDraft?.text || undefined : undefined,
-        attachment_name: isFirstMessage ? activeDraft?.name || undefined : undefined,
-        template_id: isFirstMessage ? templateId : undefined,
+        attachment_name: isFirstMessage ? docAttachmentName : undefined,
+        template_id: isFirstMessage ? (templateId ?? activeTemplateId) : undefined,
         model: selectedModel || undefined,
       },
       (token) => {
@@ -615,7 +634,7 @@ export default function LetterAssistPage() {
       }
     )
     setAbortCtrl(ctrl)
-  }, [isStreaming, sessionId, draft, dbTemplates, navigate, refetchSessions])
+  }, [isStreaming, sessionId, draft, activeTemplateId, activeTemplateName, dbTemplates, navigate, refetchSessions])
 
   // ── Send ──────────────────────────────────────────────────────────────────
   const handleSend = useCallback(() => {
@@ -623,14 +642,14 @@ export default function LetterAssistPage() {
     if (!text || isStreaming) return
 
     // Intent detection: if message looks like a draft request AND DB templates exist AND no draft loaded, show picker
-    if (DRAFT_INTENT_RE.test(text) && dbTemplates.length > 0 && !draft) {
+    if (DRAFT_INTENT_RE.test(text) && dbTemplates.length > 0 && !draft && !activeTemplateId) {
       setPendingMessage(text)
       setShowTemplateModal(true)
       setTemplateModalCategory(null)
       return
     }
     doSend(text, activeTemplateId)
-  }, [input, isStreaming, doSend, dbTemplates, draft, activeTemplateId])
+  }, [input, isStreaming, doSend, dbTemplates, draft, activeTemplateId, activeTemplateName])
 
   // ── Stop ──────────────────────────────────────────────────────────────────
   const handleStop = () => {
@@ -1454,9 +1473,9 @@ export default function LetterAssistPage() {
             </div>
           )}
 
-          {/* Draft / session context badge */}
+          {/* Uploaded document badge */}
           {draft && (
-            <div className="flex items-center gap-2 mb-2 px-3 py-1.5 rounded-lg text-xs"
+            <div className="flex items-center gap-2 mb-1 px-3 py-1.5 rounded-lg text-xs"
               style={{
                 background: messages.length > 0
                   ? 'color-mix(in srgb, #10b981 10%, transparent)'
@@ -1466,16 +1485,34 @@ export default function LetterAssistPage() {
               <Paperclip size={12} style={{ color: '#10b981' }} />
               <span className="flex-1 truncate font-medium" style={{ color: '#10b981' }}>
                 {messages.length > 0
-                  ? <><span className="opacity-60 font-normal">Session context: </span>{draft.name}</>
+                  ? <><span className="opacity-60 font-normal">Document: </span>{draft.name}</>
                   : <>Draft loaded: {draft.name}</>
                 }
                 {draft.truncated && <span className="ml-1 text-[10px] opacity-60">(truncated)</span>}
               </span>
-              <span className="text-[10px] opacity-50 mr-1 hidden sm:inline" style={{ color: '#10b981' }}>
-                {messages.length > 0 ? 'included in every message' : ''}
+              <button onClick={() => setDraft(null)}
+                title="Remove document" style={{ color: '#10b981' }}>
+                <XIcon size={12} />
+              </button>
+            </div>
+          )}
+
+          {/* Template badge — shown separately when a template is selected */}
+          {activeTemplateId && activeTemplateName && (
+            <div className="flex items-center gap-2 mb-1 px-3 py-1.5 rounded-lg text-xs"
+              style={{
+                background: 'color-mix(in srgb, #f97316 10%, transparent)',
+                border: '1px solid color-mix(in srgb, #f97316 25%, transparent)',
+              }}>
+              <Library size={12} style={{ color: '#f97316' }} />
+              <span className="flex-1 truncate font-medium" style={{ color: '#f97316' }}>
+                {messages.length > 0
+                  ? <><span className="opacity-60 font-normal">Template: </span>{activeTemplateName}</>
+                  : <>Template: {activeTemplateName}</>
+                }
               </span>
-              <button onClick={() => { setDraft(null); setActiveTemplateId(undefined) }}
-                title="Remove context" style={{ color: '#10b981' }}>
+              <button onClick={() => { setActiveTemplateId(undefined); setActiveTemplateName('') }}
+                title="Remove template" style={{ color: '#f97316' }}>
                 <XIcon size={12} />
               </button>
             </div>

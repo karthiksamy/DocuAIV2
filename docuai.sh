@@ -205,9 +205,14 @@ detect_ollama_mode() {
 # Returns "native"  — native binary at /opt/llamacpp/bin/llama-server (not running)
 # Returns "docker"  — Docker CPU container is the mode (always available)
 detect_llamacpp_mode() {
+  # "running" — server is ready and serving models (port 8081 responds to /v1/models)
   if curl -sf --connect-timeout 2 --max-time 3 \
        http://localhost:8081/v1/models &>/dev/null 2>&1; then
     echo "running"
+  # "container" — Docker container is already up (model loading, not yet serving)
+  elif sudo docker inspect --format '{{.State.Status}}' docuai_svc_llamacpp 2>/dev/null \
+       | grep -q "running"; then
+    echo "container"
   elif [[ -x /opt/llamacpp/bin/llama-server ]]; then
     echo "native"
   else
@@ -551,6 +556,8 @@ cmd_start() {
   _lcpp_auto=$(detect_llamacpp_mode)
   if [[ "$_lcpp_auto" == "running" ]]; then
     echo -e "  ${TICK} llama.cpp already running at ${C}http://localhost:8081${N}"
+  elif [[ "$_lcpp_auto" == "container" ]]; then
+    echo -e "  ${TICK} llama.cpp container already running ${D}(waiting for model to load)${N}"
   elif [[ "$_lcpp_auto" == "native" ]]; then
     echo -e "  ${ARROW} Native llama-server found — starting in background…"
     set_env_var "LLAMACPP_HOST" "http://host.docker.internal:8081"
@@ -662,6 +669,10 @@ cmd_start() {
       case "$_lcpp_mode" in
         running)
           echo -e "  ${TICK} llama.cpp already running at ${C}http://localhost:8081${N}"
+          ;;
+        container)
+          echo -e "  ${TICK} llama.cpp container is running — waiting for a model to load…"
+          echo -e "  ${D}  Place a .gguf file in ${C}${DOCUAI_DATA_DIR}/llamacpp/${D} or use Admin → Models → Download${N}"
           ;;
         native)
           echo -e "  ${ARROW} Native llama-server found — starting…"
