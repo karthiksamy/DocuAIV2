@@ -335,6 +335,9 @@ services:
       <<: *app-env
       REDIS_URL: redis://redis:6379
       NVIDIA_VISIBLE_DEVICES: all
+    # --reload watches ./backend for changes and restarts workers automatically.
+    # No image rebuild needed when editing Python files — just save the file.
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1 --reload
     volumes:
       - ./backend:/app
       - ${DOCUAI_DATA_DIR:-/DocuAI}/uploads:/app/uploads
