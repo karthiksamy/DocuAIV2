@@ -55,9 +55,9 @@ x-gpu: &gpu
 
 x-app-volumes: &app-volumes
   - ./backend:/app
-  - ./data/uploads:/app/uploads
-  - ./data/huggingface:/app/models/huggingface
-  - ./data/models:/models
+  - ${DOCUAI_DATA_DIR:-/DocuAI}/uploads:/app/uploads
+  - ${DOCUAI_DATA_DIR:-/DocuAI}/huggingface:/app/models/huggingface
+  - ${DOCUAI_DATA_DIR:-/DocuAI}/models:/models
 
 x-app-hosts: &app-hosts
   - "host.docker.internal:host-gateway"
@@ -94,7 +94,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-docuai_secret}
       POSTGRES_DB: ${POSTGRES_DB:-docuai}
     volumes:
-      - ./data/postgres:/var/lib/postgresql/data
+      - ${DOCUAI_DATA_DIR:-/DocuAI}/postgres:/var/lib/postgresql/data
       - ./docker/init.sql:/docker-entrypoint-initdb.d/init.sql
     ports:
       - "5433:5432"
@@ -114,7 +114,7 @@ services:
     ports:
       - "6380:6379"
     volumes:
-      - ./data/redis:/data
+      - ${DOCUAI_DATA_DIR:-/DocuAI}/redis:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
@@ -140,7 +140,7 @@ services:
       # Keep both the chat model and the embedding model resident in VRAM.
       OLLAMA_MAX_LOADED_MODELS: "2"
     volumes:
-      - ollama_data:/root/.ollama
+      - ${DOCUAI_DATA_DIR:-/DocuAI}/ollama:/root/.ollama
     ports:
       - "11434:11434"
     healthcheck:
@@ -200,7 +200,7 @@ services:
   # Start with: docker compose --profile llamacpp up -d
   # Admin → AI Backends → set any backend to llamacpp (uses LLAMACPP_HOST).
   # Models: place .gguf files via Admin → Models → Download, or copy to the
-  #         llamacpp_models Docker volume.  Server auto-starts once a model is found.
+  #         /DocuAI/llamacpp/.  Server auto-starts once a model is found.
   svc-llamacpp:
     image: ghcr.io/ggml-org/llama.cpp:server
     pull_policy: if_not_present
@@ -243,7 +243,7 @@ services:
           fi
         done
     volumes:
-      - llamacpp_models:/models
+      - ${DOCUAI_DATA_DIR:-/DocuAI}/llamacpp:/models
     ports:
       - "8081:8081"
     healthcheck:
@@ -269,7 +269,7 @@ services:
       OLLAMA_NUM_PARALLEL: "4"
       OLLAMA_MAX_LOADED_MODELS: "2"
     volumes:
-      - ollama_embed_data:/root/.ollama
+      - ${DOCUAI_DATA_DIR:-/DocuAI}/ollama_embed:/root/.ollama
     ports:
       - "11435:11434"
     healthcheck:
@@ -337,13 +337,13 @@ services:
       NVIDIA_VISIBLE_DEVICES: all
     volumes:
       - ./backend:/app
-      - ./data/uploads:/app/uploads
-      - ./data/huggingface:/app/models/huggingface
-      - ./data/models:/models
+      - ${DOCUAI_DATA_DIR:-/DocuAI}/uploads:/app/uploads
+      - ${DOCUAI_DATA_DIR:-/DocuAI}/huggingface:/app/models/huggingface
+      - ${DOCUAI_DATA_DIR:-/DocuAI}/models:/models
       # GGUF model storage — shared with svc-llamacpp Docker container.
-      - llamacpp_models:/llamacpp-models
+      - ${DOCUAI_DATA_DIR:-/DocuAI}/llamacpp:/llamacpp-models
       # LocalAI model storage — allows backend to delete models directly.
-      - svc_models_localai:/localai-models
+      - ${DOCUAI_DATA_DIR:-/DocuAI}/localai:/localai-models
     deploy:
       resources:
         reservations:
@@ -442,7 +442,7 @@ services:
       EASYOCR_LANGS: ${EASYOCR_LANGS:-en}
       EASYOCR_GPU: "true"
     volumes:
-      - svc_models_easyocr:/root/.EasyOCR
+      - ${DOCUAI_DATA_DIR:-/DocuAI}/easyocr:/root/.EasyOCR
     extra_hosts: *app-hosts
     profiles: [ocr, full]
 
@@ -465,7 +465,7 @@ services:
     restart: unless-stopped
     <<: *gpu
     volumes:
-      - svc_models_surya:/root/.cache/huggingface
+      - ${DOCUAI_DATA_DIR:-/DocuAI}/surya:/root/.cache/huggingface
     extra_hosts: *app-hosts
     profiles: [ocr, full]
 
@@ -477,7 +477,7 @@ services:
     restart: unless-stopped
     <<: *gpu
     volumes:
-      - svc_models_doctr:/root/.cache
+      - ${DOCUAI_DATA_DIR:-/DocuAI}/doctr:/root/.cache
     extra_hosts: *app-hosts
     profiles: [ocr, full]
 
@@ -489,7 +489,7 @@ services:
     restart: unless-stopped
     <<: *gpu
     volumes:
-      - svc_models_mineru:/app/models
+      - ${DOCUAI_DATA_DIR:-/DocuAI}/mineru:/app/models
     extra_hosts: *app-hosts
     profiles: [pdf, full]
 
@@ -500,7 +500,7 @@ services:
     container_name: docuai_svc_docling
     restart: unless-stopped
     volumes:
-      - svc_models_docling:/app/models
+      - ${DOCUAI_DATA_DIR:-/DocuAI}/docling:/app/models
     extra_hosts: *app-hosts
     profiles: [pdf, full]
 
@@ -543,7 +543,7 @@ services:
       #   - A second Ollama instance on a different port
       #   - Any other OpenAI-compatible server
     volumes:
-      - svc_models_anythingllm:/app/server/storage
+      - ${DOCUAI_DATA_DIR:-/DocuAI}/anythingllm:/app/server/storage
     ports:
       - "3001:3001"
     profiles: [anythingllm, full]
@@ -562,7 +562,7 @@ services:
       HUGGING_FACE_HUB_TOKEN: ${HF_TOKEN:-}
       HF_HOME: /root/.cache/huggingface
     volumes:
-      - svc_models_vllm:/root/.cache/huggingface
+      - ${DOCUAI_DATA_DIR:-/DocuAI}/vllm:/root/.cache/huggingface
     command: >
       --model ${VLLM_MODEL:-mistralai/Mistral-7B-Instruct-v0.3}
       --host 0.0.0.0
@@ -587,7 +587,7 @@ services:
   # AIO images auto-download whisper, stablediffusion, voice etc. on every
   # start regardless of config — the standard image does not.
   # Backends (llama-cpp, etc.) are downloaded on first model use and cached
-  # in the svc_models_localai volume under .backends/.
+  # in /DocuAI/localai/.backends/.
   svc-localai:
     image: localai/localai:latest
     pull_policy: if_not_present
@@ -608,7 +608,7 @@ services:
       # Without this they are extracted to /tmp and re-downloaded on every container start (~2 GB).
       - LOCALAI_BACKEND_ASSETS_PATH=/models/.backends
     volumes:
-      - svc_models_localai:/models
+      - ${DOCUAI_DATA_DIR:-/DocuAI}/localai:/models
       # Startup wrapper — disables any YAML with remote URLs before LocalAI loads them
       - ./docker/localai/init.sh:/docker/localai/init.sh:ro
     healthcheck:
@@ -639,17 +639,5 @@ services:
   # Note: Linux users may need to run LM Studio and DocuAI on the host network
   # or configure the Docker firewall to allow access to port 1234.
 
-volumes:
-  postgres_data:
-  ollama_data:
-  pdf_uploads:
-  svc_models_easyocr:
-  svc_models_surya:
-  svc_models_doctr:
-  svc_models_mineru:
-  svc_models_docling:
-  svc_models_vllm:
-  svc_models_anythingllm:
-  svc_models_localai:
-  ollama_embed_data:
-  llamacpp_models:
+# All data stored as bind mounts under ${DOCUAI_DATA_DIR:-/DocuAI}.
+# Default location: /DocuAI  (set DOCUAI_DATA_DIR in .env to override).
