@@ -1031,8 +1031,18 @@ cmd_stop() {
       _lcpp_stop_docker
       echo -e "\n  ${TICK} llama.cpp stopped.\n"
       ;;
-    *)
-      echo -e "\n  ${ARROW} Stopping all services…\n"
+    ollama-embed)
+      echo -e "\n  ${ARROW} Stopping ${W}embedding Ollama${N} (svc-ollama-embed)…\n"
+      $COMPOSE --profile ollama-embed stop svc-ollama-embed
+      echo -e "\n  ${TICK} Embedding Ollama stopped.\n"
+      ;;
+    ollama)
+      echo -e "\n  ${ARROW} Stopping ${W}Ollama${N} (svc-ollama)…\n"
+      $COMPOSE --profile ollama stop svc-ollama
+      echo -e "\n  ${TICK} Ollama stopped.\n"
+      ;;
+    full|all|*)
+      echo -e "\n  ${ARROW} Stopping ${W}all services${N}…\n"
       _lcpp_stop_native
       $COMPOSE --profile full --profile ollama --profile anythingllm --profile vllm \
                --profile localai --profile llamacpp --profile ollama-embed down

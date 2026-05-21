@@ -273,18 +273,13 @@ services:
     ports:
       - "11435:11434"
     healthcheck:
-      test: ["CMD-SHELL", "curl -sf http://localhost:11434/ || exit 1"]
+      # /api/version is a reliable "Ollama is ready" endpoint (returns build info).
+      # start_period: 60s gives Ollama time to initialise before the retries begin.
+      test: ["CMD-SHELL", "curl -sf http://localhost:11434/api/version || exit 1"]
       interval: 10s
       timeout: 5s
-      retries: 12
-      start_period: 20s
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
+      retries: 18
+      start_period: 60s
     profiles: [ollama-embed]
 
   # One-shot: pulls embedding models into the dedicated embedding Ollama then exits.
