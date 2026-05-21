@@ -127,12 +127,16 @@ _setup_data_dirs() {
     easyocr surya doctr mineru docling
     vllm anythingllm localai
   )
-  sudo mkdir -p "$base"
+  # Create the root dir with open permissions so Docker bind mounts work.
+  # mkdir -p -m only sets mode on *newly created* directories — existing dirs
+  # (including postgres data) are left untouched, which is critical: postgres
+  # refuses to start if its data dir has world-writable permissions (>750).
+  sudo mkdir -p -m 777 "$base"
   local d
   for d in "${dirs[@]}"; do
-    sudo mkdir -p "${base}/${d}"
+    sudo mkdir -p -m 777 "${base}/${d}"
   done
-  sudo chmod -R 777 "$base"
+  # Do NOT chmod -R here — that would corrupt postgres data dir permissions.
 }
 
 # ── Legacy data migration ──────────────────────────────────────────────────────
@@ -154,9 +158,9 @@ _migrate_legacy_data() {
   fi
 
   echo -e "  ${Y}►${N}  Existing data found at ${C}${old}${N} — migrating to ${C}${new}${N}…"
-  sudo mkdir -p "$new"
+  sudo mkdir -p -m 777 "$new"
   sudo cp -a "${old}/." "${new}/"
-  sudo chmod -R 777 "$new"
+  # Do NOT chmod -R — cp -a preserves original permissions; postgres data must stay ≤750.
   # Write sentinel so this block never runs again
   sudo touch "$sentinel"
   echo -e "  ${TICK} Migration complete."
