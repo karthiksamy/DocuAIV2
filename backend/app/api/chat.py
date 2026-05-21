@@ -144,6 +144,7 @@ class SessionResponse(BaseModel):
     category_id: int | None = None
     model_used: str | None
     created_at: datetime
+    updated_at: datetime | None = None
     message_count: int = 0
 
     class Config:
@@ -356,6 +357,95 @@ async def get_messages(
         .order_by(ChatMessage.created_at.asc())
     )
     return result.scalars().all()
+
+
+@router.get("/sessions/{session_id}/export")
+async def export_session(
+    session_id: int,
+    fmt: str = "txt",
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Export a chat session as txt, md, or docx."""
+    from fastapi.responses import Response as FastAPIResponse
+
+    sess_result = await db.execute(
+        select(ChatSession).where(
+            ChatSession.id == session_id,
+            ChatSession.user_id == current_user.id,
+        )
+    )
+    session = sess_result.scalar_one_or_none()
+    if not session:
+        raise HTTPException(404, "Session not found")
+
+    msg_result = await db.execute(
+        select(ChatMessage)
+        .where(ChatMessage.session_id == session_id)
+        .order_by(ChatMessage.created_at.asc())
+    )
+    messages = msg_result.scalars().all()
+
+    title = session.title or f"Chat {session_id}"
+
+    if fmt == "md":
+        lines = [f"# {title}\n"]
+        for m in messages:
+            ts = m.created_at.strftime("%d %b %Y %H:%M") if m.created_at else ""
+            role_label = "**You**" if m.role == "user" else "**Assistant**"
+            lines.append(f"### {role_label}  <sub>{ts}</sub>\n\n{m.content}\n\n---\n")
+        content_bytes = "\n".join(lines).encode("utf-8")
+        return FastAPIResponse(
+            content=content_bytes,
+            media_type="text/markdown",
+            headers={"Content-Disposition": f'attachment; filename="{title}.md"'},
+        )
+
+    if fmt == "docx":
+        from docx import Document
+        from docx.shared import Pt, RGBColor
+        from io import BytesIO
+        doc = Document()
+        doc.core_properties.title = title
+        heading = doc.add_heading(title, 0)
+        for run in heading.runs:
+            run.font.size = Pt(16)
+        for m in messages:
+            ts = m.created_at.strftime("%d %b %Y %H:%M") if m.created_at else ""
+            role_label = "You" if m.role == "user" else "Assistant"
+            p_role = doc.add_paragraph()
+            run_role = p_role.add_run(f"{role_label}  ")
+            run_role.bold = True
+            run_role.font.size = Pt(10)
+            run_ts = p_role.add_run(ts)
+            run_ts.font.size = Pt(9)
+            run_ts.font.color.rgb = RGBColor(0x88, 0x88, 0x88)
+            p_role.paragraph_format.space_before = Pt(10)
+            p_role.paragraph_format.space_after = Pt(2)
+            body_p = doc.add_paragraph(m.content)
+            body_p.paragraph_format.space_after = Pt(6)
+            doc.add_paragraph("─" * 60).paragraph_format.space_after = Pt(4)
+        buf = BytesIO()
+        doc.save(buf)
+        docx_bytes = buf.getvalue()
+        return FastAPIResponse(
+            content=docx_bytes,
+            media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            headers={"Content-Disposition": f'attachment; filename="{title}.docx"'},
+        )
+
+    # default: plain text
+    lines = [f"{title}\n{'='*len(title)}\n"]
+    for m in messages:
+        ts = m.created_at.strftime("%d %b %Y %H:%M") if m.created_at else ""
+        role_label = "You" if m.role == "user" else "Assistant"
+        lines.append(f"[{role_label}]  {ts}\n{m.content}\n{'-'*60}\n")
+    content_bytes = "\n".join(lines).encode("utf-8")
+    return FastAPIResponse(
+        content=content_bytes,
+        media_type="text/plain",
+        headers={"Content-Disposition": f'attachment; filename="{title}.txt"'},
+    )
 
 
 @router.delete("/sessions/{session_id}", status_code=204)

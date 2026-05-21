@@ -7,7 +7,7 @@ import {
   Send, Plus, MessageSquare, Trash2, Bot, User, FileText, Globe,
   Loader2, Copy, Zap, ChevronRight, Search, Layers, Tag, ChevronDown,
   Archive, ArchiveRestore, BookOpen, ChevronUp, X as XIcon, Square, CheckCircle2, Image as ImageIcon,
-  ThumbsUp, ThumbsDown, Download, Presentation, Table2, Files
+  ThumbsUp, ThumbsDown, Download, Presentation, Table2, Files, FileDown
 } from 'lucide-react'
 import { chatApi, documentsApi, divisionsApi, streamChat } from '../services/api'
 import { useAuthStore } from '../store/authStore'
@@ -628,9 +628,69 @@ export default function ChatPage() {
     if (fileInputRef.current) fileInputRef.current.value = ''
   }
 
+  const [exportOpen, setExportOpen] = useState(false)
+  const [exporting, setExporting] = useState(false)
+  const exportRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const handler = (e: MouseEvent) => {
+      if (exportRef.current && !exportRef.current.contains(e.target as Node)) setExportOpen(false)
+    }
+    document.addEventListener('mousedown', handler)
+    return () => document.removeEventListener('mousedown', handler)
+  }, [])
+
+  const handleExport = async (fmt: 'txt' | 'md' | 'docx') => {
+    if (!activeSession) return
+    setExporting(true)
+    setExportOpen(false)
+    try {
+      const res = await chatApi.exportSession(activeSession, fmt)
+      const blob = res.data instanceof Blob ? res.data : new Blob([res.data])
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      const title = sessions.find((s: ChatSession) => s.id === activeSession)?.title || `Chat_${activeSession}`
+      a.href = url
+      a.download = `${title}.${fmt}`
+      a.click()
+      URL.revokeObjectURL(url)
+    } catch {
+      toast.error('Export failed')
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  // ── Date-group the session list ────────────────────────────────────────────
+  type SessionGroup = { label: string; sessions: ChatSession[] }
+
+  const groupSessionsByDate = (list: ChatSession[]): SessionGroup[] => {
+    const now = new Date()
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+    const yesterdayStart = new Date(todayStart.getTime() - 86400000)
+    const weekStart = new Date(todayStart.getTime() - 6 * 86400000)
+
+    const groups: Record<string, ChatSession[]> = { Today: [], Yesterday: [], 'This Week': [], Older: [] }
+    for (const s of list) {
+      const d = new Date(s.updated_at || s.created_at)
+      if (d >= todayStart) groups['Today'].push(s)
+      else if (d >= yesterdayStart) groups['Yesterday'].push(s)
+      else if (d >= weekStart) groups['This Week'].push(s)
+      else groups['Older'].push(s)
+    }
+    return Object.entries(groups)
+      .filter(([, ss]) => ss.length > 0)
+      .map(([label, ss]) => ({ label, sessions: ss }))
+  }
+
   const filteredSessions = sessions.filter((s: ChatSession) =>
     !sidebarSearch || s.title?.toLowerCase().includes(sidebarSearch.toLowerCase())
   )
+
+  // Active session pinned at top; rest date-grouped
+  const activeSessionObj = activeSession ? sessions.find((s: ChatSession) => s.id === activeSession) : null
+  const otherSessions = filteredSessions.filter((s: ChatSession) => s.id !== activeSession)
+  const sessionGroups = groupSessionsByDate(otherSessions)
 
   const selectedDocName = docs.find((d: any) => d.id === selectedDoc)?.title ||
     docs.find((d: any) => d.id === selectedDoc)?.original_filename
@@ -696,32 +756,43 @@ export default function ChatPage() {
           {!searchResults && filteredSessions.length === 0 && (
             <p className="text-xs text-center py-6" style={{ color: 'var(--text-muted)' }}>No conversations</p>
           )}
-          {!searchResults && filteredSessions.map((s: ChatSession) => (
-            <div key={s.id}
-              className={clsx(
-                'flex items-center gap-2 px-3 py-2.5 rounded-lg cursor-pointer transition-all group',
-                activeSession === s.id ? 'text-white' : 'hover:bg-white/[0.03]'
-              )}
-              style={activeSession === s.id ? { background: 'var(--accent)' } : {}}
-              onClick={() => navigate(`/chat/${s.id}`)}>
+
+          {/* Active session pinned at top */}
+          {!searchResults && activeSessionObj && (
+            <div key={activeSessionObj.id}
+              className="flex items-center gap-2 px-3 py-2.5 rounded-lg cursor-pointer transition-all group text-white"
+              style={{ background: 'var(--accent)' }}
+              onClick={() => navigate(`/chat/${activeSessionObj.id}`)}>
               <MessageSquare size={13} className="flex-shrink-0" />
-              <span className="text-xs font-medium truncate flex-1">{s.title || 'Untitled'}</span>
+              <span className="text-xs font-medium truncate flex-1">{activeSessionObj.title || 'Untitled'}</span>
               <div className="opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-0.5">
-                <button
-                  onClick={e => handleArchiveSession(s.id, e)}
-                  className="p-0.5 rounded"
-                  title="Archive"
-                  style={{ color: activeSession === s.id ? 'rgba(255,255,255,0.7)' : 'var(--text-muted)' }}>
-                  <Archive size={11} />
-                </button>
-                <button
-                  onClick={e => handleDeleteSession(s.id, e)}
-                  className="p-0.5 rounded"
-                  title="Delete"
-                  style={{ color: activeSession === s.id ? 'rgba(255,255,255,0.7)' : 'var(--text-muted)' }}>
-                  <Trash2 size={11} />
-                </button>
+                <button onClick={e => handleArchiveSession(activeSessionObj.id, e)} className="p-0.5 rounded" title="Archive"
+                  style={{ color: 'rgba(255,255,255,0.7)' }}><Archive size={11} /></button>
+                <button onClick={e => handleDeleteSession(activeSessionObj.id, e)} className="p-0.5 rounded" title="Delete"
+                  style={{ color: 'rgba(255,255,255,0.7)' }}><Trash2 size={11} /></button>
               </div>
+            </div>
+          )}
+
+          {/* Date-grouped sessions */}
+          {!searchResults && sessionGroups.map(({ label, sessions: groupSessions }) => (
+            <div key={label}>
+              <p className="px-3 pt-3 pb-1 text-xs font-semibold uppercase tracking-wide"
+                style={{ color: 'var(--text-muted)', fontSize: '0.65rem' }}>{label}</p>
+              {groupSessions.map((s: ChatSession) => (
+                <div key={s.id}
+                  className="flex items-center gap-2 px-3 py-2.5 rounded-lg cursor-pointer transition-all group hover:bg-white/[0.03]"
+                  onClick={() => navigate(`/chat/${s.id}`)}>
+                  <MessageSquare size={13} className="flex-shrink-0" style={{ color: 'var(--text-muted)' }} />
+                  <span className="text-xs font-medium truncate flex-1" style={{ color: 'var(--text-secondary)' }}>{s.title || 'Untitled'}</span>
+                  <div className="opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-0.5">
+                    <button onClick={e => handleArchiveSession(s.id, e)} className="p-0.5 rounded" title="Archive"
+                      style={{ color: 'var(--text-muted)' }}><Archive size={11} /></button>
+                    <button onClick={e => handleDeleteSession(s.id, e)} className="p-0.5 rounded" title="Delete"
+                      style={{ color: 'var(--text-muted)' }}><Trash2 size={11} /></button>
+                  </div>
+                </div>
+              ))}
             </div>
           ))}
 
@@ -779,6 +850,47 @@ export default function ChatPage() {
               </p>
             )}
           </div>
+
+          {/* Export chat */}
+          {activeSession && messages.length > 0 && (
+            <div className="relative flex-shrink-0" ref={exportRef}>
+              <button
+                onClick={() => setExportOpen(o => !o)}
+                disabled={exporting}
+                title="Export chat"
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-all border"
+                style={{
+                  background: 'var(--bg-elevated)',
+                  borderColor: exportOpen ? 'var(--accent)' : 'var(--border)',
+                  color: 'var(--text-secondary)',
+                }}>
+                {exporting ? <Loader2 size={11} className="animate-spin" /> : <FileDown size={11} />}
+                <span className="hidden sm:inline">Export</span>
+                <ChevronDown size={10} className={clsx('transition-transform', exportOpen && 'rotate-180')} style={{ opacity: 0.6 }} />
+              </button>
+              {exportOpen && (
+                <div className="absolute right-0 top-full mt-1.5 rounded-xl overflow-hidden border shadow-xl z-50"
+                  style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)', minWidth: '160px' }}>
+                  <p className="px-3 py-2 text-xs font-semibold border-b" style={{ color: 'var(--text-muted)', borderColor: 'var(--border-subtle)' }}>
+                    Export as
+                  </p>
+                  {([
+                    { fmt: 'txt', label: 'Plain Text (.txt)', icon: FileText },
+                    { fmt: 'md',  label: 'Markdown (.md)',    icon: BookOpen },
+                    { fmt: 'docx',label: 'Word Doc (.docx)',  icon: Files },
+                  ] as { fmt: 'txt' | 'md' | 'docx'; label: string; icon: React.ElementType }[]).map(({ fmt, label, icon: Icon }) => (
+                    <button key={fmt}
+                      onClick={() => handleExport(fmt)}
+                      className="w-full flex items-center gap-2.5 px-3 py-2.5 text-xs transition-colors hover:bg-white/[0.04] text-left"
+                      style={{ color: 'var(--text-secondary)' }}>
+                      <Icon size={12} style={{ flexShrink: 0 }} />
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Model selector */}
           <div className="relative flex-shrink-0" ref={modelDropdownRef}>

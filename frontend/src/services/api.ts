@@ -115,6 +115,8 @@ export const chatApi = {
   archiveSession: (id: number) => api.patch(`/chat/sessions/${id}/archive`),
   unarchiveSession: (id: number) => api.patch(`/chat/sessions/${id}/unarchive`),
   messages: (sessionId: number) => api.get(`/chat/sessions/${sessionId}/messages`),
+  exportSession: (sessionId: number, fmt: 'txt' | 'md' | 'docx') =>
+    api.get(`/chat/sessions/${sessionId}/export`, { params: { fmt }, responseType: 'blob' }),
   submitFeedback: (data: { session_id: number; question: string; answer: string; is_like: boolean; remarks?: string }) =>
     api.post('/chat/feedback', data),
   searchHistory: (q: string) => api.get('/chat/search', { params: { q } }),

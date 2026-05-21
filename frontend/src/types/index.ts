@@ -66,6 +66,7 @@ export interface ChatSession {
   model_used: string | null
   is_archived: boolean
   created_at: string
+  updated_at: string | null
   message_count?: number
 }
 
