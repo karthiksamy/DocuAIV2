@@ -160,9 +160,9 @@ services:
 
   # ── Embedding model auto-puller ───────────────────────────────────────────────
   # One-shot service: pulls all embedding models into the Docker Ollama then exits.
-  # Only runs when Docker Ollama is active (profile: ollama).
+  # NOT started automatically — docuai.sh handles model pulling via its own wait loop.
   # For host Ollama installs use: ./docuai.sh pull-embed-models
-  # To re-run manually: docker compose --profile ollama run --rm embed-init
+  # To re-run manually: docker compose --profile embed-init run --rm embed-init
   #
   # Models pulled:
   #   nomic-embed-text                → Nomic Embed v1.5  (768-dim, fast)
@@ -193,7 +193,7 @@ services:
           || printf "==> WARN: failed to pull %s (skipping)\n" "$$model"
       done
       echo "==> All embedding models processed."
-    profiles: [ollama]
+    profiles: [embed-init]
 
   # ── llama.cpp CPU server (Docker, port 8081) ─────────────────────────────────
   # Lightweight CPU inference — no CUDA required.
@@ -283,7 +283,8 @@ services:
     profiles: [ollama-embed]
 
   # One-shot: pulls embedding models into the dedicated embedding Ollama then exits.
-  # To re-run: docker compose --profile ollama-embed run --rm embed-init-embed
+  # NOT started automatically — docuai.sh handles model pulling via its own wait loop.
+  # To re-run: docker compose --profile embed-init-embed run --rm embed-init-embed
   embed-init-embed:
     image: ollama/ollama:latest
     pull_policy: if_not_present
@@ -307,7 +308,7 @@ services:
           || printf "==> WARN: failed to pull %s (skipping)\n" "$$model"
       done
       echo "==> All embedding models processed."
-    profiles: [ollama-embed]
+    profiles: [embed-init-embed]
 
   # ── API server (FastAPI) — built from Dockerfile.cpu with USE_GPU=1 on GPU systems
   # On CPU-only systems docker-compose.cpu.yml overrides USE_GPU to 0 and removes
