@@ -25,6 +25,10 @@ from typing import Optional
 _WRAPPER_RE      = re.compile(r"^===\s*(DRAFT DOCUMENT.*?|END OF DRAFT)\s*===\s*$", re.IGNORECASE)
 _NOTE_RE         = re.compile(r"^Note\s*:", re.IGNORECASE)
 _PLACEHOLDER_ONLY_RE = re.compile(r"^\[TO BE FILLED[^\]]*\]\s*$", re.IGNORECASE)
+# Detects unfilled body-content placeholder — replace with user-visible notice
+_BODY_PLACEHOLDER_RE = re.compile(
+    r"^\[(?:LETTER[_\s]?BODY[_\s]?CONTENT|BODY|CONTENT)\]\s*$", re.IGNORECASE
+)
 _MD_HEADING_RE   = re.compile(r"^#{1,6}\s+")
 _MD_BOLD_RE      = re.compile(r"\*\*(.+?)\*\*")
 _MD_ITALIC_RE    = re.compile(r"\*(.+?)\*")
@@ -315,6 +319,10 @@ def _render_letter_body(doc, text: str) -> None:
         # ── Drop bare [TO BE FILLED] placeholder lines ────────────────────────
         if _PLACEHOLDER_ONLY_RE.match(stripped):
             continue
+
+        # ── Replace unfilled [LETTER_BODY_CONTENT] with a visible notice ──────
+        if _BODY_PLACEHOLDER_RE.match(stripped):
+            stripped = "[Body content was not generated. Please regenerate the letter.]"
 
         ws = _leading_ws(raw)
 

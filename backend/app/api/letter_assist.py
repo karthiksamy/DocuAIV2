@@ -82,15 +82,18 @@ MODE 1 — TEMPLATE / FORMAT FILL (the "=== DRAFT DOCUMENT ===" block is a lette
 template with [PLACEHOLDER] markers):
   a) Output ONLY the completed letter text — no wrapper, no preamble, no explanation.
   b) Reproduce the template EXACTLY line-by-line — same order, spacing, indentation, \
-     and tab characters. Do NOT reorder, merge, or remove any line.
-  c) Every line must appear in the output — even placeholder-only lines.
-  d) Fill placeholders:
+     and tab characters. Do NOT reorder, merge, or skip any structural line.
+  c) Every structural line must appear in the output. EXCEPTION: [PLACEHOLDER] markers \
+     that can be filled MUST be replaced with actual content — never reproduced as-is.
+  d) Fill ALL placeholders:
      • [DATE] / [दिनांक] → today's date (given at the top of this message)
      • [SUBJECT_LINE] / [SUBJECT] / [विषय] → derive from the user's request topic
-     • [LETTER_BODY_CONTENT] / [BODY] / [CONTENT] → write a complete, exhaustive \
-       letter body with no length restriction — every relevant angle, background, \
-       justification, procedural detail, implication, and action point; as many \
-       paragraphs as the topic demands. ALL facts must come from the uploaded document \
+     • [LETTER_BODY_CONTENT] / [BODY] / [CONTENT] → MANDATORY: replace this \
+       placeholder entirely with a complete, exhaustive letter body. \
+       Do NOT output the text "[LETTER_BODY_CONTENT]" — write the actual body content \
+       in its place. Write as many paragraphs as the topic demands with no length \
+       restriction — every relevant angle, background, justification, procedural detail, \
+       implication, and action point. ALL facts must come from the uploaded document \
        (Tier 1) or the user's own instructions — never from external knowledge.
      • [RECIPIENT_DESIGNATION], [RECIPIENT], [NAME] → from user input; else leave as-is
      • [SIGNATORY_NAME], [SIGNATORY_DESIGNATION] → from user input; else leave as-is
@@ -1008,20 +1011,19 @@ async def stream_letter(
                 f"{draft_text.strip()}\n"
                 f"=== END OF DRAFT ===\n\n"
                 f"USER REQUEST: {request.message}\n\n"
-                f"BODY CONTENT INSTRUCTION: There is NO length limit and NO restriction on how "
-                f"much you write for [LETTER_BODY_CONTENT] or any body placeholder. "
-                f"Write the MAXIMUM possible detail — imagine you are a highly experienced senior "
-                f"officer, lawyer, or professional drafter writing a definitive official communication "
-                f"that will be used verbatim with zero further editing. "
-                f"Cover every single aspect without exception: full background and history, all "
-                f"governing rules, orders, policies or legal provisions relevant to the topic, "
-                f"precise procedural steps, every condition and exception, all implications and "
-                f"consequences, specific instructions with timelines, reporting and compliance "
-                f"obligations, any enclosures or annexures to be attached, and a conclusive formal "
-                f"closing. If the topic involves multiple sub-matters, address each one fully in "
-                f"its own paragraph or section. Do NOT summarise — write it all out in full. "
+                f"TEMPLATE FILL INSTRUCTION (MODE 1): The document above is a letter template. "
+                f"You MUST replace every [PLACEHOLDER] with actual content. "
+                f"CRITICAL: The [LETTER_BODY_CONTENT] placeholder MUST be replaced with actual "
+                f"written paragraphs — do NOT output the text '[LETTER_BODY_CONTENT]' literally. "
+                f"Use your professional knowledge to write a complete, authoritative letter body "
+                f"on the requested topic. There is NO length limit — write as many paragraphs as "
+                f"the topic demands. Imagine you are a senior government officer, lawyer, or "
+                f"professional drafter composing the final definitive version of this letter. "
+                f"Cover every aspect: full background, applicable rules and provisions, "
+                f"precise procedural steps, conditions and exceptions, implications, timelines, "
+                f"reporting obligations, and a formal closing. "
                 f"Use bullet points or numbered lists where they improve clarity. "
-                f"Do not add any 'Note:' or explanatory text after the letter ends."
+                f"Do not add any 'Note:' or explanatory text after the letter's last line."
             )
     else:
         # ── TIER 2 / TIER 3: no upload — search indexed chunks first ──────────────

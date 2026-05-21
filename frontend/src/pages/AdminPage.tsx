@@ -1092,6 +1092,75 @@ function AiBackendsPanel() {
   const [pullPercent, setPullPercent] = useState(0)
   const [pullError, setPullError] = useState('')
 
+  // ── Ollama Embed (dedicated embedding Ollama) ────────────────────────────
+  const { data: embedOllamaData, refetch: refetchEmbedInstalled } = useQuery(
+    'admin-models-embed-installed',
+    () => modelsApi.installedEmbed().then((r: any) => r.data),
+    { staleTime: 30000, retry: false, enabled: !!(settings as any).ollama_embed_host }
+  )
+  const embedOllamaInstalled: any[] = embedOllamaData?.models ?? []
+  const embedOllamaAvailable: boolean = embedOllamaData?.available ?? false
+
+  // Hub: fetch recommended embedding-only models for the embed Ollama tab
+  const { data: embedHubModels = [] } = useQuery(
+    'admin-embed-hub-models',
+    () => modelsApi.recommended('embedding').then((r: any) => r.data.models ?? []),
+    { staleTime: 60000, retry: false, enabled: !!(settings as any).ollama_embed_host }
+  )
+
+  const [pullEmbedName, setPullEmbedName] = useState('')
+  const [pullingEmbed, setPullingEmbed] = useState(false)
+  const [pullEmbedStatus, setPullEmbedStatus] = useState('')
+  const [pullEmbedPercent, setPullEmbedPercent] = useState(0)
+  const [pullEmbedError, setPullEmbedError] = useState('')
+
+  const handlePullEmbed = async (modelName?: string) => {
+    const mName = (modelName ?? pullEmbedName).trim()
+    if (!mName) return
+    setPullingEmbed(true)
+    setPullEmbedStatus('Starting...')
+    setPullEmbedPercent(0)
+    setPullEmbedError('')
+    try {
+      const response = await fetch(
+        `${BASE_URL}/models/pull?model_name=${encodeURIComponent(mName)}&target=embedding`,
+        { method: 'POST', headers: { Authorization: `Bearer ${token}` } }
+      )
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      const reader = response.body!.getReader()
+      const decoder = new TextDecoder()
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        const text = decoder.decode(value)
+        for (const line of text.split('\n')) {
+          if (!line.startsWith('data: ')) continue
+          try {
+            const data = JSON.parse(line.slice(6))
+            if (data.type === 'progress') {
+              setPullEmbedStatus(data.status || '')
+              setPullEmbedPercent(data.percent || 0)
+              if (data.done) {
+                toast.success(`${mName} installed in Embedding Ollama!`)
+                refetchEmbedInstalled()
+                setPullingEmbed(false)
+                setPullEmbedName('')
+              }
+            } else if (data.type === 'error') {
+              setPullEmbedError(data.message)
+              toast.error(`Failed: ${data.message}`)
+              setPullingEmbed(false)
+            }
+          } catch { /* ignore */ }
+        }
+      }
+    } catch (err: any) {
+      setPullEmbedError(err.message)
+      toast.error(`Failed to pull ${mName} to Embedding Ollama`)
+      setPullingEmbed(false)
+    }
+  }
+
   const handlePull = async () => {
     const mName = pullModelName.trim()
     if (!mName) return
@@ -1219,13 +1288,19 @@ function AiBackendsPanel() {
     }
   }
 
-  const _fnKeys = ['chat_backend','embedding_backend','correction_backend','text_correction_backend']
-  const anyVllm        = _fnKeys.some(k => (form as any)[k] === 'vllm')
-  const anyOllama      = _fnKeys.some(k => (form as any)[k] === 'ollama')
-  const anyAnythingLlm = _fnKeys.some(k => (form as any)[k] === 'anythingllm')
-  const anyLocalAi     = _fnKeys.some(k => (form as any)[k] === 'localai')
-  const anyLmStudio    = _fnKeys.some(k => (form as any)[k] === 'lmstudio')
-  const anyLlamaCpp    = _fnKeys.some(k => (form as any)[k] === 'llamacpp')
+  // Only the three always-active backends. text_correction_backend is only active
+  // when text_correction_enabled is true — exclude it from the base keys so that
+  // a stale saved backend value doesn't show a backend config section unexpectedly.
+  const _fnKeys = ['chat_backend', 'embedding_backend', 'correction_backend']
+  const _checkBackend = (b: string) =>
+    _fnKeys.some(k => (form as any)[k] === b) ||
+    (form.text_correction_enabled && form.text_correction_backend === b)
+  const anyVllm        = _checkBackend('vllm')
+  const anyOllama      = _checkBackend('ollama')
+  const anyAnythingLlm = _checkBackend('anythingllm')
+  const anyLocalAi     = _checkBackend('localai')
+  const anyLmStudio    = _checkBackend('lmstudio')
+  const anyLlamaCpp    = _checkBackend('llamacpp')
   
   const availableVllmModels = vllmStatus?.models || []
   const chatSelectValue = form.vllm_chat_model && availableVllmModels.includes(form.vllm_chat_model)
@@ -1749,6 +1824,138 @@ function AiBackendsPanel() {
           Leave blank to use the env default. Changes take effect immediately without restart.
         </p>
       </div>
+
+      {/* ── Ollama Embed — dedicated embedding Ollama ────────────────────────── */}
+      {form.ollama_embed_host && (
+        <div className="rounded-xl p-6 elevated" style={{ border: '1px solid rgba(139,92,246,0.4)' }}>
+          <div className="flex items-center gap-2 mb-1">
+            <Database size={16} style={{ color: '#8b5cf6' }} />
+            <h3 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>Ollama Embed — Dedicated Embedding Ollama</h3>
+            <span className="text-xs px-2 py-0.5 rounded-full font-semibold ml-1"
+              style={{
+                background: embedOllamaAvailable ? '#34d39920' : '#f8717120',
+                color: embedOllamaAvailable ? '#34d399' : '#f87171',
+              }}>
+              {embedOllamaAvailable ? '● Online' : '● Offline'}
+            </span>
+          </div>
+          <p className="text-xs mb-4" style={{ color: 'var(--text-muted)' }}>
+            Separate Ollama instance for embeddings only (port 11435). Chat requests go to the main Ollama.
+            Start with: <code style={{ fontFamily: 'monospace' }}>./docuai.sh start ollama-embed</code>
+          </p>
+
+          {/* Installed models */}
+          {embedOllamaAvailable && embedOllamaInstalled.length > 0 && (
+            <div className="mb-4">
+              <p className="text-xs font-semibold mb-2" style={{ color: 'var(--text-secondary)' }}>Installed Models</p>
+              <div className="space-y-2">
+                {embedOllamaInstalled.map((m: any) => {
+                  const isCurrentEmbed = form.embedding_model === m.name || form.embedding_model === m.name.split(':')[0]
+                  return (
+                    <div key={m.name} className="flex items-center justify-between px-3 py-2 rounded-lg"
+                      style={{ background: isCurrentEmbed ? '#8b5cf620' : 'var(--bg-overlay)', border: `1px solid ${isCurrentEmbed ? '#8b5cf640' : 'var(--border-subtle)'}` }}>
+                      <div>
+                        <span className="text-sm font-medium">{m.name}</span>
+                        {m.size && <span className="text-xs ml-2" style={{ color: 'var(--text-muted)' }}>{(m.size / 1e9).toFixed(1)} GB</span>}
+                      </div>
+                      <button
+                        onClick={() => setForm(f => ({ ...f, embedding_model: m.name }))}
+                        className="text-xs px-2 py-1 rounded-md font-semibold"
+                        style={{
+                          background: isCurrentEmbed ? '#8b5cf6' : 'var(--bg-overlay)',
+                          color: isCurrentEmbed ? '#fff' : 'var(--text-secondary)',
+                          border: '1px solid var(--border)',
+                        }}>
+                        {isCurrentEmbed ? '✓ Embedding' : 'Set as Embedding'}
+                      </button>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
+          {embedOllamaAvailable && embedOllamaInstalled.length === 0 && (
+            <p className="text-xs mb-4" style={{ color: 'var(--text-muted)' }}>No models installed yet. Pull a model below.</p>
+          )}
+
+          {/* Embedding model catalogue — only show models from live Ollama library */}
+          {embedHubModels.length > 0 && (
+            <div className="mb-4">
+              <p className="text-xs font-semibold mb-2" style={{ color: 'var(--text-secondary)' }}>Available Embedding Models</p>
+              <div className="grid gap-2 md:grid-cols-2">
+                {embedHubModels.map((m: any) => {
+                  const isInstalled = embedOllamaInstalled.some((i: any) =>
+                    i.name === m.name || i.name.split(':')[0] === m.name.split(':')[0]
+                  )
+                  return (
+                    <div key={m.name} className="flex items-start justify-between p-3 rounded-lg"
+                      style={{ background: 'var(--bg-overlay)', border: '1px solid var(--border-subtle)' }}>
+                      <div className="flex-1 min-w-0 mr-2">
+                        <p className="text-xs font-semibold truncate">{m.display_name || m.name}</p>
+                        <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>{m.description?.slice(0, 70)}</p>
+                        {m.size_gb && <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>{m.size_gb} GB · {m.context_length ?? '—'} ctx</p>}
+                      </div>
+                      {isInstalled ? (
+                        <span className="text-xs px-2 py-0.5 rounded-full flex-shrink-0" style={{ background: '#34d39920', color: '#34d399' }}>Installed</span>
+                      ) : (
+                        <button
+                          onClick={() => handlePullEmbed(m.name)}
+                          disabled={pullingEmbed}
+                          className="text-xs px-2 py-1 rounded-md font-semibold flex-shrink-0 flex items-center gap-1"
+                          style={{ background: '#8b5cf620', color: '#8b5cf6', border: '1px solid #8b5cf640', opacity: pullingEmbed ? 0.6 : 1 }}>
+                          <Download size={10} />Install
+                        </button>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Manual pull */}
+          <div className="pt-3 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+            <p className="text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>Pull Any Embedding Model</p>
+            <div className="flex gap-2">
+              <input
+                value={pullEmbedName}
+                onChange={e => setPullEmbedName(e.target.value)}
+                onKeyDown={e => e.key === 'Enter' && handlePullEmbed()}
+                placeholder="e.g. nomic-embed-text"
+                disabled={pullingEmbed}
+                className="flex-1 px-3 py-2 rounded-lg text-sm"
+                style={{ background: 'var(--bg-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)', outline: 'none' }}
+              />
+              <button
+                onClick={() => handlePullEmbed()}
+                disabled={pullingEmbed || !pullEmbedName.trim()}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold flex-shrink-0"
+                style={{ background: '#8b5cf6', color: '#fff', opacity: (pullingEmbed || !pullEmbedName.trim()) ? 0.7 : 1 }}>
+                {pullingEmbed ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />}
+                Pull
+              </button>
+            </div>
+            {pullingEmbed && (
+              <div className="mt-2 space-y-1">
+                <div className="flex justify-between text-xs" style={{ color: 'var(--text-muted)' }}>
+                  <span className="truncate">{pullEmbedStatus}</span>
+                  <span>{pullEmbedPercent > 0 ? `${pullEmbedPercent}%` : ''}</span>
+                </div>
+                <div className="h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--bg-overlay)' }}>
+                  <div className="h-full rounded-full transition-all duration-300"
+                    style={{ width: `${Math.max(pullEmbedPercent, 2)}%`, background: '#8b5cf6' }} />
+                </div>
+              </div>
+            )}
+            {pullEmbedError && (
+              <p className="text-xs mt-1" style={{ color: 'var(--danger)' }}>
+                <AlertCircle size={10} className="inline mr-1" />{pullEmbedError}
+              </p>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* vLLM Server Config — only show if any function uses vLLM */}
       {anyVllm && (

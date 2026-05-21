@@ -759,7 +759,11 @@ def _rewrite_query_with_history(messages: List[Dict]) -> str:
 
     lower_query = query.lower()
     has_follow_up_signal = any(sig in lower_query for sig in FOLLOW_UP_SIGNALS)
-    is_short = len(words) <= 12
+    # Only treat as "short" if genuinely brief (≤6 words). Queries like
+    # "Which section of the Cantonment Act, 2006 covers Prevention of fire?"
+    # are 11 words but fully self-contained — enriching them with history
+    # changes the embedding and can cause inconsistent retrieval.
+    is_short = len(words) <= 6
     is_vague = is_short or has_follow_up_signal
 
     # Don't enrich queries that are already self-contained specific references
@@ -1197,10 +1201,10 @@ async def chat_stream(
                     f"{context_str}\n\n"
                     f"Question: {content}\n\n"
                     f"Answer ONLY using the document excerpts above. "
-                    f"Extract EVERY relevant point the excerpts contain. "
+                    f"Extract EVERY relevant point the excerpts contain — be thorough and section-by-section if the excerpts include multiple sections. "
                     f"Do NOT use general knowledge — if the excerpts do not fully cover the question, "
                     f"state clearly what is covered and what specific information is not available in the documents. "
-                    f"Focus on the latest question only."
+                    f"Give a complete, detailed answer to the current question regardless of previous conversation turns."
                 )
             elif msg["role"] == "user" and i == len(recent_messages) - 1 and not context_str:
                 content = (

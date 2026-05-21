@@ -367,6 +367,7 @@ export const vllmApi = {
 // Models
 export const modelsApi = {
   installed: () => api.get('/models/installed'),
+  installedEmbed: () => api.get('/models/installed/embed'),
   recommended: (category?: string, hub?: string) =>
     api.get('/models/recommended', { params: { ...(category ? { category } : {}), ...(hub ? { hub } : {}) } }),
   hubOllama: (params?: { query?: string; page?: number; limit?: number }) =>

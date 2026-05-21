@@ -649,15 +649,23 @@ cmd_start() {
   # If a host Ollama installation is detected (binary present + daemon running),
   # use it directly and skip the Docker svc-ollama container entirely.
   # Otherwise start svc-ollama via the [ollama] profile.
-  local _ollama_mode _ollama_p
+  local _ollama_mode _ollama_p _embed_ollama_p _current_embed_host
   _ollama_mode=$(detect_ollama_mode)
   if [[ "$_ollama_mode" == "host" ]]; then
     echo -e "  ${TICK} Host Ollama detected — using local installation (Docker svc-ollama skipped)"
     set_env_var "OLLAMA_HOST" "http://host.docker.internal:11434"
-    # Host Ollama handles both chat and embedding — no dedicated embed container needed.
-    set_env_var "OLLAMA_EMBED_HOST" ""
     _ollama_p=""
-    _embed_ollama_p=""
+    # Check if user already configured svc-ollama-embed for dedicated embeddings.
+    # If so, keep it running rather than falling back to host Ollama for embeddings.
+    _current_embed_host=$(grep "^OLLAMA_EMBED_HOST=" "$SCRIPT_DIR/.env" 2>/dev/null | cut -d= -f2- || true)
+    if echo "$_current_embed_host" | grep -q "svc-ollama-embed"; then
+      echo -e "  ${TICK} svc-ollama-embed detected in .env — keeping dedicated embedding Ollama (port 11435)"
+      _embed_ollama_p="--profile ollama-embed"
+    else
+      # Host Ollama handles both chat and embedding — no dedicated embed container needed.
+      set_env_var "OLLAMA_EMBED_HOST" ""
+      _embed_ollama_p=""
+    fi
   else
     echo -e "  ${ARROW} No host Ollama found — Docker svc-ollama will be used"
     set_env_var "OLLAMA_HOST" "http://svc-ollama:11434"
@@ -688,6 +696,9 @@ cmd_start() {
       echo -e "\n  ${ARROW} Starting ${W}core services${N} (db, redis, backend, worker, frontend, nginx)…\n"
       if [[ "$_ollama_mode" == "docker" ]]; then
         $COMPOSE $_ollama_p $_embed_ollama_p up -d db redis svc-ollama svc-ollama-embed backend worker frontend nginx
+      elif [[ -n "$_embed_ollama_p" ]]; then
+        # Host Ollama for chat + Docker svc-ollama-embed for embeddings
+        $COMPOSE $_embed_ollama_p up -d db redis svc-ollama-embed backend worker frontend nginx
       else
         $COMPOSE up -d db redis backend worker frontend nginx
       fi
@@ -854,7 +865,8 @@ cmd_start() {
   fi
 
   # Wait for dedicated embedding Ollama and pull embedding model.
-  if [[ "$_ollama_mode" == "docker" ]] && [[ "$(container_state docuai_ollama_embed)" != "absent" ]]; then
+  # Runs in docker mode OR when host Ollama is used for chat but embed Ollama is Docker.
+  if [[ "$(container_state docuai_ollama_embed)" != "absent" ]]; then
     spin_start "Waiting for embedding Ollama server"
     if wait_healthy "docuai_ollama_embed" 60; then
       spin_ok "Embedding Ollama ready"
