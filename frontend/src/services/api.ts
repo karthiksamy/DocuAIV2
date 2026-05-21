@@ -177,7 +177,8 @@ export const streamLetter = (
   payload: { session_id?: number; message: string; draft_text?: string; attachment_name?: string; template_id?: number; model?: string },
   onToken: (token: string) => void,
   onDone: (data: { session_id?: number; response_time_ms: number }) => void,
-  onError: (err: string) => void
+  onError: (err: string) => void,
+  onStatus?: (message: string) => void
 ): AbortController => {
   const token = useAuthStore.getState().accessToken
   const baseUrl = import.meta.env.VITE_API_URL || ''
@@ -235,6 +236,8 @@ export const streamLetter = (
           responseTimeMs = data.response_time_ms || 0
           doneFired = true
           onDone({ session_id: sessionId, response_time_ms: responseTimeMs })
+        } else if (data.type === 'status') {
+          onStatus?.(data.message)
         } else if (data.type === 'error') {
           onError(data.content)
         }

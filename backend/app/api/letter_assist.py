@@ -1114,6 +1114,9 @@ async def stream_letter(
 
             llm_messages.append({"role": "user", "content": user_content})
 
+            # Notify frontend that LLM generation is about to start
+            yield f"data: {json.dumps({'type': 'status', 'message': 'Generating…'})}\n\n"
+
             # Use a queue so asyncio.wait_for timeout never cancels the underlying
             # async generator (which would permanently close it on the first keepalive).
             queue: asyncio.Queue[str | None] = asyncio.Queue()

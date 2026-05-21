@@ -21,6 +21,7 @@ interface LocalMessage {
   content: string
   attachment_name?: string
   isStreaming?: boolean
+  statusMessage?: string
   created_at?: string
 }
 
@@ -197,7 +198,11 @@ function MessageBubble({
         {isUser ? (
           <p className="whitespace-pre-wrap leading-relaxed">{msg.content}</p>
         ) : msg.isStreaming && !msg.content ? (
-          <TypingIndicator />
+          msg.statusMessage ? (
+            <span className="text-xs opacity-70 italic">{msg.statusMessage}</span>
+          ) : (
+            <TypingIndicator />
+          )
         ) : (
           <div className="prose prose-sm max-w-none letter-prose">
             <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
@@ -599,6 +604,14 @@ export default function LetterAssistPage() {
           return updated
         })
         setAbortCtrl(null)
+      },
+      (statusMsg) => {
+        setMessages(prev => {
+          const updated = [...prev]
+          const last = updated[updated.length - 1]
+          if (last?.role === 'assistant') updated[updated.length - 1] = { ...last, statusMessage: statusMsg }
+          return updated
+        })
       }
     )
     setAbortCtrl(ctrl)
