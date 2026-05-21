@@ -2243,7 +2243,7 @@ export default function ModelsPage() {
             <div>
               <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>Runtime model configuration</p>
               <p className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>
-                Choose the default chat model and embedding model used by the system. Saving updates chunking and triggers reindexing.
+                Choose the default chat model and embedding model. Reindexing is only triggered when the embedding model or chunking settings actually change.
               </p>
             </div>
           </div>
@@ -2558,7 +2558,11 @@ export default function ModelsPage() {
                     text_correction_model: modelConfig.text_correction_model || undefined,
                   })
                   setSettings(res.data)
-                  toast.success('Model settings updated. Reindexing has been queued.')
+                  if ((res.data as any).reindex_queued) {
+                    toast.success('Model settings saved. Reindexing has been queued.')
+                  } else {
+                    toast.success('Model settings saved.')
+                  }
                 } catch (err: any) {
                   toast.error(err.response?.data?.detail || 'Failed to update model settings')
                 } finally {

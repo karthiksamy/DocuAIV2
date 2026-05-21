@@ -364,6 +364,7 @@ async def _stream_letter(
     model: str,
     temperature: float = 0.3,
     max_tokens: Optional[int] = None,
+    skip_ctx_lookup: bool = False,
 ) -> AsyncGenerator[str, None]:
     """Stream a letter response from whichever backend is configured."""
 
@@ -375,8 +376,10 @@ async def _stream_letter(
     ollama_num_predict = max_tokens if max_tokens else -1
     openai_max_tokens  = max_tokens or 16384
 
-    backend   = runtime_cfg.chat_backend
-    model_ctx = await _get_ollama_model_ctx(model) if backend == "ollama" else 0
+    backend = runtime_cfg.chat_backend
+    # skip_ctx_lookup=True for short-output tasks (extract-info, analyze-tone) — omits
+    # num_ctx so Ollama uses the model's built-in default, saving a /api/show round-trip.
+    model_ctx = (await _get_ollama_model_ctx(model) if not skip_ctx_lookup else None) if backend == "ollama" else None
     start     = time.time()
 
     _BACKEND_LABELS = {
@@ -435,17 +438,19 @@ async def _stream_letter(
                         timeout=httpx.Timeout(connect=10, read=300, write=30, pool=10),
                         transport=_make_streaming_transport(),
                     ) as client:
+                        _ollama_opts: dict = {
+                            "temperature": temperature,
+                            "num_predict": ollama_num_predict,
+                        }
+                        if model_ctx is not None:
+                            _ollama_opts["num_ctx"] = model_ctx
                         async with client.stream(
                             "POST", url,
                             json={
                                 "model":    model,
                                 "messages": messages,
                                 "stream":   True,
-                                "options":  {
-                                    "temperature": temperature,
-                                    "num_predict": ollama_num_predict,
-                                    "num_ctx":     model_ctx,
-                                },
+                                "options":  _ollama_opts,
                             },
                         ) as response:
                             if response.status_code == 404:
@@ -1297,14 +1302,14 @@ async def smart_reply(
     if not request.document_text.strip():
         raise HTTPException(400, "document_text cannot be empty.")
 
-    doc = request.document_text[:6000]
+    doc = request.document_text[:4000]
     llm_messages = [
         {"role": "system", "content": _SMART_REPLY_PROMPT},
         {"role": "user", "content": f"Document to reply to:\n\n{doc}"},
     ]
 
     full = ""
-    async for raw in _stream_letter(llm_messages, model, temperature=0.2, max_tokens=1200):
+    async for raw in _stream_letter(llm_messages, model, temperature=0.2, max_tokens=800, skip_ctx_lookup=True):
         try:
             d = json.loads(raw)
             if d["type"] == "token":
@@ -1359,14 +1364,16 @@ async def extract_key_info(
     if not request.document_text.strip():
         raise HTTPException(400, "document_text cannot be empty.")
 
-    doc = request.document_text[:6000]
+    # 4000 chars covers the header, parties, dates, refs — all key-info fields.
+    # Full-document inference isn't needed and doubles generation time unnecessarily.
+    doc = request.document_text[:4000]
     llm_messages = [
         {"role": "system", "content": _KEY_INFO_PROMPT},
         {"role": "user", "content": f"Document:\n\n{doc}"},
     ]
 
     full = ""
-    async for raw in _stream_letter(llm_messages, model, temperature=0.0, max_tokens=800):
+    async for raw in _stream_letter(llm_messages, model, temperature=0.0, max_tokens=400, skip_ctx_lookup=True):
         try:
             d = json.loads(raw)
             if d["type"] == "token":
@@ -1430,7 +1437,7 @@ async def analyze_tone(
     ]
 
     full = ""
-    async for raw in _stream_letter(llm_messages, model, temperature=0.0, max_tokens=600):
+    async for raw in _stream_letter(llm_messages, model, temperature=0.0, max_tokens=400, skip_ctx_lookup=True):
         try:
             d = json.loads(raw)
             if d["type"] == "token":

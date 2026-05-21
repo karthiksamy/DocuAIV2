@@ -119,6 +119,8 @@ class AppSettingsResponse(BaseModel):
     docling_service_url: Optional[str] = None
     pandoc_service_url: Optional[str] = None
 
+    reindex_queued: bool = False
+
     class Config:
         from_attributes = True
 
@@ -318,6 +320,13 @@ async def update_settings(
     _: User = Depends(get_current_admin),
 ):
     s = await _get_or_create_settings(db)
+
+    # Snapshot values that affect reindex BEFORE applying any changes.
+    # We compare post-update to decide whether reindex is actually needed.
+    _pre_embedding   = s.embedding_model or app_config.EMBEDDING_MODEL
+    _pre_chunk_size  = s.chunk_size
+    _pre_chunk_overlap = s.chunk_overlap
+    _pre_strategy    = s.chunking_strategy
 
     if data.app_name is not None:
         if not data.app_name.strip():
@@ -574,21 +583,36 @@ async def update_settings(
         from app.services.pdf_service import reset_reranker
         reset_reranker()
 
-    needs_reindex = (
-        data.default_model is not None or
-        data.embedding_model is not None or
-        data.chunk_size is not None or
-        data.chunk_overlap is not None
+    # Only reindex when embedding or chunking settings actually changed value.
+    # Presence in the request payload alone is not sufficient — the frontend
+    # always sends all model fields together, so comparing to pre-update
+    # snapshots is the only reliable way to avoid spurious reindexes.
+    _post_embedding    = s.embedding_model or app_config.EMBEDDING_MODEL
+    _post_chunk_size   = s.chunk_size
+    _post_chunk_overlap = s.chunk_overlap
+    _post_strategy     = s.chunking_strategy
+
+    embedding_changed = _post_embedding != _pre_embedding
+    chunk_changed = (
+        _post_chunk_size   != _pre_chunk_size or
+        _post_chunk_overlap != _pre_chunk_overlap or
+        _post_strategy     != _pre_strategy
     )
+    needs_reindex = embedding_changed or chunk_changed
+
+    reindex_queued = False
     if needs_reindex:
+        reindex_queued = True
         reindex_all_documents.delay(
-            new_embedding_model=(s.embedding_model or app_config.EMBEDDING_MODEL) if data.embedding_model is not None else None,
-            new_embed_dim=s.embed_dim if data.embedding_model is not None else None,
-            new_chunk_size=s.chunk_size if (data.default_model is not None or data.chunk_size is not None or data.chunk_overlap is not None) else None,
-            new_chunk_overlap=s.chunk_overlap if (data.default_model is not None or data.chunk_size is not None or data.chunk_overlap is not None) else None,
+            new_embedding_model=_post_embedding if embedding_changed else None,
+            new_embed_dim=s.embed_dim if embedding_changed else None,
+            new_chunk_size=s.chunk_size if chunk_changed else None,
+            new_chunk_overlap=s.chunk_overlap if chunk_changed else None,
         )
 
-    return _format_settings_response(s)
+    resp = _format_settings_response(s)
+    resp["reindex_queued"] = reindex_queued
+    return resp
 
 
 @router.post("/detect-ollama")
