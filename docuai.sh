@@ -43,7 +43,7 @@ DESKTOP_DIR="$SCRIPT_DIR/desktop"
 # configure_storage writes DOCUAI_DATA_DIR to .env when a custom path is chosen.
 DOCUAI_DATA_DIR=""
 if [[ -f "${SCRIPT_DIR}/.env" ]]; then
-    DOCUAI_DATA_DIR=$(grep '^DOCUAI_DATA_DIR=' "${SCRIPT_DIR}/.env" 2>/dev/null | cut -d'=' -f2-)
+    DOCUAI_DATA_DIR=$(grep '^DOCUAI_DATA_DIR=' "${SCRIPT_DIR}/.env" 2>/dev/null | cut -d'=' -f2- || true)
 fi
 export DOCUAI_DATA_DIR="${DOCUAI_DATA_DIR:-/DocuAI}"
 _STORAGE_PATH="$DOCUAI_DATA_DIR"
