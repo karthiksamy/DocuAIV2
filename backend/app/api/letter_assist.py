@@ -1114,10 +1114,18 @@ async def stream_letter(
                     )
 
             llm_messages.append({"role": "user", "content": user_content})
-            logger.info("Letter prompt built", msg_count=len(llm_messages), prompt_chars=sum(len(m["content"]) for m in llm_messages), model=model)
+            _prompt_chars = sum(len(m["content"]) for m in llm_messages)
+            logger.info("Letter prompt built", msg_count=len(llm_messages), prompt_chars=_prompt_chars, model=model)
 
-            # Notify frontend that LLM generation is about to start
-            yield f"data: {json.dumps({'type': 'status', 'message': 'Generating…'})}\n\n"
+            # Notify frontend that LLM generation is about to start.
+            # Estimate wait time so the user knows not to give up.
+            _est_tokens = _prompt_chars // 4
+            _est_secs   = max(15, _est_tokens // 50)   # ~50 tok/s prefill on GPU; more on CPU
+            _status_msg = (
+                f"Generating… (processing ~{_est_tokens:,} tokens"
+                f" — estimated {_est_secs}s before first word appears)"
+            )
+            yield f"data: {json.dumps({'type': 'status', 'message': _status_msg})}\n\n"
 
             # Use a queue so asyncio.wait_for timeout never cancels the underlying
             # async generator (which would permanently close it on the first keepalive).
