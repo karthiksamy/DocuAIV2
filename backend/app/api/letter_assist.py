@@ -623,10 +623,11 @@ async def extract_text_from_file(
     if not text:
         raise HTTPException(422, "Could not extract any text from the uploaded file.")
 
-    # Cap at 3 chars/token × (model_ctx − 4096 reserved for prompt + response).
+    # Cap document to keep TTFT manageable (~2000 tokens of document content).
+    # For local models 8000 chars is ~4-5 pages, sufficient for most formal letters.
     _default_model = runtime_cfg.default_model or "llama3.2"
     _ctx = await _get_ollama_model_ctx(_default_model)
-    cap = max(50_000, (_ctx - 4096) * 3)
+    cap = min(8_000, max(4_000, (_ctx - 4096) * 3))
     truncated = len(text) > cap
     return {
         "filename": file.filename,
@@ -1024,26 +1025,7 @@ async def stream_letter(
                         f"{_draft.strip()}\n"
                         f"=== END OF DRAFT ===\n\n"
                         f"USER REQUEST: {_msg}\n\n"
-                        f"⚠ STRICT GROUNDING — TIER 1 ACTIVE ⚠\n"
-                        f"You MUST read the uploaded document above from beginning to end and include "
-                        f"ALL information from it in the letter — every section, every paragraph, every "
-                        f"clause, every figure, every condition, every procedural step, every date, every "
-                        f"party name, every obligation, every reference, and every conclusion. "
-                        f"Do NOT skip, summarise, abbreviate, or omit any part of the document. "
-                        f"Do NOT add any fact, figure, or information that is not explicitly present "
-                        f"in the uploaded document — no training knowledge, no internet content. "
-                        f"Your only permitted actions are: "
-                        f"(1) read every line of the document, "
-                        f"(2) organise the content into the correct letter structure, "
-                        f"(3) correct grammar and language without altering meaning, "
-                        f"(4) use bullet points or numbered lists where they improve clarity. "
-                        f"Process the document section by section — do not stop until you have "
-                        f"incorporated every piece of information present in it. "
-                        f"There is NO length restriction — the letter must be as long as it needs to be "
-                        f"to contain all the information from the document. "
-                        f"If information needed for a [PLACEHOLDER] is absent from the document, "
-                        f"leave the placeholder as-is. "
-                        f"Do not add any 'Note:' or explanatory text after the letter ends."
+                        f"⚠ TIER 1 ACTIVE — follow system-prompt Tier 1 rules strictly."
                     )
                 else:
                     # Admin template — fetch RAG inside the stream (no blocking before response)
@@ -1051,20 +1033,12 @@ async def stream_letter(
                     if rag_context:
                         rag_section = (
                             f"\n\n{rag_context}\n\n"
-                            f"RAG INSTRUCTION: The chunks above are retrieved from your indexed documents "
-                            f"and web pages. You MUST use ALL relevant facts, provisions, clauses, figures, "
-                            f"procedures, timelines, and obligations found in those chunks when writing the "
-                            f"[LETTER_BODY_CONTENT]. Extract every relevant point — do not omit or "
-                            f"summarise any retrieved information. Organise the material logically."
+                            f"RAG SOURCE ACTIVE — use all retrieved chunks per system-prompt Tier 2 and Mode 1 rules."
                         )
                     else:
                         rag_section = (
-                            f"\n\nNO INDEXED DOCUMENTS FOUND — compose the letter body entirely from your "
-                            f"professional expertise as a senior government officer or expert drafter. "
-                            f"Cover the topic comprehensively: full background and context, all applicable "
-                            f"rules, provisions, and legal/policy basis, precise procedural steps, "
-                            f"conditions, exceptions, timelines, obligations, and implications. "
-                            f"There is NO length restriction — write as many paragraphs as the topic demands."
+                            f"\n\nNO INDEXED CONTENT — compose letter body from professional expertise "
+                            f"per system-prompt Mode 1/4."
                         )
                     user_content = (
                         f"Today's date: {today_str}\n\n"
@@ -1072,18 +1046,7 @@ async def stream_letter(
                         f"{_draft.strip()}\n"
                         f"=== END OF DRAFT ==={rag_section}\n"
                         f"USER REQUEST: {_msg}\n\n"
-                        f"TEMPLATE FILL INSTRUCTION (MODE 1): The document above is a letter template.\n"
-                        f"CRITICAL RULES:\n"
-                        f"1. Replace every [PLACEHOLDER] with actual content.\n"
-                        f"2. [LETTER_BODY_CONTENT] MUST be replaced with actual written paragraphs — "
-                        f"NEVER output the literal text '[LETTER_BODY_CONTENT]'.\n"
-                        f"3. The body MUST be exhaustive — include every relevant fact, rule, provision, "
-                        f"procedure, timeline, obligation, and implication available from the retrieved "
-                        f"chunks or your expert knowledge. There is NO length limit.\n"
-                        f"4. Organise clearly: background → legal/policy basis → detailed provisions → "
-                        f"procedural steps → obligations → timelines → consequences → closing action.\n"
-                        f"5. Use bullet points or numbered lists where they improve clarity.\n"
-                        f"6. Do not add 'Note:' or any explanatory text after the letter's last line."
+                        f"MODE 1 ACTIVE — fill all [PLACEHOLDER] markers per system-prompt Mode 1 rules."
                     )
             else:
                 # TIER 2 / TIER 3: no upload — fetch RAG inside the stream
@@ -1092,25 +1055,12 @@ async def stream_letter(
                     user_content = (
                         f"{_msg}\n\n"
                         f"{rag_context}\n\n"
-                        f"GROUNDING INSTRUCTION (TIER 2): The chunks above are your primary source. "
-                        f"You MUST extract and include EVERY relevant fact, clause, provision, figure, "
-                        f"procedure, timeline, and obligation present in those chunks. "
-                        f"Do not omit or summarise any retrieved information — include all of it, "
-                        f"organised logically into the letter body. You may use professional knowledge "
-                        f"for structure, tone, and formal language but must not introduce facts absent "
-                        f"from the retrieved content. There is NO length restriction — write as many "
-                        f"paragraphs as the material demands."
+                        f"TIER 2 ACTIVE — use all retrieved chunks per system-prompt Tier 2 rules."
                     )
                 else:
                     user_content = (
                         f"{_msg}\n\n"
-                        f"GROUNDING INSTRUCTION (TIER 3): No document uploaded and no indexed content "
-                        f"found. Compose a comprehensive formal letter from your professional expertise. "
-                        f"Cover the topic fully: background and context, all applicable rules and policy "
-                        f"basis, detailed provisions and procedures, step-by-step obligations, timelines, "
-                        f"consequences, and a formal closing. Use [TO BE FILLED] for case-specific details "
-                        f"(names, dates, reference numbers, amounts) not provided by the user. "
-                        f"There is NO length restriction — write as many paragraphs as the topic demands."
+                        f"TIER 3 ACTIVE — compose from professional expertise per system-prompt Mode 4."
                     )
 
             llm_messages.append({"role": "user", "content": user_content})
