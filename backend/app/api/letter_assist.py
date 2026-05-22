@@ -1011,6 +1011,7 @@ async def stream_letter(
         try:
             # Fire session_id immediately so the frontend exits "connecting" state
             yield f"data: {json.dumps({'type': 'session_id', 'session_id': session.id})}\n\n"
+            logger.info("Letter stream started", session_id=session.id, tier="1" if is_user_upload else "2/3", has_draft=bool(_draft))
 
             # ── Build user content (RAG fetch happens here, inside the stream) ──
             if _draft and _draft.strip():
@@ -1113,6 +1114,7 @@ async def stream_letter(
                     )
 
             llm_messages.append({"role": "user", "content": user_content})
+            logger.info("Letter prompt built", msg_count=len(llm_messages), prompt_chars=sum(len(m["content"]) for m in llm_messages), model=model)
 
             # Notify frontend that LLM generation is about to start
             yield f"data: {json.dumps({'type': 'status', 'message': 'Generating…'})}\n\n"
@@ -1160,6 +1162,8 @@ async def stream_letter(
                     pass
                 if not pending.done():
                     pending.cancel()
+
+            logger.info("Letter stream done", tokens=len(full_response), response_ms=response_time)
 
         except Exception as e:
             logger.error("Letter stream fatal error", error=str(e))
