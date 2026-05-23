@@ -350,9 +350,15 @@ def _strip_v1(host: str) -> str:
 _model_ctx_cache: dict[str, int] = {}
 
 async def _get_ollama_model_ctx(model: str) -> int:
-    """Query Ollama for the model's native context length and cache it."""
+    """Query Ollama for the model's context length, capped at the configured limit.
+
+    Without a cap, models that report 128K native context would cause Ollama to
+    allocate a huge KV cache on CPU-only machines, making inference extremely slow.
+    """
     if model in _model_ctx_cache:
         return _model_ctx_cache[model]
+    # Respect the admin-configured context size; default 8192 for CPU-safe inference.
+    cap = runtime_cfg.llm_context_size or 8192
     try:
         async with httpx.AsyncClient(timeout=10) as client:
             r = await client.post(
@@ -363,15 +369,13 @@ async def _get_ollama_model_ctx(model: str) -> int:
                 info = r.json().get("model_info", {})
                 for key, val in info.items():
                     if "context_length" in key.lower():
-                        ctx = int(val)
+                        ctx = min(int(val), cap)
                         _model_ctx_cache[model] = ctx
                         return ctx
     except Exception:
         pass
-    # Fallback: use DB-configured context size
-    fallback = runtime_cfg.llm_context_size or 8192
-    _model_ctx_cache[model] = fallback
-    return fallback
+    _model_ctx_cache[model] = cap
+    return cap
 
 
 

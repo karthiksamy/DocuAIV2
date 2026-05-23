@@ -280,6 +280,13 @@ services:
       timeout: 5s
       retries: 18
       start_period: 60s
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
     profiles: [ollama-embed]
 
   # One-shot: pulls embedding models into the dedicated embedding Ollama then exits.
