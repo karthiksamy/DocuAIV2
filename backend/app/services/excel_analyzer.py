@@ -12,6 +12,7 @@ Handles:
 
 from __future__ import annotations
 
+import datetime as _dt
 from typing import Any, Dict, List, Optional, Tuple
 
 try:
@@ -27,6 +28,8 @@ except ImportError:
 def _safe(val: Any) -> Any:
     if val is None:
         return None
+    if isinstance(val, (_dt.datetime, _dt.date)):
+        return val.isoformat()
     try:
         import numpy as np
         if isinstance(val, np.integer):
@@ -36,6 +39,9 @@ def _safe(val: Any) -> Any:
             return None if (f != f or f in (float('inf'), float('-inf'))) else f
         if isinstance(val, np.bool_):
             return bool(val)
+        if isinstance(val, np.datetime64):
+            ts = pd.Timestamp(val)
+            return None if pd.isna(ts) else ts.isoformat()
     except ImportError:
         pass
     if isinstance(val, float) and (val != val or val in (float('inf'), float('-inf'))):
@@ -217,7 +223,7 @@ def _infer_dtype(series: "pd.Series") -> str:
 
     sample = series.dropna().head(30)
     try:
-        pd.to_datetime(sample, infer_datetime_format=True)
+        pd.to_datetime(sample)
         if len(sample):
             return 'date'
     except Exception:
