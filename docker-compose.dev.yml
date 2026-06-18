@@ -1,0 +1,30 @@
+# docker-compose.dev.yml — development overlay
+#
+# Usage:  bash dev.sh
+#
+# What changes vs production:
+#   frontend → Vite dev server with HMR  (no rebuild needed for UI changes)
+#   nginx    → nginx.dev.conf.template   (WebSocket proxy for Vite HMR)
+#   backend  → already has --reload + volume mount in base compose file
+#
+# Backend changes (.py files) reload automatically.
+# Frontend changes (.tsx/.ts/.css) appear instantly in the browser.
+
+services:
+  frontend:
+    image: node:20-bullseye
+    container_name: docuai_frontend
+    working_dir: /app
+    volumes:
+      - ./frontend:/app
+    command: npm run dev -- --host 0.0.0.0 --port 5173
+    environment:
+      # Empty — API proxying is handled by nginx in this mode
+      VITE_API_URL: ""
+    healthcheck:
+      disable: true
+
+  nginx:
+    volumes:
+      - ./nginx/nginx.dev.conf.template:/etc/nginx/nginx.conf.template:ro
+      - ./desktop/dist/downloads:/srv/downloads:ro
