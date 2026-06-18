@@ -253,13 +253,13 @@ def _col_stats(series: "pd.Series", dtype: str) -> Dict[str, Any]:
         num = pd.to_numeric(series, errors='coerce').dropna()
         if len(num):
             out.update(
-                mean=round(float(num.mean()), 2),
-                std=round(float(num.std()), 2),
+                mean=_safe(round(float(num.mean()), 2)),
+                std=_safe(round(float(num.std()), 2)),
                 min=_safe(num.min()), max=_safe(num.max()),
                 q25=_safe(num.quantile(0.25)),
                 median=_safe(num.quantile(0.50)),
                 q75=_safe(num.quantile(0.75)),
-                sum=round(float(num.sum()), 2),
+                sum=_safe(round(float(num.sum()), 2)),
             )
     elif dtype in ('categorical', 'text'):
         top = series.value_counts().head(10)
