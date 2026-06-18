@@ -18,7 +18,22 @@
 
 set -e
 
-COMPOSE="docker compose -f docker-compose.yml -f docker-compose.cpu.yml -f docker-compose.dev.yml"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+# Use the dedicated DocuAI daemon when build.sh --all set one up.
+_CUSTOM_SOCK=""
+if [[ -f "${SCRIPT_DIR}/.docuai-config" ]]; then
+    _CUSTOM_SOCK=$(grep '^DOCUAI_DOCKER_SOCK=' "${SCRIPT_DIR}/.docuai-config" 2>/dev/null | cut -d'=' -f2- || true)
+fi
+
+if [[ -n "$_CUSTOM_SOCK" ]] && [[ -S "$_CUSTOM_SOCK" ]] && \
+   sudo env DOCKER_HOST="unix://${_CUSTOM_SOCK}" docker info &>/dev/null 2>&1; then
+    _DC="sudo env DOCKER_HOST=unix://${_CUSTOM_SOCK} docker compose"
+else
+    _DC="docker compose"
+fi
+
+COMPOSE="$_DC -f docker-compose.yml -f docker-compose.cpu.yml -f docker-compose.dev.yml"
 
 case "${1:-}" in
   stop)

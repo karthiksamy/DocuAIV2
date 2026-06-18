@@ -48,20 +48,49 @@ fi
 export DOCUAI_DATA_DIR="${DOCUAI_DATA_DIR:-/DocuAI}"
 _STORAGE_PATH="$DOCUAI_DATA_DIR"
 
-# _DCMD — docker command prefix (no custom daemon — all data is via bind mounts)
-_DCMD="sudo docker"
+# ── Custom daemon detection ────────────────────────────────────────────────────
+# build.sh --all writes .docuai-config with the dedicated daemon socket path.
+# When that daemon is running all DocuAI images live on the user-chosen drive;
+# we must route every docker command through that socket or images won't be found.
+_CUSTOM_SOCK=""
+if [[ -f "${SCRIPT_DIR}/.docuai-config" ]]; then
+    _CUSTOM_SOCK=$(grep '^DOCUAI_DOCKER_SOCK=' "${SCRIPT_DIR}/.docuai-config" 2>/dev/null | cut -d'=' -f2- || true)
+fi
 
-# ── GPU detection — set compose files accordingly ─────────────────────────────
-# If NVIDIA GPU is present AND the Container Toolkit is configured in Docker,
-# use the standard docker-compose.yml (GPU reservations active).
-# Otherwise use the cpu override which strips all GPU reservation blocks so
-# OCR and ML services start normally on CPU (slower, but fully functional).
+# _DCMD — docker command prefix
+# Use the dedicated daemon when available; fall back to the system daemon.
+if [[ -n "$_CUSTOM_SOCK" ]] && [[ -S "$_CUSTOM_SOCK" ]] && \
+   sudo env DOCKER_HOST="unix://${_CUSTOM_SOCK}" docker info &>/dev/null 2>&1; then
+    _DCMD="sudo env DOCKER_HOST=unix://${_CUSTOM_SOCK} docker"
+    _DAEMON_LABEL="dedicated (${_CUSTOM_SOCK})"
+else
+    _DCMD="sudo docker"
+    _DAEMON_LABEL="system default"
+fi
+
+# ── GPU hardware detection ────────────────────────────────────────────────────
+_GPU_HARDWARE=0
 if command -v nvidia-smi &>/dev/null && nvidia-smi &>/dev/null 2>&1 \
-   && docker info 2>/dev/null | grep -qi "nvidia"; then
+   && $_DCMD info 2>/dev/null | grep -qi "nvidia"; then
+    _GPU_HARDWARE=1
+fi
+
+# Apply saved GPU/CPU preference from .env (written by configure_gpu_mode).
+# If no preference is saved yet, _ensure_gpu_mode() will prompt on first start.
+_GPU_PREF=$(grep '^DOCUAI_GPU_MODE=' "${SCRIPT_DIR}/.env" 2>/dev/null | cut -d'=' -f2- || true)
+if [[ "$_GPU_PREF" == "1" && $_GPU_HARDWARE -eq 1 ]]; then
     GPU_MODE=1
-    _BASE_COMPOSE="$_DCMD compose"
+elif [[ "$_GPU_PREF" == "0" ]]; then
+    GPU_MODE=0
+elif [[ $_GPU_HARDWARE -eq 1 ]]; then
+    GPU_MODE=1   # GPU available, no saved pref yet — default on; _ensure_gpu_mode prompts
 else
     GPU_MODE=0
+fi
+
+if [[ $GPU_MODE -eq 1 ]]; then
+    _BASE_COMPOSE="$_DCMD compose"
+else
     _BASE_COMPOSE="$_DCMD compose -f ${SCRIPT_DIR}/docker-compose.yml -f ${SCRIPT_DIR}/docker-compose.cpu.yml"
 fi
 
@@ -96,11 +125,12 @@ header() {
   echo "  ║          DocuAI  —  Manager              ║"
   echo "  ╚══════════════════════════════════════════╝${N}"
   if [[ $GPU_MODE -eq 1 ]]; then
-    echo -e "  ${G}GPU mode${N}  — NVIDIA GPU detected, CUDA-accelerated services active"
+    echo -e "  ${G}GPU mode${N}  — CUDA-accelerated OCR & ML active"
   else
-    echo -e "  ${Y}CPU mode${N}  — no GPU detected, all services run on CPU (OCR will be slower)"
+    echo -e "  ${Y}CPU mode${N}  — all services run on CPU  ${D}(use option 18 to switch if GPU is available)${N}"
   fi
   echo -e "  ${D}Data      — ${C}${_STORAGE_PATH}${N}${D}  (postgres · redis · uploads · models)${N}"
+  echo -e "  ${D}Daemon    — ${C}${_DAEMON_LABEL}${N}"
   echo ""
 }
 
@@ -510,6 +540,71 @@ configure_storage() {
   echo -e "  ${TICK} Storage location saved: ${C}${sel}${N}"
 }
 
+# ── GPU/CPU mode configuration ────────────────────────────────────────────────
+# On first start with GPU hardware and no saved preference, ask the user.
+# Also exposed as:  ./docuai.sh configure-gpu  and menu option 18.
+configure_gpu_mode() {
+  if [[ $_GPU_HARDWARE -eq 0 ]]; then
+    echo -e "  ${Y}No NVIDIA GPU detected — CPU mode is the only option.${N}"
+    set_env_var "DOCUAI_GPU_MODE" "0"
+    GPU_MODE=0
+    return
+  fi
+
+  echo ""
+  echo "┌──────────────────────────────────────────────────────────────────────┐"
+  echo "│  Choose compute mode for DocuAI:                                     │"
+  echo "│                                                                      │"
+  echo "│  [1]  GPU mode  — CUDA-accelerated OCR & ML  (recommended)          │"
+  echo "│  [2]  CPU mode  — Works on any machine, OCR & ML tasks are slower   │"
+  echo "│                                                                      │"
+  printf "│  Current mode: %-54s│\n" "$([ $GPU_MODE -eq 1 ] && echo "GPU" || echo "CPU")"
+  echo "└──────────────────────────────────────────────────────────────────────┘"
+  echo ""
+  read -rp "  Your choice [1=GPU / 2=CPU, Enter = keep current]: " _gsel
+  case "${_gsel:-}" in
+    2)
+      GPU_MODE=0
+      set_env_var "DOCUAI_GPU_MODE" "0"
+      _BASE_COMPOSE="$_DCMD compose -f ${SCRIPT_DIR}/docker-compose.yml -f ${SCRIPT_DIR}/docker-compose.cpu.yml"
+      if [[ -f "${SCRIPT_DIR}/docker-compose.storage.yml" ]]; then
+          _BASE_COMPOSE="$_BASE_COMPOSE -f ${SCRIPT_DIR}/docker-compose.storage.yml"
+      fi
+      COMPOSE="$_BASE_COMPOSE"
+      echo -e "  ${TICK} CPU mode saved. Restart services to apply: ./docuai.sh restart"
+      ;;
+    1)
+      GPU_MODE=1
+      set_env_var "DOCUAI_GPU_MODE" "1"
+      _BASE_COMPOSE="$_DCMD compose"
+      if [[ -f "${SCRIPT_DIR}/docker-compose.storage.yml" ]]; then
+          _BASE_COMPOSE="$_BASE_COMPOSE -f ${SCRIPT_DIR}/docker-compose.storage.yml"
+      fi
+      COMPOSE="$_BASE_COMPOSE"
+      echo -e "  ${TICK} GPU mode saved. Restart services to apply: ./docuai.sh restart"
+      ;;
+    "")
+      echo -e "  ${TICK} Mode unchanged: $([ $GPU_MODE -eq 1 ] && echo "GPU" || echo "CPU")"
+      ;;
+    *)
+      echo -e "  ${Y}Invalid choice — mode unchanged.${N}"
+      ;;
+  esac
+}
+
+_ensure_gpu_mode() {
+  # If preference already saved, nothing to do.
+  grep -q '^DOCUAI_GPU_MODE=' "${SCRIPT_DIR}/.env" 2>/dev/null && return
+  # No GPU hardware — save CPU and move on silently.
+  if [[ $_GPU_HARDWARE -eq 0 ]]; then
+    set_env_var "DOCUAI_GPU_MODE" "0"
+    return
+  fi
+  # GPU available but no preference yet — ask the user.
+  echo -e "  ${Y}GPU detected — please choose compute mode (saved for future runs).${N}"
+  configure_gpu_mode
+}
+
 # ── First-run storage guard ───────────────────────────────────────────────────
 # Prompt for storage location when no choice has ever been saved to .env.
 # Only called for commands that actually need storage (start, build).
@@ -532,6 +627,8 @@ cmd_start() {
   local mode="${1:-full}"
   cd "$SCRIPT_DIR"
 
+  # Prompt for GPU/CPU mode on first run (before any service starts).
+  _ensure_gpu_mode
   # Prompt for storage location on first run (before any directory setup).
   _ensure_storage
 
@@ -1070,9 +1167,10 @@ menu() {
     echo -e "  ${C}15${N}  🖥️   Launch Desktop App"
     echo -e "  ${C}16${N}  📥  Pull embedding models ${D}(nomic, granite, bge-m3, jina)${N}"
     echo -e "  ${C}17${N}  💾  Configure storage   ${D}(change data directory — current: ${_STORAGE_PATH})${N}"
+    echo -e "  ${C}18${N}  ⚡  Configure GPU/CPU   ${D}(current: $([ $GPU_MODE -eq 1 ] && echo "GPU" || echo "CPU") mode)${N}"
     echo -e "  ${C} 0${N}  ✖   Exit"
     echo ""
-    read -rp "  Enter choice [0-17]: " choice
+    read -rp "  Enter choice [0-18]: " choice
 
     case "$choice" in
       1)  cmd_start full        ; pause ;;
@@ -1095,6 +1193,7 @@ menu() {
       15) cmd_desktop      ; pause ;;
       16) cmd_pull_embed   ; pause ;;
       17) configure_storage; pause ;;
+      18) configure_gpu_mode; pause ;;
       0)  echo -e "\n  ${D}Bye!${N}\n"; exit 0 ;;
       *)  echo -e "\n  ${R}Invalid choice.${N}"; sleep 1 ;;
     esac
@@ -1118,5 +1217,6 @@ case "${1:-menu}" in
   desktop)            cmd_desktop ;;
   pull-embed-models)  cmd_pull_embed ;;
   configure-storage)  configure_storage ;;
+  configure-gpu)      configure_gpu_mode ;;
   menu|*)             menu ;;
 esac

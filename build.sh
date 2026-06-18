@@ -44,6 +44,70 @@ export BUILDKIT_PROGRESS=plain
 # Pip/apt caching is handled by --mount=type=cache in the Dockerfiles.
 # No external cache directory is needed.
 
+# ── env-var helper (write / update a KEY=VALUE in .env) ─────────────────────
+_set_env_var() {
+    local key="$1" val="$2" file="${SCRIPT_DIR}/.env"
+    if [[ -f "$file" ]] && grep -q "^${key}=" "$file"; then
+        sed -i "s|^${key}=.*|${key}=${val}|" "$file"
+    else
+        echo "${key}=${val}" >> "$file"
+    fi
+}
+
+# ── GPU / CPU mode selection ───────────────────────────────────────────────────
+# Called after check_requirements() sets GPU_AVAILABLE.
+#  • If GPU hardware is present and no preference is saved → ask the user.
+#  • If a preference is saved in .env (DOCUAI_GPU_MODE) → honour it silently.
+#  • If no GPU hardware → stay CPU, no prompt.
+select_gpu_mode() {
+    # Honour saved preference when available.
+    local saved
+    saved=$(grep '^DOCUAI_GPU_MODE=' "${SCRIPT_DIR}/.env" 2>/dev/null | cut -d'=' -f2- || true)
+    if [[ -n "$saved" ]]; then
+        if [[ "$saved" == "0" ]]; then
+            GPU_AVAILABLE=0
+            echo "  [INFO] Using saved mode: CPU  (edit .env DOCUAI_GPU_MODE to change)"
+        elif [[ "$saved" == "1" && $GPU_AVAILABLE -eq 1 ]]; then
+            echo "  [INFO] Using saved mode: GPU"
+        elif [[ "$saved" == "1" && $GPU_AVAILABLE -eq 0 ]]; then
+            echo "  [WARN] Saved preference is GPU but no GPU detected — falling back to CPU."
+            GPU_AVAILABLE=0
+        fi
+        return
+    fi
+
+    # No saved preference. Only ask when GPU hardware is actually present.
+    if [[ $GPU_AVAILABLE -eq 0 ]]; then
+        # No GPU — silently stay in CPU mode.
+        _set_env_var "DOCUAI_GPU_MODE" "0"
+        return
+    fi
+
+    echo ""
+    echo "┌──────────────────────────────────────────────────────────────────────┐"
+    echo "│  NVIDIA GPU detected. Choose build mode:                             │"
+    echo "│                                                                      │"
+    echo "│  [1]  GPU mode  — CUDA-accelerated OCR & ML  (recommended)          │"
+    echo "│  [2]  CPU mode  — Works on any machine; OCR & ML tasks are slower   │"
+    echo "│                                                                      │"
+    echo "│  Your choice is saved and used for all future ./build.sh runs.      │"
+    echo "└──────────────────────────────────────────────────────────────────────┘"
+    echo ""
+    read -rp "  Your choice [1=GPU / 2=CPU, Enter = GPU]: " _gsel
+    echo ""
+    case "${_gsel:-1}" in
+        2)
+            GPU_AVAILABLE=0
+            _set_env_var "DOCUAI_GPU_MODE" "0"
+            echo "  [OK] CPU mode selected and saved."
+            ;;
+        *)
+            _set_env_var "DOCUAI_GPU_MODE" "1"
+            echo "  [OK] GPU mode selected and saved."
+            ;;
+    esac
+}
+
 # Set by check_requirements(); all build functions read this flag.
 GPU_AVAILABLE=0
 
@@ -1058,6 +1122,7 @@ SVC
 # ── Entry point ───────────────────────────────────────────────────────────────
 echo "Building with BuildKit (docker driver) enabled..."
 check_requirements
+select_gpu_mode
 
 case "$1" in
     --base)
