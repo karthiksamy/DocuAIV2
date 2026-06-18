@@ -445,6 +445,8 @@ build_base() {
     docker build \
         -f backend/Dockerfile.gpu.base \
         -t docuai-worker-base:latest \
+        --cache-from docuai-worker-base:latest \
+        --build-arg BUILDKIT_INLINE_CACHE=1 \
         ${HF_TOKEN:+--build-arg HF_TOKEN=$HF_TOKEN} \
         backend/ || exit 1
     echo "Base image built: docuai-worker-base:latest"
@@ -458,6 +460,8 @@ build_services() {
             -f backend/Dockerfile.cpu \
             --build-arg USE_GPU=1 \
             -t docuai-backend:latest \
+            --cache-from docuai-backend:latest \
+            --build-arg BUILDKIT_INLINE_CACHE=1 \
             backend/ || exit 1
     else
         echo "[1/3] Building CPU backend image (Dockerfile.cpu + USE_GPU=0)..."
@@ -465,6 +469,8 @@ build_services() {
             -f backend/Dockerfile.cpu \
             --build-arg USE_GPU=0 \
             -t docuai-backend:latest \
+            --cache-from docuai-backend:latest \
+            --build-arg BUILDKIT_INLINE_CACHE=1 \
             backend/ || exit 1
     fi
 
@@ -475,6 +481,8 @@ build_services() {
         docker build \
             -f backend/Dockerfile.gpu \
             -t docuai-worker:latest \
+            --cache-from docuai-worker:latest \
+            --build-arg BUILDKIT_INLINE_CACHE=1 \
             backend/ || exit 1
     else
         echo "[2/3] Building CPU worker image (no GPU — using Dockerfile.worker.cpu)..."
@@ -484,6 +492,8 @@ build_services() {
         docker build \
             -f backend/Dockerfile.worker.cpu \
             -t docuai-worker:latest \
+            --cache-from docuai-worker:latest \
+            --build-arg BUILDKIT_INLINE_CACHE=1 \
             backend/ || exit 1
     fi
 
@@ -491,6 +501,8 @@ build_services() {
     docker build \
         -f frontend/Dockerfile \
         -t docuai-frontend:latest \
+        --cache-from docuai-frontend:latest \
+        --build-arg BUILDKIT_INLINE_CACHE=1 \
         frontend/ || exit 1
     # nginx uses image: nginx:alpine (no build step needed)
 }
