@@ -65,6 +65,12 @@ else
     _BASE_COMPOSE="$_DCMD compose -f ${SCRIPT_DIR}/docker-compose.yml -f ${SCRIPT_DIR}/docker-compose.cpu.yml"
 fi
 
+# If build.sh --all created a storage override (bind-mount volumes to a custom
+# drive), include it so containers actually land on the chosen location.
+if [[ -f "${SCRIPT_DIR}/docker-compose.storage.yml" ]]; then
+    _BASE_COMPOSE="$_BASE_COMPOSE -f ${SCRIPT_DIR}/docker-compose.storage.yml"
+fi
+
 COMPOSE="$_BASE_COMPOSE"
 
 # ── Colors ─────────────────────────────────────────────────────────────────────
@@ -504,10 +510,30 @@ configure_storage() {
   echo -e "  ${TICK} Storage location saved: ${C}${sel}${N}"
 }
 
+# ── First-run storage guard ───────────────────────────────────────────────────
+# Prompt for storage location when no choice has ever been saved to .env.
+# Only called for commands that actually need storage (start, build).
+_ensure_storage() {
+  if ! grep -q '^DOCUAI_DATA_DIR=' "${SCRIPT_DIR}/.env" 2>/dev/null; then
+    echo ""
+    echo -e "  ${Y}First run — please choose where DocuAI will store its data.${N}"
+    echo -e "  ${D}(database, uploads, AI models — needs several GB of free space)${N}"
+    echo ""
+    configure_storage
+    # Reload the variable so the rest of the script uses the chosen path.
+    DOCUAI_DATA_DIR=$(grep '^DOCUAI_DATA_DIR=' "${SCRIPT_DIR}/.env" 2>/dev/null | cut -d'=' -f2- || true)
+    export DOCUAI_DATA_DIR="${DOCUAI_DATA_DIR:-/DocuAI}"
+    _STORAGE_PATH="$DOCUAI_DATA_DIR"
+  fi
+}
+
 # ── Start ──────────────────────────────────────────────────────────────────────
 cmd_start() {
   local mode="${1:-full}"
   cd "$SCRIPT_DIR"
+
+  # Prompt for storage location on first run (before any directory setup).
+  _ensure_storage
 
   # ── Ensure data directories exist (first run creates /DocuAI; existing
   #    installs with ./data/ are migrated automatically). ────────────────────
@@ -1043,9 +1069,10 @@ menu() {
     echo -e "  ${C}14${N}  🏗️   Build / Rebuild images"
     echo -e "  ${C}15${N}  🖥️   Launch Desktop App"
     echo -e "  ${C}16${N}  📥  Pull embedding models ${D}(nomic, granite, bge-m3, jina)${N}"
+    echo -e "  ${C}17${N}  💾  Configure storage   ${D}(change data directory — current: ${_STORAGE_PATH})${N}"
     echo -e "  ${C} 0${N}  ✖   Exit"
     echo ""
-    read -rp "  Enter choice [0-16]: " choice
+    read -rp "  Enter choice [0-17]: " choice
 
     case "$choice" in
       1)  cmd_start full        ; pause ;;
@@ -1067,6 +1094,7 @@ menu() {
       14) cmd_build        ; pause ;;
       15) cmd_desktop      ; pause ;;
       16) cmd_pull_embed   ; pause ;;
+      17) configure_storage; pause ;;
       0)  echo -e "\n  ${D}Bye!${N}\n"; exit 0 ;;
       *)  echo -e "\n  ${R}Invalid choice.${N}"; sleep 1 ;;
     esac

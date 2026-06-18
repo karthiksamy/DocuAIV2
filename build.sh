@@ -56,7 +56,10 @@ _buildcache_dir() {
 
 _init_buildcache() {
     BUILDCACHE=$(_buildcache_dir)
-    mkdir -p         "${BUILDCACHE}/backend"         "${BUILDCACHE}/worker"         "${BUILDCACHE}/worker-base"         "${BUILDCACHE}/frontend"
+    # The data-root is owned by root (dockerd runs as root), so use sudo.
+    # chmod 777 lets the daemon (root) write and the user read cache output.
+    sudo mkdir -p         "${BUILDCACHE}/backend"         "${BUILDCACHE}/worker"         "${BUILDCACHE}/worker-base"         "${BUILDCACHE}/frontend"
+    sudo chmod -R 777 "${BUILDCACHE}"
     echo "  [cache] BuildKit layer cache: ${BUILDCACHE}"
 }
 
@@ -1147,6 +1150,16 @@ case "$1" in
         # Native CUDA install is optional — run: bash build.sh --llamacpp
         ;;
     "")
+        # Ask which drive/location to use for Docker image storage, then build.
+        # Pressing Enter at the prompt keeps the current/default selection.
+        select_storage_location
+        if [[ -S "$_DOCUAI_SOCK" ]] &&            sudo env DOCKER_HOST="unix://${_DOCUAI_SOCK}" docker info &>/dev/null 2>&1; then
+            export DOCKER_HOST="unix://${_DOCUAI_SOCK}"
+            echo ""
+            echo "  [OK] Building into dedicated DocuAI daemon"
+            echo "       DOCKER_HOST=${DOCKER_HOST}"
+            echo ""
+        fi
         if [[ $GPU_AVAILABLE -eq 1 ]]; then
             if ! docker image inspect docuai-worker-base:latest &>/dev/null; then
                 echo "WARNING: docuai-worker-base not found — building base first..."
