@@ -40,3 +40,17 @@ class ExcelSheet(Base):
     created_at  = Column(DateTime(timezone=True), server_default=func.now())
 
     dataset = relationship("ExcelDataset", back_populates="sheets")
+
+
+class ValidationRule(Base):
+    __tablename__ = "validation_rules"
+
+    id          = Column(Integer, primary_key=True, index=True)
+    dataset_id  = Column(Integer, ForeignKey("excel_datasets.id", ondelete="CASCADE"), nullable=False)
+    sheet_name  = Column(String(200), nullable=False)
+    column_name = Column(String(500), nullable=False)
+    rule_type   = Column(String(50),  nullable=False)   # not_null | min_value | max_value | allowed_values | regex | unique | date_range
+    params      = Column(JSON, default=dict)             # {threshold, values, pattern, start, end}
+    created_at  = Column(DateTime(timezone=True), server_default=func.now())
+
+    dataset = relationship("ExcelDataset")

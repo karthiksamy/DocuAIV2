@@ -5,7 +5,8 @@ import {
   X, AlertCircle, TrendingUp, Hash, Type, Calendar, Layers,
   ArrowUpDown, CheckCircle2, XCircle, Loader2, Send, Filter,
   Table, BarChart2, Terminal, Database, LineChart as LineChartIcon,
-  Play, Sparkles, Copy, ChevronDown,
+  Play, Sparkles, Copy, ChevronDown, Download, GitMerge, ShieldCheck,
+  Plus, CheckSquare, RefreshCw, Percent,
 } from 'lucide-react'
 import { useDropzone } from 'react-dropzone'
 import ReactMarkdown from 'react-markdown'
@@ -831,17 +832,478 @@ function UploadPanel({ onUploaded }: { onUploaded: (id: number) => void }) {
   )
 }
 
+// ── PDF Export button ─────────────────────────────────────────────────────────
+
+function ExportPDFButton({ datasetId, sheetName, aiMarkdown }: {
+  datasetId: number; sheetName: string | null; aiMarkdown?: string
+}) {
+  const [downloading, setDownloading] = useState(false)
+
+  const download = async () => {
+    setDownloading(true)
+    try {
+      const res = await dataAnalysisApi.report(
+        datasetId,
+        sheetName ?? undefined,
+        aiMarkdown?.slice(0, 4000) || undefined,
+      )
+      const url = URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }))
+      const a = document.createElement('a')
+      a.href = url; a.download = `report_${datasetId}.pdf`
+      a.click(); URL.revokeObjectURL(url)
+      toast.success('Report downloaded')
+    } catch (e: any) {
+      toast.error(e.response?.data?.detail || 'Report generation failed')
+    } finally { setDownloading(false) }
+  }
+
+  return (
+    <button onClick={download} disabled={downloading}
+      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-all disabled:opacity-50 hover:border-[var(--accent)]"
+      style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)', background: 'var(--bg-base)' }}>
+      {downloading ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />}
+      Export PDF
+    </button>
+  )
+}
+
+
+// ── Cross-division Aggregation tab ────────────────────────────────────────────
+
+function AggregateTab({ allDatasets, currentDatasetId }: {
+  allDatasets: { id: number; original_filename: string; sheet_count: number }[]
+  currentDatasetId: number
+}) {
+  const [selections, setSelections] = useState<{ datasetId: number; sheetName: string; label: string }[]>([])
+  const [question, setQuestion] = useState('')
+  const [sql, setSql] = useState('')
+  const [result, setResult] = useState<any>(null)
+  const [loadingSQL, setLoadingSQL] = useState(false)
+  const [running, setRunning] = useState(false)
+
+  // Sheet options for each selected dataset
+  const { data: sheetMap = {} } = useQuery(
+    ['agg-sheets', selections.map(s => s.datasetId)],
+    async () => {
+      const map: Record<number, string[]> = {}
+      for (const s of selections) {
+        if (!map[s.datasetId]) {
+          const res = await dataAnalysisApi.get(s.datasetId)
+          map[s.datasetId] = res.data.sheets.map((sh: any) => sh.sheet_name)
+        }
+      }
+      return map
+    },
+    { enabled: selections.length > 0 }
+  )
+
+  const addDataset = (id: number) => {
+    if (selections.some(s => s.datasetId === id)) return
+    const ds = allDatasets.find(d => d.id === id)
+    setSelections(prev => [...prev, {
+      datasetId: id,
+      sheetName: '',
+      label: ds?.original_filename ?? String(id),
+    }])
+  }
+
+  const removeSelection = (idx: number) =>
+    setSelections(prev => prev.filter((_, i) => i !== idx))
+
+  const updateSelection = (idx: number, key: string, val: string) =>
+    setSelections(prev => prev.map((s, i) => i === idx ? { ...s, [key]: val } : s))
+
+  const canRun = selections.length >= 2 && selections.every(s => s.sheetName)
+
+  const generateSQL = async () => {
+    if (!question.trim() || !canRun) return
+    setLoadingSQL(true)
+    try {
+      const res = await dataAnalysisApi.aggregate({
+        datasets: selections.map(s => ({ dataset_id: s.datasetId, sheet_name: s.sheetName, label: s.label })),
+        question: question.trim(),
+      })
+      if (res.data.generated_sql) setSql(res.data.generated_sql)
+      setResult(res.data)
+    } catch (e: any) { toast.error(e.response?.data?.detail || 'Failed') }
+    finally { setLoadingSQL(false) }
+  }
+
+  const runSQL = async () => {
+    if (!sql.trim() || !canRun) return
+    setRunning(true)
+    try {
+      const res = await dataAnalysisApi.aggregate({
+        datasets: selections.map(s => ({ dataset_id: s.datasetId, sheet_name: s.sheetName, label: s.label })),
+        sql: sql.trim(),
+      })
+      setResult(res.data)
+    } catch (e: any) { toast.error(e.response?.data?.detail || 'Query failed') }
+    finally { setRunning(false) }
+  }
+
+  return (
+    <div className="space-y-4">
+      {/* Dataset picker */}
+      <div className="rounded-xl border p-4 space-y-3"
+        style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+        <p className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+          Select 2 or more files to query together
+        </p>
+        {selections.map((sel, idx) => (
+          <div key={idx} className="flex gap-2 items-center">
+            <select value={sel.datasetId}
+              onChange={e => updateSelection(idx, 'datasetId', e.target.value)}
+              className="flex-1 text-xs rounded-lg border px-2 py-1.5 outline-none"
+              style={{ background: 'var(--bg-base)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}>
+              {allDatasets.map(d => (
+                <option key={d.id} value={d.id}>{d.original_filename}</option>
+              ))}
+            </select>
+            <select value={sel.sheetName}
+              onChange={e => updateSelection(idx, 'sheetName', e.target.value)}
+              className="w-36 text-xs rounded-lg border px-2 py-1.5 outline-none"
+              style={{ background: 'var(--bg-base)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}>
+              <option value="">Sheet…</option>
+              {(sheetMap[sel.datasetId] || []).map((sn: string) => (
+                <option key={sn} value={sn}>{sn}</option>
+              ))}
+            </select>
+            <input value={sel.label} onChange={e => updateSelection(idx, 'label', e.target.value)}
+              placeholder="Label"
+              className="w-32 text-xs rounded-lg border px-2 py-1.5 outline-none"
+              style={{ background: 'var(--bg-base)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }} />
+            <button onClick={() => removeSelection(idx)} className="p-1 text-red-400">
+              <X size={13} />
+            </button>
+          </div>
+        ))}
+        <div className="flex gap-2">
+          <select defaultValue="" onChange={e => { if (e.target.value) addDataset(Number(e.target.value)) }}
+            className="text-xs rounded-lg border px-2 py-1.5 outline-none"
+            style={{ background: 'var(--bg-base)', borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
+            <option value="" disabled>Add dataset…</option>
+            {allDatasets.map(d => <option key={d.id} value={d.id}>{d.original_filename}</option>)}
+          </select>
+        </div>
+        {!canRun && selections.length > 0 && (
+          <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+            Select a sheet for each dataset to enable querying.
+          </p>
+        )}
+      </div>
+
+      {/* NL question */}
+      <div className="flex gap-2">
+        <input value={question} onChange={e => setQuestion(e.target.value)}
+          onKeyDown={e => e.key === 'Enter' && !loadingSQL && generateSQL()}
+          placeholder='"Total area by division across all files"'
+          disabled={!canRun}
+          className="flex-1 px-3 py-2 text-xs rounded-lg border outline-none"
+          style={{ background: 'var(--bg-base)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }} />
+        <button onClick={generateSQL} disabled={loadingSQL || !canRun || !question.trim()}
+          className="px-3 py-2 rounded-lg text-xs font-medium text-white flex items-center gap-1.5 disabled:opacity-50"
+          style={{ background: 'var(--accent)' }}>
+          {loadingSQL ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
+          Generate SQL
+        </button>
+      </div>
+
+      {/* SQL editor */}
+      <div className="space-y-2">
+        <p className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+          SQL — table is <code className="px-1 py-0.5 rounded text-[11px]" style={{ background: 'var(--bg-surface)' }}>data</code>;
+          use <code className="px-1 py-0.5 rounded text-[11px]" style={{ background: 'var(--bg-surface)' }}>_source</code> column to identify divisions
+        </p>
+        <textarea value={sql} onChange={e => setSql(e.target.value)} rows={4}
+          placeholder="SELECT _source, COUNT(*) as rows, SUM(&quot;Area&quot;) as total_area FROM data GROUP BY _source ORDER BY total_area DESC"
+          className="w-full px-3 py-2.5 text-xs font-mono rounded-xl border outline-none resize-y"
+          style={{ background: '#0d1117', borderColor: 'var(--border-subtle)', color: '#e6edf3' }} />
+        <button onClick={runSQL} disabled={running || !canRun || !sql.trim()}
+          className="px-4 py-2 rounded-lg text-xs font-medium text-white flex items-center gap-1.5 disabled:opacity-50"
+          style={{ background: '#10b981' }}>
+          {running ? <Loader2 size={13} className="animate-spin" /> : <Play size={13} />}
+          Run Aggregated Query
+        </button>
+      </div>
+
+      {/* Results */}
+      {result && (
+        result.error
+          ? <div className="p-3 rounded-xl border border-red-500/30 bg-red-500/5 text-xs text-red-400 font-mono">{result.error}</div>
+          : result.rows?.length > 0 && (
+            <div className="space-y-1">
+              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                {result.row_count?.toLocaleString()} rows across {result.source_count} files
+                {result.truncated ? ' (showing first 500)' : ''}
+              </p>
+              <div className="overflow-auto rounded-xl border" style={{ borderColor: 'var(--border-subtle)', maxHeight: 380 }}>
+                <table className="w-full text-xs border-collapse">
+                  <thead>
+                    <tr style={{ background: 'var(--bg-surface)' }}>
+                      {result.columns.map((c: string) => (
+                        <th key={c} className="px-3 py-2 text-left font-medium border-b whitespace-nowrap"
+                          style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}>{c}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {result.rows.map((row: any, i: number) => (
+                      <tr key={i} className="border-b hover:bg-white/5" style={{ borderColor: 'var(--border-subtle)' }}>
+                        {result.columns.map((c: string) => (
+                          <td key={c} className="px-3 py-1.5 max-w-[200px] truncate" style={{ color: 'var(--text-primary)' }}>
+                            {row[c] == null
+                              ? <span style={{ color: 'var(--text-muted)', fontStyle: 'italic' }}>—</span>
+                              : String(row[c])}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )
+      )}
+    </div>
+  )
+}
+
+
+// ── Validation tab ────────────────────────────────────────────────────────────
+
+const RULE_TYPE_LABELS: Record<string, string> = {
+  not_null: 'Not Null', min_value: 'Min Value', max_value: 'Max Value',
+  allowed_values: 'Allowed Values', regex: 'Regex Pattern',
+  unique: 'Unique Values', date_range: 'Date Range',
+}
+
+function ValidateTab({ datasetId, sheetName, headers }: {
+  datasetId: number; sheetName: string; headers: { name: string; dtype: string }[]
+}) {
+  const queryClient = useQueryClient()
+  const [colName, setColName] = useState('')
+  const [ruleType, setRuleType] = useState('not_null')
+  const [paramStr, setParamStr] = useState('')
+  const [report, setReport] = useState<any>(null)
+  const [running, setRunning] = useState(false)
+  const [adding, setAdding] = useState(false)
+
+  const { data: rulesData, isLoading: loadingRules } = useQuery(
+    ['da-rules', datasetId, sheetName],
+    () => dataAnalysisApi.listRules(datasetId, sheetName).then(r => r.data),
+    { enabled: !!datasetId && !!sheetName }
+  )
+  const rules = rulesData?.rules ?? []
+
+  const deleteRuleMut = useMutation({
+    mutationFn: (id: number) => dataAnalysisApi.deleteRule(id),
+    onSuccess: () => { queryClient.invalidateQueries(['da-rules', datasetId, sheetName]); toast.success('Rule deleted') },
+  })
+
+  const addRule = async () => {
+    if (!colName || !ruleType) return
+    setAdding(true)
+    let params: Record<string, any> = {}
+    try {
+      if (ruleType === 'min_value' || ruleType === 'max_value') params = { threshold: Number(paramStr) }
+      else if (ruleType === 'allowed_values') params = { values: paramStr.split(',').map(s => s.trim()).filter(Boolean) }
+      else if (ruleType === 'regex') params = { pattern: paramStr }
+      else if (ruleType === 'date_range') {
+        const [start, end] = paramStr.split('|').map(s => s.trim())
+        params = { start, end }
+      }
+      await dataAnalysisApi.createRule(datasetId, sheetName, { column_name: colName, rule_type: ruleType, params })
+      queryClient.invalidateQueries(['da-rules', datasetId, sheetName])
+      toast.success('Rule added'); setColName(''); setParamStr('')
+    } catch (e: any) { toast.error(e.response?.data?.detail || 'Failed') }
+    finally { setAdding(false) }
+  }
+
+  const runValidation = async () => {
+    setRunning(true)
+    try {
+      const res = await dataAnalysisApi.validate(datasetId, sheetName)
+      setReport(res.data)
+    } catch (e: any) { toast.error(e.response?.data?.detail || 'Validation failed') }
+    finally { setRunning(false) }
+  }
+
+  const scoreColor = (s: number) => s >= 95 ? '#10b981' : s >= 80 ? '#f59e0b' : s >= 60 ? '#f97316' : '#ef4444'
+
+  const paramPlaceholder: Record<string, string> = {
+    min_value: 'e.g. 0', max_value: 'e.g. 100000',
+    allowed_values: 'e.g. Active, Inactive, Pending',
+    regex: 'e.g. ^[A-Z]{2}\\d{4}$', date_range: 'e.g. 2020-01-01 | 2025-12-31',
+  }
+
+  return (
+    <div className="space-y-4">
+      {/* Add rule */}
+      <div className="rounded-xl border p-4 space-y-3"
+        style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+        <p className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>Add Validation Rule</p>
+        <div className="flex gap-2 flex-wrap">
+          <select value={colName} onChange={e => setColName(e.target.value)}
+            className="flex-1 min-w-32 text-xs rounded-lg border px-2 py-1.5 outline-none"
+            style={{ background: 'var(--bg-base)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}>
+            <option value="">Column…</option>
+            {headers.map(h => <option key={h.name} value={h.name}>{h.name}</option>)}
+          </select>
+          <select value={ruleType} onChange={e => { setRuleType(e.target.value); setParamStr('') }}
+            className="flex-1 min-w-32 text-xs rounded-lg border px-2 py-1.5 outline-none"
+            style={{ background: 'var(--bg-base)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}>
+            {Object.entries(RULE_TYPE_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+          </select>
+          {['min_value','max_value','allowed_values','regex','date_range'].includes(ruleType) && (
+            <input value={paramStr} onChange={e => setParamStr(e.target.value)}
+              placeholder={paramPlaceholder[ruleType] || 'Parameter…'}
+              className="flex-1 min-w-40 text-xs rounded-lg border px-2 py-1.5 outline-none"
+              style={{ background: 'var(--bg-base)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }} />
+          )}
+          <button onClick={addRule} disabled={adding || !colName}
+            className="px-3 py-1.5 rounded-lg text-xs font-medium text-white flex items-center gap-1 disabled:opacity-50"
+            style={{ background: 'var(--accent)' }}>
+            {adding ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />} Add
+          </button>
+        </div>
+      </div>
+
+      {/* Rules list */}
+      {loadingRules ? (
+        <div className="flex justify-center py-4"><Loader2 size={16} className="animate-spin" style={{ color: 'var(--text-muted)' }} /></div>
+      ) : rules.length > 0 ? (
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <p className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+              {rules.length} rule{rules.length !== 1 ? 's' : ''} defined
+            </p>
+            <button onClick={runValidation} disabled={running}
+              className="px-4 py-2 rounded-lg text-xs font-medium text-white flex items-center gap-1.5 disabled:opacity-50"
+              style={{ background: '#10b981' }}>
+              {running ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />}
+              Run Validation
+            </button>
+          </div>
+          <div className="space-y-1.5">
+            {rules.map((r: any) => (
+              <div key={r.id} className="flex items-center gap-2 p-2.5 rounded-xl border"
+                style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                <div className="w-6 h-6 rounded-md flex items-center justify-center flex-shrink-0"
+                  style={{ background: 'var(--accent)20', color: 'var(--accent)' }}>
+                  <ShieldCheck size={12} />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <span className="text-xs font-medium" style={{ color: 'var(--text-primary)' }}>{r.column_name}</span>
+                  <span className="text-xs ml-2" style={{ color: 'var(--text-muted)' }}>
+                    {RULE_TYPE_LABELS[r.rule_type] || r.rule_type}
+                    {r.params?.threshold !== undefined && ` (${r.params.threshold})`}
+                    {r.params?.values?.length && ` [${r.params.values.slice(0,3).join(', ')}${r.params.values.length > 3 ? '…' : ''}]`}
+                    {r.params?.pattern && ` /${r.params.pattern}/`}
+                    {r.params?.start && ` ${r.params.start} → ${r.params.end}`}
+                  </span>
+                </div>
+                <button onClick={() => deleteRuleMut.mutate(r.id)}
+                  className="p-1 text-red-400 hover:bg-red-500/10 rounded">
+                  <Trash2 size={11} />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <div className="text-center py-8" style={{ color: 'var(--text-muted)' }}>
+          <ShieldCheck size={28} className="mx-auto mb-2 opacity-20" />
+          <p className="text-xs">No rules yet. Add rules above to validate your data.</p>
+        </div>
+      )}
+
+      {/* Validation report */}
+      {report && (
+        <div className="space-y-4">
+          {/* Quality score */}
+          <div className="rounded-xl border p-4 flex items-center gap-4"
+            style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+            <div className="relative w-16 h-16 flex-shrink-0">
+              <svg viewBox="0 0 40 40" className="w-16 h-16 -rotate-90">
+                <circle cx="20" cy="20" r="16" fill="none" stroke="var(--border-subtle)" strokeWidth="5" />
+                <circle cx="20" cy="20" r="16" fill="none"
+                  stroke={scoreColor(report.quality_score)} strokeWidth="5"
+                  strokeDasharray={`${2 * Math.PI * 16 * report.quality_score / 100} ${2 * Math.PI * 16}`}
+                  strokeLinecap="round" />
+              </svg>
+              <div className="absolute inset-0 flex items-center justify-center">
+                <span className="text-sm font-bold" style={{ color: scoreColor(report.quality_score) }}>
+                  {report.quality_score}%
+                </span>
+              </div>
+            </div>
+            <div>
+              <p className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>Data Quality Score</p>
+              <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>{report.summary}</p>
+              <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                {report.total_rows.toLocaleString()} rows validated
+              </p>
+            </div>
+          </div>
+
+          {/* Per-rule results */}
+          <div className="space-y-2">
+            {report.results.map((r: any, i: number) => (
+              <div key={i} className="rounded-xl border p-3"
+                style={{ background: 'var(--bg-surface)', borderColor: r.fail_count > 0 ? '#f59e0b40' : 'var(--border-subtle)' }}>
+                <div className="flex items-center gap-2 mb-2">
+                  {r.fail_count === 0
+                    ? <CheckCircle2 size={14} className="text-green-400 flex-shrink-0" />
+                    : <AlertCircle size={14} className="text-amber-400 flex-shrink-0" />}
+                  <span className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>{r.column_name}</span>
+                  <span className="text-xs" style={{ color: 'var(--text-muted)' }}>{r.description}</span>
+                  <span className="ml-auto text-xs font-semibold tabular-nums"
+                    style={{ color: r.fail_count === 0 ? '#10b981' : '#f59e0b' }}>
+                    {r.pass_pct}% pass
+                  </span>
+                </div>
+                {/* Fill bar */}
+                <div className="w-full h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--border-subtle)' }}>
+                  <div className="h-full rounded-full transition-all"
+                    style={{ width: `${r.pass_pct}%`, background: r.fail_count === 0 ? '#10b981' : '#f59e0b' }} />
+                </div>
+                {r.fail_count > 0 && (
+                  <div className="mt-2">
+                    <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      {r.fail_count.toLocaleString()} violations · rows: {r.fail_rows.slice(0,5).join(', ')}{r.fail_rows.length > 5 ? '…' : ''}
+                    </p>
+                    {r.sample_values.length > 0 && (
+                      <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                        Sample bad values: {r.sample_values.slice(0,5).map((v: string) => `"${v}"`).join(', ')}
+                      </p>
+                    )}
+                  </div>
+                )}
+                {r.error && <p className="text-[11px] text-red-400 mt-1">{r.error}</p>}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+
 // ── Tab definitions ───────────────────────────────────────────────────────────
 
-type Tab = 'data' | 'stats' | 'charts' | 'query' | 'code' | 'ai'
+type Tab = 'data' | 'stats' | 'charts' | 'query' | 'code' | 'validate' | 'aggregate' | 'ai'
 
 const TABS: { key: Tab; icon: any; label: string }[] = [
-  { key: 'data',   icon: Table,         label: 'Data'     },
-  { key: 'stats',  icon: BarChart2,     label: 'Stats'    },
-  { key: 'charts', icon: LineChartIcon, label: 'Charts'   },
-  { key: 'query',  icon: Database,      label: 'SQL Query' },
-  { key: 'code',   icon: Terminal,      label: 'Code'     },
-  { key: 'ai',     icon: Brain,         label: 'AI'       },
+  { key: 'data',      icon: Table,         label: 'Data'      },
+  { key: 'stats',     icon: BarChart2,     label: 'Stats'     },
+  { key: 'charts',    icon: LineChartIcon, label: 'Charts'    },
+  { key: 'query',     icon: Database,      label: 'SQL Query' },
+  { key: 'code',      icon: Terminal,      label: 'Code'      },
+  { key: 'validate',  icon: ShieldCheck,   label: 'Validate'  },
+  { key: 'aggregate', icon: GitMerge,      label: 'Aggregate' },
+  { key: 'ai',        icon: Brain,         label: 'AI'        },
 ]
 
 // ── Main page ─────────────────────────────────────────────────────────────────
@@ -1037,6 +1499,8 @@ export default function DataAnalysisPage() {
                   </p>
                 )}
               </div>
+              {/* Export PDF */}
+              <ExportPDFButton datasetId={activeDatasetId} sheetName={activeSheet} />
               {/* Tabs */}
               <div className="flex items-center gap-0.5 rounded-xl p-1 border overflow-x-auto"
                 style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-base)' }}>
@@ -1156,6 +1620,15 @@ export default function DataAnalysisPage() {
               ) : activeTab === 'code' ? (
                 <CodeTab datasetId={activeDatasetId} sheetName={activeSheet}
                   headers={currentSheetMeta?.headers ?? []} />
+
+              ) : activeTab === 'validate' ? (
+                <ValidateTab datasetId={activeDatasetId} sheetName={activeSheet}
+                  headers={currentSheetMeta?.headers ?? []} />
+
+              ) : activeTab === 'aggregate' ? (
+                <AggregateTab
+                  allDatasets={datasets as any[]}
+                  currentDatasetId={activeDatasetId} />
 
               ) : activeTab === 'ai' ? (
                 <AIPanel datasetId={activeDatasetId} sheetName={activeSheet} />

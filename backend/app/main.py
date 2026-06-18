@@ -37,7 +37,7 @@ from app.models.document import DocumentVersion, DocumentAccess, KnowledgeGap  #
 from app.models.audit import AuditLog  # audit log
 from app.models.knowledge_base import KBArticle  # knowledge base
 from app.models.notification import Notification  # in-app notifications
-from app.models.data_analysis import ExcelDataset, ExcelSheet  # Excel data analysis
+from app.models.data_analysis import ExcelDataset, ExcelSheet, ValidationRule  # Excel data analysis
 
 
 @asynccontextmanager
@@ -269,6 +269,16 @@ async def lifespan(app: FastAPI):
             )""",
             "CREATE INDEX IF NOT EXISTS ix_excel_datasets_owner ON excel_datasets(owner_id)",
             "CREATE INDEX IF NOT EXISTS ix_excel_datasets_division ON excel_datasets(division_id)",
+            """CREATE TABLE IF NOT EXISTS validation_rules (
+                id          SERIAL PRIMARY KEY,
+                dataset_id  INTEGER NOT NULL REFERENCES excel_datasets(id) ON DELETE CASCADE,
+                sheet_name  VARCHAR(200) NOT NULL,
+                column_name VARCHAR(500) NOT NULL,
+                rule_type   VARCHAR(50)  NOT NULL,
+                params      JSONB DEFAULT '{}',
+                created_at  TIMESTAMPTZ DEFAULT NOW()
+            )""",
+            "CREATE INDEX IF NOT EXISTS ix_validation_rules_dataset ON validation_rules(dataset_id)",
         ]:
             try:
                 await conn.execute(__import__('sqlalchemy').text(stmt))

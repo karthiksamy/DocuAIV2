@@ -192,3 +192,91 @@ def quick_profile(file_path: str, sheet_name: str, numeric_cols: List[str]) -> D
         return profile
     except Exception:
         return {}
+
+
+# ── Cross-file aggregation ────────────────────────────────────────────────────
+
+def aggregate_sheets(
+    file_sheets: list,  # [{file_path, sheet_name, label}, ...]
+    sql: str,
+    row_limit: int = 500,
+) -> dict:
+    """
+    Load multiple Excel/CSV sheets into a single DuckDB connection.
+    Each sheet is registered as data_0, data_1, …  A combined view 'data' is
+    created via UNION ALL (columns are aligned by name; missing columns → NULL).
+    The SQL query runs against 'data' (or any data_N table directly).
+
+    Every row has an extra column `_source` = the sheet label.
+    """
+    if not file_sheets:
+        return {"columns": [], "rows": [], "row_count": 0, "error": "No datasets selected."}
+
+    frames = []
+    for entry in file_sheets:
+        try:
+            df = _load_df(entry["file_path"], entry["sheet_name"])
+            df["_source"] = entry.get("label", entry["sheet_name"])
+            frames.append(df)
+        except Exception as exc:
+            return {"columns": [], "rows": [], "row_count": 0,
+                    "error": f"Could not load '{entry.get('label', entry['sheet_name'])}': {exc}"}
+
+    # Align all frames to a common column set (outer join on columns)
+    all_cols = []
+    seen_cols: set = set()
+    for df in frames:
+        for c in df.columns:
+            if c not in seen_cols:
+                all_cols.append(c)
+                seen_cols.add(c)
+
+    aligned = []
+    for df in frames:
+        for c in all_cols:
+            if c not in df.columns:
+                df[c] = None
+        aligned.append(df[all_cols])
+
+    try:
+        import duckdb
+        with duckdb.connect(":memory:") as con:
+            for i, df in enumerate(aligned):
+                con.register(f"data_{i}", df)
+            # Build UNION ALL view
+            union_sql = " UNION ALL ".join(f"SELECT * FROM data_{i}" for i in range(len(aligned)))
+            con.execute(f"CREATE VIEW data AS {union_sql}")
+            result_df = con.execute(sql).df()
+    except Exception as exc:
+        return {"columns": [], "rows": [], "row_count": 0, "error": str(exc)}
+
+    total     = len(result_df)
+    result_df = result_df.head(row_limit)
+    rows      = [{k: _safe_val(v) for k, v in row.items()} for _, row in result_df.iterrows()]
+    return {
+        "columns":   list(result_df.columns),
+        "rows":      rows,
+        "row_count": total,
+        "truncated": total > row_limit,
+        "error":     None,
+        "source_count": len(frames),
+    }
+
+
+def build_aggregate_sql_prompt(shared_columns: list, labels: list, question: str) -> str:
+    """Build an LLM prompt for text-to-SQL over the aggregated 'data' view."""
+    col_lines = "\n".join(f'  "{c}"' for c in shared_columns)
+    sources   = ", ".join(f'"{l}"' for l in labels)
+    return (
+        "You are a DuckDB SQL expert helping a DGDE government analyst.\n\n"
+        "Multiple Excel files have been combined into a single DuckDB view named `data`.\n"
+        f"The `_source` column identifies which file each row came from: {sources}\n\n"
+        f"Shared columns:\n{col_lines}\n\n"
+        f'Write a single DuckDB SQL query to answer:\n"{question}"\n\n'
+        "Rules:\n"
+        "- Use `_source` to group by division/file when comparing across files\n"
+        "- Double-quote column names that contain spaces\n"
+        "- Do NOT add a LIMIT clause\n"
+        "- Return ONLY the raw SQL, no markdown fences, no explanation\n\n"
+        "SQL:"
+    )

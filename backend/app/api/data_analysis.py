@@ -4,14 +4,22 @@ data_analysis.py
 AI-powered Excel / CSV data analysis for DGDE field-office reporting.
 
 Endpoints:
-  POST   /api/data-analysis/upload                        Upload & parse
-  GET    /api/data-analysis/                              List datasets
-  GET    /api/data-analysis/{id}                          Dataset + sheet list
-  GET    /api/data-analysis/{id}/sheets/{name}/data       Paginated row preview
-  GET    /api/data-analysis/{id}/sheets/{name}/stats      Column statistics
-  POST   /api/data-analysis/{id}/analyze                  AI analysis (SSE stream)
-  POST   /api/data-analysis/compare                       Side-by-side comparison
-  DELETE /api/data-analysis/{id}                          Delete dataset
+  POST   /api/data-analysis/upload                         Upload & parse
+  GET    /api/data-analysis/                               List datasets
+  GET    /api/data-analysis/{id}                           Dataset + sheet list
+  GET    /api/data-analysis/{id}/sheets/{name}/data        Paginated row preview
+  GET    /api/data-analysis/{id}/sheets/{name}/stats       Column statistics
+  POST   /api/data-analysis/{id}/analyze                   AI analysis (SSE stream)
+  POST   /api/data-analysis/compare                        Side-by-side comparison
+  DELETE /api/data-analysis/{id}                           Delete dataset
+  POST   /api/data-analysis/{id}/query                     DuckDB SQL / NL→SQL
+  POST   /api/data-analysis/{id}/execute                   Code interpreter
+  GET    /api/data-analysis/{id}/report                    PDF report download
+  POST   /api/data-analysis/aggregate/query                Cross-file DuckDB query
+  GET    /api/data-analysis/{id}/sheets/{name}/rules       List validation rules
+  POST   /api/data-analysis/{id}/sheets/{name}/rules       Create validation rule
+  DELETE /api/data-analysis/rules/{rule_id}                Delete validation rule
+  POST   /api/data-analysis/{id}/sheets/{name}/validate    Run validation
 """
 
 from __future__ import annotations
@@ -35,11 +43,13 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.runtime_config import runtime_cfg
 from app.core.security import get_current_user
-from app.models.data_analysis import ExcelDataset, ExcelSheet
+from app.models.data_analysis import ExcelDataset, ExcelSheet, ValidationRule
 from app.models.user import User
 from app.services.excel_analyzer import build_analysis_prompt, parse_excel_file
-from app.services.duckdb_analyzer import run_sql, build_sql_prompt
+from app.services.duckdb_analyzer import run_sql, build_sql_prompt, aggregate_sheets, build_aggregate_sql_prompt
 from app.services.code_executor import execute_code, build_code_prompt
+from app.services.report_generator import generate_report
+from app.services.validator import validate_sheet, RULE_TYPES
 
 router = APIRouter()
 logger = structlog.get_logger()
@@ -530,3 +540,263 @@ async def _get_sheet(
     if not sheet:
         raise HTTPException(404, f"Sheet '{sheet_name}' not found.")
     return sheet
+
+
+# ── PDF Report ────────────────────────────────────────────────────────────────
+
+@router.get("/{dataset_id}/report")
+async def download_report(
+    dataset_id: int,
+    sheet_name: Optional[str] = None,
+    ai_analysis: Optional[str] = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Generate and download a formatted PDF report for the dataset.
+    Includes data completeness charts, column stats, and optional AI analysis text.
+    """
+    dataset = await _get_owned_dataset(dataset_id, current_user.id, db)
+
+    # Load sheet metadata
+    q = select(ExcelSheet).where(ExcelSheet.dataset_id == dataset_id)
+    if sheet_name:
+        q = q.where(ExcelSheet.sheet_name == sheet_name)
+    res = await db.execute(q)
+    sheets = res.scalars().all()
+    if not sheets:
+        raise HTTPException(404, "No sheets found.")
+
+    # Resolve division name
+    division_name: Optional[str] = None
+    if dataset.division_id:
+        from app.models.divisions import Division
+        div_res = await db.execute(
+            select(Division).where(Division.id == dataset.division_id)
+        )
+        div = div_res.scalar_one_or_none()
+        if div:
+            division_name = div.name
+
+    sheet_dicts = [
+        {
+            "sheet_name":  s.sheet_name,
+            "row_count":   s.row_count,
+            "col_count":   s.col_count,
+            "headers":     s.headers or [],
+            "stats":       s.stats or {},
+            "parse_error": s.parse_error,
+        }
+        for s in sheets
+    ]
+
+    pdf_bytes = await asyncio.to_thread(
+        generate_report,
+        dataset.original_filename,
+        division_name,
+        sheet_dicts,
+        ai_analysis,
+    )
+
+    safe_name = dataset.original_filename.rsplit(".", 1)[0].replace(" ", "_")
+    return StreamingResponse(
+        iter([pdf_bytes]),
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{safe_name}_report.pdf"'},
+    )
+
+
+# ── Cross-division Aggregation ────────────────────────────────────────────────
+
+class AggregateDatasetRef(BaseModel):
+    dataset_id: int
+    sheet_name: str
+    label: Optional[str] = None   # friendly label shown in _source column
+
+
+class AggregateQueryRequest(BaseModel):
+    datasets: List[AggregateDatasetRef]
+    sql: Optional[str] = None
+    question: Optional[str] = None
+    model: Optional[str] = None
+    row_limit: int = 500
+
+
+@router.post("/aggregate/query")
+async def aggregate_query(
+    req: AggregateQueryRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Combine multiple datasets (same or different files/divisions) into a single
+    DuckDB UNION ALL view and run a SQL query (or NL→SQL) across all of them.
+    Each row gains a `_source` column identifying its origin file.
+    """
+    if len(req.datasets) < 2:
+        raise HTTPException(400, "Select at least 2 datasets to aggregate.")
+
+    # Resolve file paths and sheet headers
+    file_sheets = []
+    all_headers: List[str] = []
+    labels: List[str] = []
+    for ref in req.datasets:
+        dataset = await _get_owned_dataset(ref.dataset_id, current_user.id, db)
+        sheet   = await _get_sheet(ref.dataset_id, ref.sheet_name, db)
+        label   = ref.label or f"{dataset.original_filename} / {ref.sheet_name}"
+        file_sheets.append({
+            "file_path":  dataset.file_path,
+            "sheet_name": ref.sheet_name,
+            "label":      label,
+        })
+        for h in (sheet.headers or []):
+            if h["name"] not in all_headers:
+                all_headers.append(h["name"])
+        labels.append(label)
+
+    sql = req.sql
+
+    # Generate SQL from NL question if no SQL given
+    if not sql:
+        if not req.question:
+            raise HTTPException(400, "Provide either `sql` or `question`.")
+        model = req.model or runtime_cfg.default_model or "llama3.2"
+        prompt = build_aggregate_sql_prompt(all_headers, labels, req.question)
+        url = f"{settings.OLLAMA_HOST}/api/chat"
+        payload = {
+            "model": model,
+            "messages": [{"role": "user", "content": prompt}],
+            "stream": False,
+        }
+        try:
+            async with httpx.AsyncClient(timeout=60) as client:
+                resp = await client.post(url, json=payload)
+                resp.raise_for_status()
+                data = resp.json()
+                sql = data.get("message", {}).get("content", "").strip()
+        except Exception as exc:
+            raise HTTPException(502, f"LLM error: {exc}")
+
+        if sql.startswith("```"):
+            lines = [l for l in sql.splitlines() if not l.startswith("```")]
+            sql = "\n".join(lines).strip()
+
+    result = await asyncio.to_thread(aggregate_sheets, file_sheets, sql, req.row_limit)
+    result["generated_sql"] = None if req.sql else sql
+    result["labels"] = labels
+    return result
+
+
+# ── Validation Rules (CRUD) ───────────────────────────────────────────────────
+
+class RuleRequest(BaseModel):
+    column_name: str
+    rule_type: str           # not_null | min_value | max_value | allowed_values | regex | unique | date_range
+    params: Dict[str, Any] = {}
+
+
+@router.get("/{dataset_id}/sheets/{sheet_name}/rules")
+async def list_rules(
+    dataset_id: int,
+    sheet_name: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    await _get_owned_dataset(dataset_id, current_user.id, db)
+    res = await db.execute(
+        select(ValidationRule).where(
+            ValidationRule.dataset_id == dataset_id,
+            ValidationRule.sheet_name == sheet_name,
+        ).order_by(ValidationRule.created_at)
+    )
+    rules = res.scalars().all()
+    return {
+        "rules": [
+            {
+                "id": r.id, "column_name": r.column_name,
+                "rule_type": r.rule_type, "params": r.params or {},
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+            }
+            for r in rules
+        ],
+        "rule_types": RULE_TYPES,
+    }
+
+
+@router.post("/{dataset_id}/sheets/{sheet_name}/rules")
+async def create_rule(
+    dataset_id: int,
+    sheet_name: str,
+    req: RuleRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    await _get_owned_dataset(dataset_id, current_user.id, db)
+    if req.rule_type not in RULE_TYPES:
+        raise HTTPException(400, f"Unknown rule_type '{req.rule_type}'. Valid: {list(RULE_TYPES)}")
+    rule = ValidationRule(
+        dataset_id=dataset_id,
+        sheet_name=sheet_name,
+        column_name=req.column_name,
+        rule_type=req.rule_type,
+        params=req.params,
+    )
+    db.add(rule)
+    await db.commit()
+    await db.refresh(rule)
+    return {
+        "id": rule.id, "column_name": rule.column_name,
+        "rule_type": rule.rule_type, "params": rule.params or {},
+    }
+
+
+@router.delete("/rules/{rule_id}")
+async def delete_rule(
+    rule_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    res = await db.execute(
+        select(ValidationRule)
+        .join(ExcelDataset, ValidationRule.dataset_id == ExcelDataset.id)
+        .where(ValidationRule.id == rule_id, ExcelDataset.owner_id == current_user.id)
+    )
+    rule = res.scalar_one_or_none()
+    if not rule:
+        raise HTTPException(404, "Rule not found.")
+    await db.delete(rule)
+    await db.commit()
+    return {"message": "Rule deleted."}
+
+
+# ── Run Validation ────────────────────────────────────────────────────────────
+
+@router.post("/{dataset_id}/sheets/{sheet_name}/validate")
+async def run_validation(
+    dataset_id: int,
+    sheet_name: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Run all validation rules for this sheet against the full dataset.
+    Returns per-rule results, fail counts, sample bad values, and a quality score.
+    """
+    dataset = await _get_owned_dataset(dataset_id, current_user.id, db)
+    await _get_sheet(dataset_id, sheet_name, db)
+
+    res = await db.execute(
+        select(ValidationRule).where(
+            ValidationRule.dataset_id == dataset_id,
+            ValidationRule.sheet_name == sheet_name,
+        )
+    )
+    rules = [
+        {"id": r.id, "column_name": r.column_name, "rule_type": r.rule_type, "params": r.params or {}}
+        for r in res.scalars().all()
+    ]
+    if not rules:
+        return {"quality_score": 100.0, "total_rows": 0, "results": [], "summary": "No rules defined. Add rules first."}
+
+    report = await asyncio.to_thread(validate_sheet, dataset.file_path, sheet_name, rules)
+    return report

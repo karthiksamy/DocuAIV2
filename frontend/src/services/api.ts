@@ -783,6 +783,35 @@ export const dataAnalysisApi = {
     api.post(`/data-analysis/${id}/query`, data),
   execute: (id: number, data: { sheet_name: string; instruction?: string; code?: string; model?: string }) =>
     api.post(`/data-analysis/${id}/execute`, data),
+  // PDF report
+  reportUrl: (id: number, sheetName?: string, aiAnalysis?: string): string => {
+    const base = import.meta.env.VITE_API_URL || ''
+    const params = new URLSearchParams()
+    if (sheetName)   params.set('sheet_name', sheetName)
+    if (aiAnalysis)  params.set('ai_analysis', aiAnalysis)
+    const token = (window as any).__authToken__ || ''
+    if (token) params.set('token', token)
+    return `${base}/data-analysis/${id}/report?${params.toString()}`
+  },
+  report: (id: number, sheetName?: string, aiAnalysis?: string) =>
+    api.get(`/data-analysis/${id}/report`, {
+      params: { sheet_name: sheetName, ai_analysis: aiAnalysis },
+      responseType: 'blob',
+    }),
+  // Cross-division aggregation
+  aggregate: (data: {
+    datasets: { dataset_id: number; sheet_name: string; label?: string }[]
+    sql?: string; question?: string; model?: string; row_limit?: number
+  }) => api.post('/data-analysis/aggregate/query', data),
+  // Validation rules
+  listRules: (id: number, sheetName: string) =>
+    api.get(`/data-analysis/${id}/sheets/${encodeURIComponent(sheetName)}/rules`),
+  createRule: (id: number, sheetName: string, data: { column_name: string; rule_type: string; params: Record<string, any> }) =>
+    api.post(`/data-analysis/${id}/sheets/${encodeURIComponent(sheetName)}/rules`, data),
+  deleteRule: (ruleId: number) =>
+    api.delete(`/data-analysis/rules/${ruleId}`),
+  validate: (id: number, sheetName: string) =>
+    api.post(`/data-analysis/${id}/sheets/${encodeURIComponent(sheetName)}/validate`),
 }
 
 export const streamDataAnalysis = (
