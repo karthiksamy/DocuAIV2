@@ -570,7 +570,7 @@ async def download_report(
     # Resolve division name
     division_name: Optional[str] = None
     if dataset.division_id:
-        from app.models.divisions import Division
+        from app.models.document import Division
         div_res = await db.execute(
             select(Division).where(Division.id == dataset.division_id)
         )
