@@ -83,6 +83,7 @@ services:
           devices: []
 
   svc-llamacpp:
+    profiles: [llamacpp]
     deploy:
       resources:
         reservations:

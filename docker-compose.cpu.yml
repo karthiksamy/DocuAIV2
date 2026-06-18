@@ -75,6 +75,7 @@ services:
 
   svc-llamacpp:
     image: ghcr.io/ggml-org/llama.cpp:server
+    profiles: [llamacpp]
     deploy:
       resources:
         reservations:

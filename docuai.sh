@@ -94,12 +94,6 @@ else
     _BASE_COMPOSE="$_DCMD compose -f ${SCRIPT_DIR}/docker-compose.yml -f ${SCRIPT_DIR}/docker-compose.cpu.yml"
 fi
 
-# If build.sh --all created a storage override (bind-mount volumes to a custom
-# drive), include it so containers actually land on the chosen location.
-if [[ -f "${SCRIPT_DIR}/docker-compose.storage.yml" ]]; then
-    _BASE_COMPOSE="$_BASE_COMPOSE -f ${SCRIPT_DIR}/docker-compose.storage.yml"
-fi
-
 COMPOSE="$_BASE_COMPOSE"
 
 # ── Colors ─────────────────────────────────────────────────────────────────────
@@ -567,9 +561,6 @@ configure_gpu_mode() {
       GPU_MODE=0
       set_env_var "DOCUAI_GPU_MODE" "0"
       _BASE_COMPOSE="$_DCMD compose -f ${SCRIPT_DIR}/docker-compose.yml -f ${SCRIPT_DIR}/docker-compose.cpu.yml"
-      if [[ -f "${SCRIPT_DIR}/docker-compose.storage.yml" ]]; then
-          _BASE_COMPOSE="$_BASE_COMPOSE -f ${SCRIPT_DIR}/docker-compose.storage.yml"
-      fi
       COMPOSE="$_BASE_COMPOSE"
       echo -e "  ${TICK} CPU mode saved. Restart services to apply: ./docuai.sh restart"
       ;;
@@ -577,9 +568,6 @@ configure_gpu_mode() {
       GPU_MODE=1
       set_env_var "DOCUAI_GPU_MODE" "1"
       _BASE_COMPOSE="$_DCMD compose"
-      if [[ -f "${SCRIPT_DIR}/docker-compose.storage.yml" ]]; then
-          _BASE_COMPOSE="$_BASE_COMPOSE -f ${SCRIPT_DIR}/docker-compose.storage.yml"
-      fi
       COMPOSE="$_BASE_COMPOSE"
       echo -e "  ${TICK} GPU mode saved. Restart services to apply: ./docuai.sh restart"
       ;;
