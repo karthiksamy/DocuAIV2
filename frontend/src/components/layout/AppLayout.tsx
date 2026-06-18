@@ -5,7 +5,7 @@ import {
   LayoutDashboard, FileText, MessageSquare, Mail,
   Shield, LogOut, ChevronLeft, ChevronRight, Bot, Menu, Cpu, Globe, Cloud, Sun, Moon,
   Database, Wand2, ScanText, Search, BookOpen, BarChart2, ClipboardList, Copy,
-  GitCompare, Bell,
+  GitCompare, Bell, LineChart,
 } from 'lucide-react'
 import { useAuthStore } from '../../store/authStore'
 import { useThemeStore } from '../../store/themeStore'
@@ -52,6 +52,7 @@ export default function AppLayout() {
     { to: '/search',         icon: Search,          label: 'Search',        adminOnly: false, centralAdminOnly: false },
     { to: '/compare',        icon: GitCompare,      label: 'Compare Docs',  adminOnly: false, centralAdminOnly: false },
     { to: '/knowledge-base', icon: BookOpen,        label: 'Knowledge Base',adminOnly: false, centralAdminOnly: false },
+    { to: '/data-analysis',  icon: LineChart,       label: 'Data Analysis', adminOnly: false, centralAdminOnly: false },
     { to: '/analytics',      icon: BarChart2,       label: 'Analytics',     adminOnly: true,  centralAdminOnly: false },
     { to: '/audit-log',      icon: ClipboardList,   label: 'Audit Log',     adminOnly: true,  centralAdminOnly: true  },
     { to: '/models',         icon: Cpu,             label: 'Models',        adminOnly: true,  centralAdminOnly: true  },

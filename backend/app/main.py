@@ -14,6 +14,7 @@ from app.services.vector_store import ensure_schema
 ensure_schema()
 
 from app.api import auth, documents, chat, users, admin, export, cloud_sources, extraction
+from app.api.data_analysis import router as data_analysis_router
 from app.api.websources import router as web_sources_router
 from app.api import models as models_api
 from app.api.divisions import router as divisions_router
@@ -36,6 +37,7 @@ from app.models.document import DocumentVersion, DocumentAccess, KnowledgeGap  #
 from app.models.audit import AuditLog  # audit log
 from app.models.knowledge_base import KBArticle  # knowledge base
 from app.models.notification import Notification  # in-app notifications
+from app.models.data_analysis import ExcelDataset, ExcelSheet  # Excel data analysis
 
 
 @asynccontextmanager
@@ -239,6 +241,34 @@ async def lifespan(app: FastAPI):
             "ALTER TABLE documents ADD COLUMN IF NOT EXISTS health_score INTEGER",
             "ALTER TABLE documents ADD COLUMN IF NOT EXISTS health_issues JSONB",
             "ALTER TABLE documents ADD COLUMN IF NOT EXISTS health_checked_at TIMESTAMPTZ",
+            # ── Excel Data Analysis ───────────────────────────────────────────────
+            """CREATE TABLE IF NOT EXISTS excel_datasets (
+                id SERIAL PRIMARY KEY,
+                owner_id INTEGER NOT NULL REFERENCES users(id),
+                division_id INTEGER REFERENCES divisions(id) ON DELETE SET NULL,
+                original_filename VARCHAR(500) NOT NULL,
+                file_path VARCHAR(1000) NOT NULL,
+                file_size INTEGER,
+                sheet_count INTEGER DEFAULT 0,
+                description TEXT,
+                tags JSONB DEFAULT '[]',
+                created_at TIMESTAMPTZ DEFAULT NOW(),
+                updated_at TIMESTAMPTZ
+            )""",
+            """CREATE TABLE IF NOT EXISTS excel_sheets (
+                id SERIAL PRIMARY KEY,
+                dataset_id INTEGER NOT NULL REFERENCES excel_datasets(id) ON DELETE CASCADE,
+                sheet_name VARCHAR(200) NOT NULL,
+                row_count INTEGER DEFAULT 0,
+                col_count INTEGER DEFAULT 0,
+                headers JSONB DEFAULT '[]',
+                stats JSONB DEFAULT '{}',
+                sample_data JSONB DEFAULT '[]',
+                parse_error TEXT,
+                created_at TIMESTAMPTZ DEFAULT NOW()
+            )""",
+            "CREATE INDEX IF NOT EXISTS ix_excel_datasets_owner ON excel_datasets(owner_id)",
+            "CREATE INDEX IF NOT EXISTS ix_excel_datasets_division ON excel_datasets(division_id)",
         ]:
             try:
                 await conn.execute(__import__('sqlalchemy').text(stmt))
@@ -374,6 +404,7 @@ app.include_router(audit_log_router,      prefix="/api/audit",           tags=["
 app.include_router(knowledge_base_router, prefix="/api/kb",              tags=["Knowledge Base"])
 app.include_router(notifications_router,  prefix="/api/notifications",   tags=["Notifications"])
 app.include_router(compare_router,        prefix="/api/compare",         tags=["Compare"])
+app.include_router(data_analysis_router,  prefix="/api/data-analysis",   tags=["Data Analysis"])
 
 
 @app.get("/api/health")

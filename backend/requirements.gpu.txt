@@ -87,3 +87,11 @@ pdfminer.six>=20221105
 
 # ── OCR fallback (extractor.py uses pytesseract when microservice unavailable) ─
 pytesseract
+
+# ── Data analysis (Excel / CSV) ───────────────────────────────────────────────
+# numpy is pre-installed by Dockerfile.gpu.base (>=2.0) / Dockerfile.worker.cpu
+# openpyxl is already listed above; pandas/duckdb/matplotlib are added here so
+# both the GPU worker and CPU worker containers have the full data-analysis stack.
+pandas>=2.0.0
+duckdb>=1.1.0
+matplotlib>=3.8.0

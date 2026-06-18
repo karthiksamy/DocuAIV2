@@ -92,5 +92,7 @@ fi\n\
 ' > /entrypoint.sh && chmod +x /entrypoint.sh
 
 ENV OLLAMA_NUM_GPU=0
+# Force matplotlib Agg backend — GPU servers are headless (no display server).
+ENV MPLBACKEND=Agg
 ENTRYPOINT ["/entrypoint.sh"]
 CMD ["celery", "-A", "app.worker", "worker", "--loglevel=info", "--concurrency=1", "--pool=solo"]

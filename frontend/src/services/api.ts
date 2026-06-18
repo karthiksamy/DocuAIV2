@@ -761,6 +761,88 @@ export const documentHealthApi = {
     api.get(`/documents/${docId}/health`, { params: { refresh } }),
 }
 
+// Excel / CSV Data Analysis
+export const dataAnalysisApi = {
+  upload: (formData: FormData) =>
+    api.post('/data-analysis/upload', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    }),
+  list: (params?: { division_id?: number; skip?: number; limit?: number }) =>
+    api.get('/data-analysis/', { params }),
+  get: (id: number) => api.get(`/data-analysis/${id}`),
+  sheetData: (id: number, sheetName: string, page = 1, pageSize = 50) =>
+    api.get(`/data-analysis/${id}/sheets/${encodeURIComponent(sheetName)}/data`, {
+      params: { page, page_size: pageSize },
+    }),
+  sheetStats: (id: number, sheetName: string) =>
+    api.get(`/data-analysis/${id}/sheets/${encodeURIComponent(sheetName)}/stats`),
+  compare: (data: { dataset_ids: number[]; sheet_name?: string; columns?: string[] }) =>
+    api.post('/data-analysis/compare', data),
+  delete: (id: number) => api.delete(`/data-analysis/${id}`),
+  query: (id: number, data: { sheet_name: string; sql?: string; question?: string; model?: string; row_limit?: number }) =>
+    api.post(`/data-analysis/${id}/query`, data),
+  execute: (id: number, data: { sheet_name: string; instruction?: string; code?: string; model?: string }) =>
+    api.post(`/data-analysis/${id}/execute`, data),
+}
+
+export const streamDataAnalysis = (
+  datasetId: number,
+  payload: { sheet_name: string; question?: string; context?: string; model?: string },
+  onToken: (token: string) => void,
+  onDone: () => void,
+  onError: (err: string) => void
+): AbortController => {
+  const token = useAuthStore.getState().accessToken
+  const baseUrl = import.meta.env.VITE_API_URL || ''
+  const ctrl = new AbortController()
+
+  ;(async () => {
+    let response: Response
+    try {
+      response = await fetch(`${baseUrl}/data-analysis/${datasetId}/analyze`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify(payload),
+        signal: ctrl.signal,
+      })
+    } catch (err: any) {
+      if (err.name !== 'AbortError' && !ctrl.signal.aborted) onError('Connection failed')
+      return
+    }
+    if (!response.ok || !response.body) { onError(`Request failed (${response.status})`); return }
+
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    let doneFired = false
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        const lines = buffer.split('\n')
+        buffer = lines.pop() ?? ''
+        for (const line of lines) {
+          if (!line.startsWith('data: ')) continue
+          try {
+            const d = JSON.parse(line.slice(6))
+            if (d.type === 'token') onToken(d.content)
+            else if (d.type === 'done') { doneFired = true; onDone() }
+            else if (d.type === 'error') onError(d.content)
+          } catch { /* ignore */ }
+        }
+      }
+      if (!doneFired) onDone()
+    } catch (err: any) {
+      if (err.name !== 'AbortError' && !ctrl.signal.aborted && !doneFired)
+        onError('Stream interrupted')
+    }
+  })()
+
+  return ctrl
+}
+
 
 // Streaming chat
 export const streamChat = (

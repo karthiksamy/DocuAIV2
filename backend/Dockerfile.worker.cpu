@@ -101,6 +101,8 @@ fi\n\
 ' > /entrypoint.sh && chmod +x /entrypoint.sh
 
 ENV HF_HOME=/app/models/huggingface
+# Force matplotlib Agg backend on headless servers (no display attached).
+ENV MPLBACKEND=Agg
 
 ENTRYPOINT ["/entrypoint.sh"]
 CMD ["celery", "-A", "app.worker", "worker", "--loglevel=info", "--concurrency=1", "--pool=solo"]

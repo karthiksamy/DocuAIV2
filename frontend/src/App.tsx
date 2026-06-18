@@ -35,6 +35,7 @@ import KnowledgeBasePage from './pages/KnowledgeBasePage'
 import MailMergePage from './pages/MailMergePage'
 import ComparePage from './pages/ComparePage'
 import NotificationsPage from './pages/NotificationsPage'
+import DataAnalysisPage from './pages/DataAnalysisPage'
 import AppLayout from './components/layout/AppLayout'
 import SessionTimeoutManager from './components/SessionTimeoutManager'
 
@@ -135,6 +136,7 @@ export default function App() {
           <Route path="notifications" element={<NotificationsPage />} />
           <Route path="knowledge-base" element={<KnowledgeBasePage />} />
           <Route path="mail-merge" element={<FeatureRoute settingKey="letter_assist"><MailMergePage /></FeatureRoute>} />
+          <Route path="data-analysis" element={<DataAnalysisPage />} />
           <Route path="analytics" element={<AdminRoute><AnalyticsPage /></AdminRoute>} />
           <Route path="audit-log" element={<AdminOnlyRoute><AuditLogPage /></AdminOnlyRoute>} />
           <Route path="models" element={<AdminOnlyRoute><ModelsPage /></AdminOnlyRoute>} />

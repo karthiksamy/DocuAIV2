@@ -91,6 +91,12 @@ reportlab==4.2.5
 # pytesseract is the local fallback in extractor.py for the CPU backend.
 pytesseract
 
+# ── Data analysis (Excel / CSV) ───────────────────────────────────────────────
+pandas>=2.0.0
+numpy>=2.0.0
+duckdb>=1.1.0
+matplotlib>=3.8.0
+
 # ── Utilities ─────────────────────────────────────────────────────────────────
 python-dotenv==1.0.1
 structlog==24.4.0
