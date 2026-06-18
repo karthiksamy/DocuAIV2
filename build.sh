@@ -39,29 +39,10 @@ export DOCKER_BUILDKIT=1
 export COMPOSE_DOCKER_CLI_BUILD=1
 export BUILDKIT_PROGRESS=plain
 
-# ── BuildKit layer cache (local directory, co-located with Docker data root) ──
-# Using type=local avoids BuildKit's registry-pull behaviour for --cache-from.
-# The cache lives inside Docker's data-root so it stays on the chosen drive.
-BUILDCACHE=""
-
-_buildcache_dir() {
-    local data_root
-    data_root=$(docker info 2>/dev/null | awk -F': ' '/Docker Root Dir/{print $2}')
-    if [[ -n "$data_root" ]]; then
-        echo "${data_root}/docuai-buildcache"
-    else
-        echo "${HOME}/.cache/docuai-buildcache"
-    fi
-}
-
-_init_buildcache() {
-    BUILDCACHE=$(_buildcache_dir)
-    # The data-root is owned by root (dockerd runs as root), so use sudo.
-    # chmod 777 lets the daemon (root) write and the user read cache output.
-    sudo mkdir -p         "${BUILDCACHE}/backend"         "${BUILDCACHE}/worker"         "${BUILDCACHE}/worker-base"         "${BUILDCACHE}/frontend"
-    sudo chmod -R 777 "${BUILDCACHE}"
-    echo "  [cache] BuildKit layer cache: ${BUILDCACHE}"
-}
+# BuildKit layer caching is handled automatically by the daemon's internal
+# cache (stored in its data-root on the user's chosen drive).
+# Pip/apt caching is handled by --mount=type=cache in the Dockerfiles.
+# No external cache directory is needed.
 
 # Set by check_requirements(); all build functions read this flag.
 GPU_AVAILABLE=0
@@ -466,12 +447,9 @@ build_base() {
     echo "  DO NOT run this for normal app / requirements changes."
     echo "  Optional: set HF_TOKEN env var to download gated HuggingFace models"
     echo "──────────────────────────────────────────────────────────────────────"
-    _init_buildcache
     docker build \
         -f backend/Dockerfile.gpu.base \
         -t docuai-worker-base:latest \
-        --cache-from "type=local,src=${BUILDCACHE}/worker-base" \
-        --cache-to   "type=local,dest=${BUILDCACHE}/worker-base,mode=max" \
         ${HF_TOKEN:+--build-arg HF_TOKEN=$HF_TOKEN} \
         backend/ || exit 1
     echo "Base image built: docuai-worker-base:latest"
@@ -481,23 +459,17 @@ build_base() {
 build_services() {
     if [[ $GPU_AVAILABLE -eq 1 ]]; then
         echo "[1/3] Building GPU-enabled backend image (Dockerfile.cpu + USE_GPU=1 → CUDA torch for reranker)..."
-        _init_buildcache
         docker build \
             -f backend/Dockerfile.cpu \
             --build-arg USE_GPU=1 \
             -t docuai-backend:latest \
-            --cache-from "type=local,src=${BUILDCACHE}/backend" \
-            --cache-to   "type=local,dest=${BUILDCACHE}/backend,mode=max" \
             backend/ || exit 1
     else
         echo "[1/3] Building CPU backend image (Dockerfile.cpu + USE_GPU=0)..."
-        _init_buildcache
         docker build \
             -f backend/Dockerfile.cpu \
             --build-arg USE_GPU=0 \
             -t docuai-backend:latest \
-            --cache-from "type=local,src=${BUILDCACHE}/backend" \
-            --cache-to   "type=local,dest=${BUILDCACHE}/backend,mode=max" \
             backend/ || exit 1
     fi
 
@@ -508,8 +480,6 @@ build_services() {
         docker build \
             -f backend/Dockerfile.gpu \
             -t docuai-worker:latest \
-            --cache-from "type=local,src=${BUILDCACHE}/worker" \
-            --cache-to   "type=local,dest=${BUILDCACHE}/worker,mode=max" \
             backend/ || exit 1
     else
         echo "[2/3] Building CPU worker image (no GPU — using Dockerfile.worker.cpu)..."
@@ -519,8 +489,6 @@ build_services() {
         docker build \
             -f backend/Dockerfile.worker.cpu \
             -t docuai-worker:latest \
-            --cache-from "type=local,src=${BUILDCACHE}/worker" \
-            --cache-to   "type=local,dest=${BUILDCACHE}/worker,mode=max" \
             backend/ || exit 1
     fi
 
@@ -528,8 +496,6 @@ build_services() {
     docker build \
         -f frontend/Dockerfile \
         -t docuai-frontend:latest \
-        --cache-from "type=local,src=${BUILDCACHE}/frontend" \
-        --cache-to   "type=local,dest=${BUILDCACHE}/frontend,mode=max" \
         frontend/ || exit 1
     # nginx uses image: nginx:alpine (no build step needed)
 }
