@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback, useEffect } from 'react'
+import { useState, useRef, useCallback, useEffect, useMemo } from 'react'
 import { useQuery, useMutation, useQueryClient } from 'react-query'
 import {
   UploadCloud, FileSpreadsheet, Trash2, Brain, Search,
@@ -7,6 +7,7 @@ import {
   Table, BarChart2, Terminal, Database, LineChart as LineChartIcon,
   Play, Sparkles, Copy, ChevronDown, Download, GitMerge, ShieldCheck,
   Plus, CheckSquare, RefreshCw, Percent,
+  PieChart as PieChartIcon, Crosshair,
 } from 'lucide-react'
 import { useDropzone } from 'react-dropzone'
 import ReactMarkdown from 'react-markdown'
@@ -17,7 +18,7 @@ import { format } from 'date-fns'
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip,
   ResponsiveContainer, PieChart, Pie, Cell, Legend,
-  LineChart, Line,
+  LineChart, Line, ScatterChart, Scatter as RScatter, ZAxis,
 } from 'recharts'
 import { dataAnalysisApi, streamDataAnalysis } from '../services/api'
 import { divisionsApi } from '../services/api'
@@ -147,9 +148,278 @@ function ColStatCard({ header, stats }: { header: ColHeader; stats: ColStats }) 
   )
 }
 
+// ── Chart Builder ─────────────────────────────────────────────────────────────
+
+type ChartType = 'bar' | 'line' | 'pie' | 'scatter'
+
+function ChartBuilder({ sheetStats, rows }: {
+  sheetStats: SheetStats
+  rows: Record<string, any>[]
+}) {
+  const [chartType, setChartType] = useState<ChartType>('bar')
+  const [xField, setXField]       = useState('')
+  const [yFields, setYFields]     = useState<string[]>([])
+  const [aggregation, setAggregation] = useState<'sum' | 'mean' | 'count'>('sum')
+
+  const numericCols = sheetStats.headers.filter(h => ['integer', 'decimal', 'numeric'].includes(h.dtype))
+  const allCols = sheetStats.headers
+
+  useEffect(() => { setXField(''); setYFields([]) }, [chartType])
+
+  const toggleY = (col: string) =>
+    setYFields(prev => prev.includes(col) ? prev.filter(c => c !== col) : [...prev, col].slice(0, 4))
+
+  const chartData = useMemo(() => {
+    if (!rows.length || !xField) return []
+
+    if (chartType === 'scatter') {
+      if (!yFields[0]) return []
+      return rows
+        .map(r => ({ x: Number(r[xField]) || 0, y: Number(r[yFields[0]]) || 0 }))
+        .filter(p => isFinite(p.x) && isFinite(p.y))
+        .slice(0, 500)
+    }
+
+    if (chartType === 'pie') {
+      const grouped: Record<string, number[]> = {}
+      rows.forEach(r => {
+        const key = String(r[xField] ?? '(blank)').slice(0, 40)
+        if (!grouped[key]) grouped[key] = []
+        if (yFields[0]) {
+          const v = Number(r[yFields[0]])
+          if (isFinite(v)) grouped[key].push(v)
+        } else grouped[key].push(1)
+      })
+      return Object.entries(grouped)
+        .map(([name, vals]) => ({
+          name,
+          value:
+            aggregation === 'count' || !yFields[0] ? vals.length
+            : aggregation === 'mean'
+              ? Math.round((vals.reduce((a, b) => a + b, 0) / Math.max(vals.length, 1)) * 100) / 100
+              : Math.round(vals.reduce((a, b) => a + b, 0) * 100) / 100,
+        }))
+        .sort((a, b) => b.value - a.value)
+        .slice(0, 10)
+    }
+
+    // Bar or Line — group by xField, aggregate yFields
+    if (yFields.length === 0) return []
+    const grouped: Record<string, Record<string, number[]>> = {}
+    rows.forEach(r => {
+      const key = String(r[xField] ?? '(blank)').slice(0, 30)
+      if (!grouped[key]) grouped[key] = {}
+      yFields.forEach(yf => {
+        if (!grouped[key][yf]) grouped[key][yf] = []
+        const v = Number(r[yf])
+        if (isFinite(v)) grouped[key][yf].push(v)
+      })
+    })
+    return Object.entries(grouped)
+      .map(([name, yMap]) => {
+        const pt: Record<string, any> = { name }
+        yFields.forEach(yf => {
+          const vals = yMap[yf] || []
+          pt[yf] =
+            vals.length === 0 ? null
+            : aggregation === 'count' ? vals.length
+            : aggregation === 'mean'
+              ? Math.round((vals.reduce((a, b) => a + b, 0) / vals.length) * 100) / 100
+              : Math.round(vals.reduce((a, b) => a + b, 0) * 100) / 100
+        })
+        return pt
+      })
+      .sort((a, b) => yFields[0] ? (b[yFields[0]] ?? 0) - (a[yFields[0]] ?? 0) : 0)
+      .slice(0, 30)
+  }, [rows, chartType, xField, yFields, aggregation])
+
+  const tooltipStyle = { fontSize: 11, background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', color: 'var(--text-primary)' }
+  const axisStyle = { fontSize: 10, fill: 'var(--text-muted)' }
+  const canRender = chartData.length > 0
+
+  return (
+    <div className="rounded-xl border p-4 space-y-4" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+      {/* Header + chart type selector */}
+      <div className="flex items-center justify-between flex-wrap gap-3">
+        <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>Custom Chart Builder</p>
+        <div className="flex gap-1 rounded-xl border p-0.5" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-base)' }}>
+          {([
+            { type: 'bar'     as ChartType, icon: BarChart2,      label: 'Bar'     },
+            { type: 'line'    as ChartType, icon: LineChartIcon,   label: 'Line'    },
+            { type: 'pie'     as ChartType, icon: PieChartIcon,    label: 'Pie'     },
+            { type: 'scatter' as ChartType, icon: Crosshair,       label: 'Scatter' },
+          ]).map(({ type, icon: Icon, label }) => (
+            <button key={type} onClick={() => setChartType(type)}
+              className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium transition-all"
+              style={chartType === type
+                ? { background: 'var(--accent)', color: 'white' }
+                : { color: 'var(--text-secondary)' }}>
+              <Icon size={12} /> {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Field selectors */}
+      <div className="flex flex-wrap gap-4">
+        {/* X / Category field */}
+        <div className="flex flex-col gap-1">
+          <label className="text-[11px] font-medium uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>
+            {chartType === 'pie' ? 'Category' : chartType === 'scatter' ? 'X Axis (numeric)' : 'X Axis (group by)'}
+          </label>
+          <select value={xField} onChange={e => setXField(e.target.value)}
+            className="text-xs rounded-lg border px-2 py-1.5 outline-none min-w-44"
+            style={{ background: 'var(--bg-base)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}>
+            <option value="">— select field —</option>
+            {(chartType === 'scatter' ? numericCols : allCols).map(h => (
+              <option key={h.name} value={h.name}>{h.name}</option>
+            ))}
+          </select>
+        </div>
+
+        {/* Y field(s) */}
+        <div className="flex flex-col gap-1 flex-1 min-w-0">
+          <label className="text-[11px] font-medium uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>
+            {chartType === 'scatter' ? 'Y Axis (numeric)'
+              : chartType === 'pie' ? 'Value (optional — defaults to count)'
+              : 'Y Axis — values (select up to 4)'}
+          </label>
+          {(chartType === 'scatter' || chartType === 'pie') ? (
+            <select value={yFields[0] ?? ''} onChange={e => setYFields(e.target.value ? [e.target.value] : [])}
+              className="text-xs rounded-lg border px-2 py-1.5 outline-none min-w-44"
+              style={{ background: 'var(--bg-base)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}>
+              <option value="">{chartType === 'pie' ? '— count rows —' : '— select field —'}</option>
+              {numericCols.map(h => <option key={h.name} value={h.name}>{h.name}</option>)}
+            </select>
+          ) : (
+            <div className="flex flex-wrap gap-1.5">
+              {numericCols.length === 0
+                ? <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>No numeric columns detected</span>
+                : numericCols.map(h => (
+                  <button key={h.name} onClick={() => toggleY(h.name)}
+                    className="px-2.5 py-1 rounded-lg text-[11px] border transition-all"
+                    style={yFields.includes(h.name)
+                      ? { background: 'var(--accent)', color: 'white', borderColor: 'var(--accent)' }
+                      : { borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)', background: 'var(--bg-base)' }}>
+                    {h.name.length > 24 ? h.name.slice(0, 24) + '…' : h.name}
+                  </button>
+                ))
+              }
+            </div>
+          )}
+        </div>
+
+        {/* Aggregation (not for scatter) */}
+        {chartType !== 'scatter' && (
+          <div className="flex flex-col gap-1">
+            <label className="text-[11px] font-medium uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>Aggregation</label>
+            <select value={aggregation} onChange={e => setAggregation(e.target.value as any)}
+              className="text-xs rounded-lg border px-2 py-1.5 outline-none"
+              style={{ background: 'var(--bg-base)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}>
+              <option value="sum">Sum</option>
+              <option value="mean">Mean (Average)</option>
+              <option value="count">Count</option>
+            </select>
+          </div>
+        )}
+      </div>
+
+      <div style={{ borderTop: '1px solid var(--border-subtle)' }} />
+
+      {/* Rendered chart */}
+      {!xField ? (
+        <div className="flex flex-col items-center justify-center py-10 gap-2" style={{ color: 'var(--text-muted)' }}>
+          <BarChart2 size={28} className="opacity-25" />
+          <p className="text-xs">Select the X-axis field above to build a chart</p>
+        </div>
+      ) : !canRender ? (
+        <div className="text-center py-10 text-xs" style={{ color: 'var(--text-muted)' }}>
+          {chartType !== 'pie' && chartType !== 'scatter' && yFields.length === 0
+            ? 'Select at least one Y-axis value field'
+            : chartType === 'scatter' && !yFields[0]
+              ? 'Select a Y-axis field'
+              : rows.length === 0 ? 'Loading row data…' : 'No plottable data found'}
+        </div>
+      ) : chartType === 'bar' ? (
+        <ResponsiveContainer width="100%" height={260}>
+          <BarChart data={chartData} margin={{ top: 4, right: 10, left: -8, bottom: 52 }}>
+            <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" vertical={false} />
+            <XAxis dataKey="name" tick={axisStyle} angle={-35} textAnchor="end" interval={0} tickLine={false} />
+            <YAxis tick={axisStyle} tickLine={false} axisLine={false} />
+            <Tooltip contentStyle={tooltipStyle} />
+            {yFields.length > 1 && <Legend wrapperStyle={{ fontSize: 11, paddingTop: 8 }} />}
+            {yFields.map((yf, i) => (
+              <Bar key={yf} dataKey={yf} fill={CHART_COLORS[i % CHART_COLORS.length]} radius={[3, 3, 0, 0]} maxBarSize={52} />
+            ))}
+          </BarChart>
+        </ResponsiveContainer>
+      ) : chartType === 'line' ? (
+        <ResponsiveContainer width="100%" height={260}>
+          <LineChart data={chartData} margin={{ top: 4, right: 10, left: -8, bottom: 52 }}>
+            <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" vertical={false} />
+            <XAxis dataKey="name" tick={axisStyle} angle={-35} textAnchor="end" interval={0} tickLine={false} />
+            <YAxis tick={axisStyle} tickLine={false} axisLine={false} />
+            <Tooltip contentStyle={tooltipStyle} />
+            {yFields.length > 1 && <Legend wrapperStyle={{ fontSize: 11, paddingTop: 8 }} />}
+            {yFields.map((yf, i) => (
+              <Line key={yf} type="monotone" dataKey={yf}
+                stroke={CHART_COLORS[i % CHART_COLORS.length]}
+                dot={chartData.length <= 20} strokeWidth={2} />
+            ))}
+          </LineChart>
+        </ResponsiveContainer>
+      ) : chartType === 'pie' ? (
+        <div className="flex gap-6 items-center flex-wrap justify-center py-2">
+          <PieChart width={220} height={200}>
+            <Pie data={chartData} cx={105} cy={90} innerRadius={45} outerRadius={80}
+              dataKey="value" paddingAngle={2}>
+              {chartData.map((_, i) => <Cell key={i} fill={CHART_COLORS[i % CHART_COLORS.length]} />)}
+            </Pie>
+            <Tooltip contentStyle={tooltipStyle} />
+          </PieChart>
+          <div className="space-y-1.5 max-h-48 overflow-auto">
+            {chartData.map((d, i) => (
+              <div key={i} className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-secondary)' }}>
+                <div className="w-3 h-3 rounded-sm flex-shrink-0" style={{ background: CHART_COLORS[i % CHART_COLORS.length] }} />
+                <span className="truncate max-w-[160px]">{d.name}</span>
+                <span className="font-semibold tabular-nums ml-auto pl-3" style={{ color: 'var(--text-primary)' }}>
+                  {typeof d.value === 'number' ? d.value.toLocaleString() : d.value}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : chartType === 'scatter' ? (
+        <ResponsiveContainer width="100%" height={280}>
+          <ScatterChart margin={{ top: 4, right: 10, left: -8, bottom: 24 }}>
+            <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" />
+            <XAxis type="number" dataKey="x" name={xField} tick={axisStyle} tickLine={false}
+              label={{ value: xField.slice(0, 28), position: 'insideBottom', offset: -12, style: { fontSize: 10, fill: 'var(--text-muted)' } }} />
+            <YAxis type="number" dataKey="y" name={yFields[0] ?? 'y'} tick={axisStyle} tickLine={false} axisLine={false}
+              label={{ value: (yFields[0] ?? '').slice(0, 28), angle: -90, position: 'insideLeft', style: { fontSize: 10, fill: 'var(--text-muted)' } }} />
+            <ZAxis range={[25, 25]} />
+            <Tooltip cursor={{ strokeDasharray: '3 3' }} contentStyle={tooltipStyle}
+              formatter={(val: any, name: string) => [val, name === 'x' ? xField : (yFields[0] ?? 'y')]} />
+            <RScatter data={chartData} fill={CHART_COLORS[0]} fillOpacity={0.65} />
+          </ScatterChart>
+        </ResponsiveContainer>
+      ) : null}
+
+      {canRender && (
+        <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+          Based on {rows.length.toLocaleString()} preview rows
+          {chartType !== 'scatter' && chartData.length < rows.length
+            ? ` · grouped into ${chartData.length} categories`
+            : ''}
+        </p>
+      )}
+    </div>
+  )
+}
+
 // ── Charts tab ────────────────────────────────────────────────────────────────
 
-function ChartsTab({ sheetStats }: { sheetStats: SheetStats }) {
+function ChartsTab({ sheetStats, rows }: { sheetStats: SheetStats; rows: Record<string, any>[] }) {
   const numericCols = sheetStats.headers.filter(h =>
     ['integer', 'decimal', 'numeric'].includes(h.dtype)
   )
@@ -181,6 +451,8 @@ function ChartsTab({ sheetStats }: { sheetStats: SheetStats }) {
 
   return (
     <div className="space-y-6">
+      <ChartBuilder sheetStats={sheetStats} rows={rows} />
+
       {/* Data completeness */}
       <div className="rounded-xl border p-4" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
         <h3 className="text-sm font-semibold mb-3" style={{ color: 'var(--text-primary)' }}>
@@ -682,64 +954,261 @@ function DataTable({ data, headers }: { data: Record<string, any>[]; headers: Co
 // ── AI Insights panel ─────────────────────────────────────────────────────────
 
 function AIPanel({ datasetId, sheetName }: { datasetId: number; sheetName: string }) {
-  const [question, setQuestion] = useState('')
-  const [markdown, setMarkdown] = useState('')
-  const [running, setRunning] = useState(false)
-  const ctrlRef = useRef<AbortController | null>(null)
+  const [question, setQuestion]       = useState('')
+  const [lastQuestion, setLastQuestion] = useState('')
+  const [markdown, setMarkdown]       = useState('')
+  const [running, setRunning]         = useState(false)
+  const [copied, setCopied]           = useState(false)
+  const [elapsedMs, setElapsedMs]     = useState(0)
+  const ctrlRef  = useRef<AbortController | null>(null)
+  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const startRef = useRef(0)
 
   const run = (q?: string) => {
     if (running) { ctrlRef.current?.abort(); return }
-    setMarkdown(''); setRunning(true)
+    const asked = q ?? question
+    setLastQuestion(asked); setMarkdown(''); setRunning(true); setElapsedMs(0)
+    startRef.current = Date.now()
+    timerRef.current = setInterval(() => setElapsedMs(Date.now() - startRef.current), 100)
     ctrlRef.current = streamDataAnalysis(
-      datasetId, { sheet_name: sheetName, question: q || question || undefined },
+      datasetId, { sheet_name: sheetName, question: asked || undefined },
       token => setMarkdown(m => m + token),
-      () => setRunning(false),
-      err => { setRunning(false); toast.error(err) }
+      () => { setRunning(false); if (timerRef.current) clearInterval(timerRef.current) },
+      err  => { setRunning(false); if (timerRef.current) clearInterval(timerRef.current); toast.error(err) }
     )
   }
 
-  useEffect(() => () => { ctrlRef.current?.abort() }, [])
-  useEffect(() => { setMarkdown('') }, [sheetName, datasetId])
+  const copyResponse = () => {
+    navigator.clipboard.writeText(markdown)
+    setCopied(true); setTimeout(() => setCopied(false), 2000)
+  }
+
+  useEffect(() => () => { ctrlRef.current?.abort(); if (timerRef.current) clearInterval(timerRef.current) }, [])
+  useEffect(() => { setMarkdown(''); setLastQuestion('') }, [sheetName, datasetId])
+
+  const QUICK_PROMPTS = [
+    { label: 'Executive summary',    q: 'Give an executive summary of this data' },
+    { label: 'Field office rankings', q: 'Rank all field offices by their key metrics' },
+    { label: 'Data quality',         q: 'Assess the data quality — missing values, anomalies, inconsistencies' },
+    { label: 'Trends & patterns',    q: 'Identify key trends and patterns in this data' },
+    { label: 'Anomalies',            q: 'Highlight any anomalies or outliers that need attention' },
+    { label: 'Recommendations',      q: 'What recommendations can you make based on this data?' },
+  ]
+
+  const wordCount = markdown.trim().split(/\s+/).filter(Boolean).length
 
   return (
-    <div className="space-y-3">
-      <div className="flex gap-2">
-        <input value={question} onChange={e => setQuestion(e.target.value)}
-          onKeyDown={e => e.key === 'Enter' && !running && run()}
-          placeholder="Ask about this data, or leave blank for full executive analysis…"
-          disabled={running}
-          className="flex-1 px-3 py-2 text-xs rounded-lg border outline-none"
-          style={{ background: 'var(--bg-base)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }} />
-        <button onClick={() => run()}
-          className="px-4 py-2 rounded-lg text-xs font-medium text-white flex items-center gap-1.5"
-          style={{ background: running ? '#ef4444' : 'var(--accent)' }}>
-          {running ? <><X size={13} />Stop</> : <><Brain size={13} />Analyse</>}
-        </button>
-      </div>
-      {!markdown && (
-        <div className="flex flex-wrap gap-2">
-          {['Executive summary', 'Field office rankings', 'Data quality issues', 'Trend analysis', 'Key anomalies'].map(q => (
-            <button key={q} onClick={() => { setQuestion(q); run(q) }}
-              className="px-2.5 py-1 rounded-full text-[11px] border transition-colors hover:border-[var(--accent)]"
-              style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)', background: 'var(--bg-surface)' }}>
-              {q}
+    <div className="flex flex-col gap-4 max-w-3xl mx-auto w-full">
+
+      {/* ── Input card ───────────────────────────────────────────────────── */}
+      <div className="rounded-2xl border p-4 space-y-3"
+        style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+        <div className="flex gap-2 items-end">
+          <textarea
+            value={question}
+            onChange={e => setQuestion(e.target.value)}
+            onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !running) { e.preventDefault(); run() } }}
+            placeholder="Ask anything about this data, or leave blank for a full executive analysis…"
+            disabled={running}
+            rows={2}
+            className="flex-1 px-3.5 py-2.5 text-sm rounded-xl border outline-none resize-none transition-all"
+            style={{
+              background: 'var(--bg-base)', borderColor: 'var(--border-subtle)',
+              color: 'var(--text-primary)', lineHeight: 1.6,
+            }}
+          />
+          <button
+            onClick={() => run()}
+            className="px-5 py-2.5 rounded-xl text-sm font-semibold text-white flex items-center gap-2 flex-shrink-0 transition-all"
+            style={{ background: running ? '#ef4444' : 'var(--accent)', boxShadow: running ? 'none' : '0 2px 8px var(--accent)40' }}>
+            {running ? <><X size={14} />Stop</> : <><Brain size={14} />Analyse</>}
+          </button>
+        </div>
+        {/* Quick prompts */}
+        <div className="flex flex-wrap gap-1.5">
+          {QUICK_PROMPTS.map(({ label, q }) => (
+            <button key={label} onClick={() => { setQuestion(q); run(q) }}
+              className="px-2.5 py-1 rounded-full text-xs border font-medium transition-all hover:border-[var(--accent)] hover:text-[var(--accent)] active:scale-95"
+              style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)', background: 'var(--bg-base)' }}>
+              {label}
             </button>
           ))}
         </div>
-      )}
+      </div>
+
+      {/* ── Response card ─────────────────────────────────────────────────── */}
       {(markdown || running) && (
-        <div className="rounded-xl border p-4 min-h-[120px]"
-          style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+        <div className="rounded-2xl overflow-hidden"
+          style={{ border: '1px solid var(--border-subtle)', boxShadow: '0 4px 24px rgba(0,0,0,0.15)' }}>
+
+          {/* Gradient header */}
+          <div className="px-5 py-3 flex items-center gap-3"
+            style={{ background: 'linear-gradient(135deg, var(--accent) 0%, #7c3aed 100%)' }}>
+            <div className="w-7 h-7 rounded-xl flex items-center justify-center flex-shrink-0 bg-white/20">
+              <Brain size={15} className="text-white" />
+            </div>
+            <div className="flex-1 min-w-0">
+              <p className="text-xs font-bold text-white">AI Analysis</p>
+              {lastQuestion && (
+                <p className="text-[11px] text-white/70 truncate">{lastQuestion}</p>
+              )}
+            </div>
+            {running && (
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] text-white/80 tabular-nums">{(elapsedMs / 1000).toFixed(1)}s</span>
+                <span className="flex gap-1">
+                  {[0, 150, 300].map(d => (
+                    <span key={d} className="w-1.5 h-1.5 rounded-full bg-white/80 animate-bounce"
+                      style={{ animationDelay: `${d}ms` }} />
+                  ))}
+                </span>
+              </div>
+            )}
+            {markdown && !running && (
+              <div className="flex items-center gap-2 ml-auto">
+                <span className="text-[11px] text-white/60 tabular-nums">
+                  {wordCount} words · {(elapsedMs / 1000).toFixed(1)}s
+                </span>
+                <button onClick={copyResponse}
+                  className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition-all active:scale-95"
+                  style={{ background: copied ? 'rgba(255,255,255,0.3)' : 'rgba(255,255,255,0.15)', color: 'white' }}>
+                  {copied ? <CheckCircle2 size={11} /> : <Copy size={11} />}
+                  {copied ? 'Copied!' : 'Copy'}
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Thinking state */}
           {running && !markdown && (
-            <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
-              <Loader2 size={14} className="animate-spin" /> Analysing…
+            <div className="px-6 py-8 flex flex-col items-center gap-3"
+              style={{ background: 'var(--bg-base)' }}>
+              <div className="relative w-10 h-10">
+                <div className="absolute inset-0 rounded-full animate-ping opacity-25"
+                  style={{ background: 'var(--accent)' }} />
+                <div className="relative w-10 h-10 rounded-full flex items-center justify-center"
+                  style={{ background: 'var(--accent)20' }}>
+                  <Brain size={18} style={{ color: 'var(--accent)' }} />
+                </div>
+              </div>
+              <div className="space-y-1 text-center">
+                <p className="text-sm font-medium" style={{ color: 'var(--text-primary)' }}>Analysing data…</p>
+                <p className="text-xs" style={{ color: 'var(--text-muted)' }}>Reading column statistics, patterns, and sample rows</p>
+              </div>
             </div>
           )}
-          <div className="prose prose-sm max-w-none text-xs leading-relaxed"
-            style={{ '--tw-prose-body': 'var(--text-primary)', '--tw-prose-headings': 'var(--text-primary)' } as any}>
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>{markdown}</ReactMarkdown>
-          </div>
-          {running && <span className="inline-block w-1.5 h-3.5 bg-current animate-pulse ml-0.5" />}
+
+          {/* Markdown body */}
+          {markdown && (
+            <div className="px-7 py-6" style={{ background: 'var(--bg-base)' }}>
+              <ReactMarkdown
+                remarkPlugins={[remarkGfm]}
+                components={{
+                  h1: ({ children }) => (
+                    <h1 className="text-xl font-bold mt-6 mb-3 pb-2 first:mt-0"
+                      style={{ color: 'var(--text-primary)', borderBottom: '2px solid var(--border-subtle)' }}>
+                      {children}
+                    </h1>
+                  ),
+                  h2: ({ children }) => (
+                    <h2 className="text-base font-bold mt-6 mb-2 first:mt-0 flex items-center gap-2"
+                      style={{ color: 'var(--text-primary)' }}>
+                      <span className="w-1 h-4 rounded-full flex-shrink-0" style={{ background: 'var(--accent)' }} />
+                      {children}
+                    </h2>
+                  ),
+                  h3: ({ children }) => (
+                    <h3 className="text-sm font-semibold mt-4 mb-2 first:mt-0"
+                      style={{ color: 'var(--accent)' }}>
+                      {children}
+                    </h3>
+                  ),
+                  p: ({ children }) => (
+                    <p className="text-sm leading-7 mb-3 last:mb-0"
+                      style={{ color: 'var(--text-secondary)' }}>
+                      {children}
+                    </p>
+                  ),
+                  ul: ({ children }) => (
+                    <ul className="text-sm mb-4 space-y-1.5 pl-0" style={{ color: 'var(--text-secondary)', listStyle: 'none' }}>
+                      {children}
+                    </ul>
+                  ),
+                  ol: ({ children }) => (
+                    <ol className="text-sm mb-4 space-y-1.5 pl-5 list-decimal" style={{ color: 'var(--text-secondary)' }}>
+                      {children}
+                    </ol>
+                  ),
+                  li: ({ children }) => (
+                    <li className="flex items-start gap-2 leading-6">
+                      <span className="mt-2 w-1.5 h-1.5 rounded-full flex-shrink-0" style={{ background: 'var(--accent)' }} />
+                      <span>{children}</span>
+                    </li>
+                  ),
+                  strong: ({ children }) => (
+                    <strong className="font-semibold" style={{ color: 'var(--text-primary)' }}>{children}</strong>
+                  ),
+                  em: ({ children }) => (
+                    <em className="italic not-italic px-1 py-0.5 rounded text-xs font-medium"
+                      style={{ background: 'var(--accent)15', color: 'var(--accent)' }}>
+                      {children}
+                    </em>
+                  ),
+                  code: ({ inline, children }: any) => inline
+                    ? <code className="px-1.5 py-0.5 rounded text-xs font-mono"
+                        style={{ background: 'var(--bg-surface)', color: '#7c6af5', border: '1px solid var(--border-subtle)' }}>
+                        {children}
+                      </code>
+                    : <code>{children}</code>,
+                  pre: ({ children }) => (
+                    <pre className="text-xs font-mono rounded-xl p-4 mb-4 overflow-auto leading-relaxed"
+                      style={{ background: '#0d1117', color: '#e6edf3', border: '1px solid rgba(255,255,255,0.08)' }}>
+                      {children}
+                    </pre>
+                  ),
+                  blockquote: ({ children }) => (
+                    <blockquote className="pl-4 my-4 rounded-r-xl py-3 text-sm"
+                      style={{ borderLeft: '3px solid var(--accent)', background: 'var(--accent)08', color: 'var(--text-secondary)' }}>
+                      {children}
+                    </blockquote>
+                  ),
+                  table: ({ children }) => (
+                    <div className="overflow-auto mb-4 rounded-xl border" style={{ borderColor: 'var(--border-subtle)' }}>
+                      <table className="w-full text-xs border-collapse">{children}</table>
+                    </div>
+                  ),
+                  thead: ({ children }) => (
+                    <thead style={{ background: 'var(--accent)15' }}>{children}</thead>
+                  ),
+                  th: ({ children }) => (
+                    <th className="px-4 py-2.5 text-left text-xs font-semibold border-b"
+                      style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}>
+                      {children}
+                    </th>
+                  ),
+                  td: ({ children }) => (
+                    <td className="px-4 py-2 text-xs border-b"
+                      style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}>
+                      {children}
+                    </td>
+                  ),
+                  hr: () => (
+                    <div className="my-5 flex items-center gap-3">
+                      <div className="flex-1 h-px" style={{ background: 'var(--border-subtle)' }} />
+                      <div className="w-1.5 h-1.5 rounded-full" style={{ background: 'var(--border-subtle)' }} />
+                      <div className="flex-1 h-px" style={{ background: 'var(--border-subtle)' }} />
+                    </div>
+                  ),
+                }}
+              >
+                {markdown}
+              </ReactMarkdown>
+              {running && (
+                <span className="inline-block w-2 h-4 rounded-sm align-middle ml-0.5 animate-pulse"
+                  style={{ background: 'var(--accent)' }} />
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -1341,7 +1810,7 @@ export default function DataAnalysisPage() {
   const { data: sheetData } = useQuery<SheetData>(
     ['da-sheetdata', activeDatasetId, activeSheet],
     () => dataAnalysisApi.sheetData(activeDatasetId!, activeSheet!).then(r => r.data),
-    { enabled: !!activeDatasetId && !!activeSheet && activeTab === 'data' }
+    { enabled: !!activeDatasetId && !!activeSheet && (activeTab === 'data' || activeTab === 'charts') }
   )
 
   const deleteMutation = useMutation({
@@ -1610,7 +2079,7 @@ export default function DataAnalysisPage() {
 
               ) : activeTab === 'charts' ? (
                 sheetStats
-                  ? <ChartsTab sheetStats={sheetStats} />
+                  ? <ChartsTab sheetStats={sheetStats} rows={sheetData?.rows ?? []} />
                   : <div className="flex justify-center py-16"><Loader2 size={22} className="animate-spin" style={{ color: 'var(--text-muted)' }} /></div>
 
               ) : activeTab === 'query' ? (
