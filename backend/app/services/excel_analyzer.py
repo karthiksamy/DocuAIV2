@@ -90,7 +90,15 @@ def _header_score(row: List[Any], total_cols: int) -> float:
     string_ratio = sum(1 for v in non_null if isinstance(v, str)) / n
     fill_ratio   = n / max(total_cols, 1)
     unique_ratio = len({str(v) for v in non_null}) / n
-    return string_ratio * 0.5 + fill_ratio * 0.3 + unique_ratio * 0.2
+
+    # Section title rows (e.g. "Residential" unmerged across all cols) have very
+    # low unique_ratio.  Penalise hard so they never outscore a real header row,
+    # even when the real header contains numeric values (years, codes, etc.).
+    if unique_ratio < 0.5 and n > 2:
+        return unique_ratio * 0.3
+
+    # Reduce string-ratio weight so numeric headers (years, codes) still rank well
+    return string_ratio * 0.4 + fill_ratio * 0.3 + unique_ratio * 0.3
 
 
 def _detect_header_row(rows: List[List[Any]]) -> int:
@@ -131,42 +139,94 @@ def _has_horizontal_repeats(row: List[Any]) -> bool:
     return False
 
 
+def _is_numbering_row(row: List[Any]) -> bool:
+    """True if this row is a sequential column-index row like 1, 2, 3 … 40.
+
+    Requires at least 10 sequential integers starting from 0 or 1 so that
+    small legitimate numeric headers (e.g. years "2020 2021 2022" or a
+    3-column table with headers "1 2 3") are never misidentified.
+    """
+    non_null = [v for v in row if v is not None]
+    if len(non_null) < 10:
+        return False
+    try:
+        nums = [int(float(v)) for v in non_null]
+        return nums[0] in (0, 1) and nums == list(range(nums[0], nums[0] + len(nums)))
+    except (ValueError, TypeError):
+        return False
+
+
 def _combine_headers(
     rows: List[List[Any]], header_idx: int
 ) -> Tuple[List[str], int]:
     """
     Returns (normalised_column_names, data_start_row_index).
-    Combines the detected header row with the next row when the pattern
-    indicates a two-level header.
+    Handles 2+ level compound headers and skips column-numbering rows.
+
+    Government Excel files like RTRM/DGDE often have:
+      Row A  — Main group headers (repeated values after unmerge)
+      Row B  — Sub-column names
+      Row C  — Another sub-level (e.g. "Yes/No", "If yes …")
+      Row D  — Sequential column numbers (1 2 3 4 …)  ← must be skipped
     """
-    top = rows[header_idx]
+    total_cols = max((len(r) for r in rows[:header_idx + 6]), default=1)
 
-    if header_idx + 1 < len(rows):
-        sub = rows[header_idx + 1]
-        non_null_sub = [v for v in sub if v is not None]
-        string_ratio_sub = (
-            sum(1 for v in non_null_sub if isinstance(v, str)) / len(non_null_sub)
-            if non_null_sub else 0
-        )
-        should_combine = (
-            _has_horizontal_repeats(top)
-            and string_ratio_sub >= 0.6
-            and len(non_null_sub) >= len(top) * 0.4
-        )
-        if should_combine:
-            combined: List[Any] = []
-            for t, s in zip(top, sub):
-                if t is None and s is None:
-                    combined.append(None)
-                elif t is None:
-                    combined.append(s)
-                elif s is None or str(s).strip() == str(t).strip():
-                    combined.append(t)
-                else:
-                    combined.append(f"{t} — {s}")
-            return _normalise_headers(combined), header_idx + 2
+    header_rows: List[List[Any]] = [rows[header_idx]]
+    next_idx = header_idx + 1
 
-    return _normalise_headers(top), header_idx + 1
+    while next_idx < len(rows) and len(header_rows) < 5:
+        candidate = rows[next_idx]
+        non_null  = [v for v in candidate if v is not None]
+
+        if not non_null:
+            break
+
+        # Always skip numbering rows; don't count them as a header level
+        if _is_numbering_row(candidate):
+            next_idx += 1
+            continue
+
+        string_ratio = sum(1 for v in non_null if isinstance(v, str)) / len(non_null)
+        score        = _header_score(candidate, total_cols)
+
+        # Stop when we hit what looks like actual data.
+        # Data rows have a mix of a label string + numeric values → string_ratio ≤ 0.4.
+        # True sub-header rows are mostly text (string_ratio > 0.5).
+        # Purely numeric sub-headers (years, codes) have score > 0.5 and unique_ratio ≈ 1.
+        if string_ratio < 0.5 and score < 0.5:
+            break
+
+        header_rows.append(candidate)
+        next_idx += 1
+
+    # Also skip a numbering row that directly precedes the data
+    if next_idx < len(rows) and _is_numbering_row(rows[next_idx]):
+        next_idx += 1
+
+    if len(header_rows) == 1:
+        return _normalise_headers(header_rows[0]), next_idx
+
+    # Combine all collected header rows column-by-column
+    n_cols = max(len(r) for r in header_rows)
+    padded = [list(r) + [None] * (n_cols - len(r)) for r in header_rows]
+
+    combined: List[Any] = []
+    for col_idx in range(n_cols):
+        parts: List[str] = []
+        for level in padded:
+            v = level[col_idx]
+            if v is None:
+                continue
+            sv = str(v).strip()
+            if sv in ('', 'None', 'nan'):
+                continue
+            # Skip duplicate adjacent parts (unmerge artefact)
+            if parts and parts[-1] == sv:
+                continue
+            parts.append(sv)
+        combined.append(' — '.join(parts) if parts else None)
+
+    return _normalise_headers(combined), next_idx
 
 
 def _normalise_headers(raw: List[Any]) -> List[str]:
