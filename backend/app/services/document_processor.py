@@ -186,8 +186,11 @@ def _classify_page(img) -> str:
 _MICROSERVICE_ENGINES = {"surya", "easyocr", "tesseract", "doctr", "docling"}
 
 
-async def _call_ocr_service(engine: str, img) -> str:
-    """Convert a PIL image to PNG bytes and call the named OCR microservice."""
+async def _call_ocr_service(engine: str, img, scores: Optional[list] = None) -> str:
+    """Convert a PIL image to PNG bytes and call the named OCR microservice.
+
+    scores: receives the page's average confidence (0-1) when the engine reports one.
+    """
     import io
     try:
         buf = io.BytesIO()
@@ -197,6 +200,10 @@ async def _call_ocr_service(engine: str, img) -> str:
             result = await ocr_client.extract_pdf(engine, img_bytes, "image.png")
             return result.get("markdown", "")
         result = await ocr_client.ocr_image(engine, img_bytes)
+        blocks = [b for b in result.get("blocks") or [] if b.get("confidence") is not None]
+        length = sum(len(b.get("text", "")) for b in blocks)
+        if scores is not None and length:
+            scores.append(sum(b["confidence"] * len(b.get("text", "")) for b in blocks) / length)
         return result.get("text", "")
     except Exception as e:
         logger.warning("OCR microservice call failed", engine=engine, error=str(e))
@@ -333,38 +340,172 @@ def _mistral_ocr_image(img) -> str:
         return ""
 
 
-async def _dispatch_ocr(img, engine: str) -> str:
+async def _dispatch_ocr(img, engine: str, scores: Optional[list] = None) -> str:
     """Route a single page image to the configured OCR engine."""
     if engine in _MICROSERVICE_ENGINES:
-        return await _call_ocr_service(engine, img)
+        return await _call_ocr_service(engine, img, scores)
     if engine == "qwen_vl":
         return _qwen_vl_ocr_image(img)
     if engine == "mistral":
         return _mistral_ocr_image(img)
     if engine in ("trocr", "got_ocr"):
         logger.warning("Engine has no microservice — falling back to surya", engine=engine)
-        return await _call_ocr_service("surya", img)
+        return await _call_ocr_service("surya", img, scores)
     logger.warning("Unknown OCR engine — falling back to surya", engine=engine)
-    return await _call_ocr_service("surya", img)
+    return await _call_ocr_service("surya", img, scores)
 
 
 # ── Docling + MinerU + Pandoc helpers ────────────────────────────────────────
 
-async def _docling_pdf(file_path: str) -> str:
-    """Extract text from a PDF using the Docling microservice.
+# PDFs are sent to Docling this many pages at a time, so a long register cannot
+# hit the request timeout and one bad page cannot lose the whole document.
+DOCLING_PART_PAGES = max(1, int(_os.getenv("DOCLING_PART_PAGES", "20")))
+# Optional cap: PDFs with more pages skip Docling. 0 = no limit.
+DOCLING_MAX_PAGES = int(_os.getenv("DOCLING_MAX_PAGES", "0"))
+
+
+# Straighten and clean old scans before OCR; 0 = send pages as they are.
+SCAN_CLEANUP = _os.getenv("SCAN_CLEANUP", "1") != "0"
+# Pages read with less confidence than this are listed for a person to check.
+LOW_OCR_CONFIDENCE = 0.8
+
+
+def _clean_page(img, page: int):
+    """The page image cleaned up, or None when it is fine as it is."""
+    if not SCAN_CLEANUP:
+        return None
+    try:
+        from app.services.scan_cleanup import clean_scan
+        cleaned, done = clean_scan(img)
+        if done:
+            logger.info("Scan cleaned", page=page, fixed=", ".join(done))
+        return cleaned
+    except Exception as e:
+        logger.warning("Scan cleanup failed, using the page as it is", page=page, error=repr(e))
+        return None
+
+
+def _images_to_pdf(images: list, dpi: int) -> bytes:
+    import io
+    out = io.BytesIO()
+    images[0].save(out, format="PDF", save_all=True, append_images=images[1:],
+                   resolution=dpi, quality=92)
+    return out.getvalue()
+
+
+def _pdf_part(file_path: str, first: int, last: int, whole: bool = False) -> bytes:
+    """Pages first..last (1-based, inclusive) as a PDF, with scanned pages cleaned up.
+
+    whole: these are all the pages, so the original file will do if nothing was cleaned.
+    """
+    import io
+    from pdf2image import convert_from_path
+    try:
+        from pypdf import PdfReader, PdfWriter
+        reader, writer = PdfReader(file_path), PdfWriter()
+        any_cleaned = False
+        for number in range(first, last + 1):
+            page = reader.pages[number - 1]
+            cleaned = None
+            if SCAN_CLEANUP and len((page.extract_text() or "").strip()) < 20:  # no text: a scan
+                # 300 dpi, less for very large sheets so they stay within memory
+                inches = max(float(page.mediabox.width), float(page.mediabox.height)) / 72
+                dpi = int(min(300, max(100, 5000 / max(inches, 1))))
+                img = convert_from_path(file_path, dpi=dpi, first_page=number, last_page=number)[0]
+                cleaned = _clean_page(img, number)
+            if cleaned is None:
+                writer.add_page(page)
+            else:
+                writer.add_page(PdfReader(io.BytesIO(_images_to_pdf([cleaned], dpi))).pages[0])
+                any_cleaned = True
+        if whole and not any_cleaned:
+            return Path(file_path).read_bytes()
+        out = io.BytesIO()
+        writer.write(out)
+        return out.getvalue()
+    except Exception as e:
+        # Damaged or encrypted (often old) PDFs: poppler can usually still draw them
+        logger.warning("Could not split PDF, sending page images instead",
+                       pages=f"{first}-{last}", error=repr(e))
+        images = [
+            _clean_page(img, number) or img.convert("RGB")
+            for number, img in enumerate(
+                convert_from_path(file_path, dpi=200, first_page=first, last_page=last), first)
+        ]
+        return _images_to_pdf(images, 200)
+
+
+async def _docling_extract(pdf_bytes: bytes, name: str) -> Tuple[str, list]:
+    """(markdown, OCR confidence per page); "" when it found pictures only. Raises on failure."""
+    result = await ocr_client.extract_pdf("docling", pdf_bytes, name)
+    text = result.get("markdown", "") or result.get("text", "")
+    if not text.replace("<!-- image -->", "").strip():
+        return "", []
+    return text, result.get("page_scores") or []
+
+
+async def _wait_for_docling(seconds: int = 90) -> bool:
+    """Give a crashed Docling container time to restart."""
+    for _ in range(seconds // 5):
+        if await ocr_client.health_check("docling"):
+            return True
+        await asyncio.sleep(5)
+    return False
+
+
+async def _docling_pdf(file_path: str, page_count: int, engine: str,
+                       unclear: Optional[set] = None) -> str:
+    """Extract a PDF with the Docling microservice, DOCLING_PART_PAGES at a time.
 
     Docling handles both text-layer and scanned PDFs with full layout awareness:
     reading order, tables, figures, headers, and footers are all preserved.
-    Returns markdown-formatted text or empty string if the service is unavailable.
+    Parts Docling cannot read go through per-page OCR instead.
+    Page numbers read with low confidence are added to unclear.
+    Returns markdown, or "" if Docling gave nothing for the whole file.
     """
-    try:
-        pdf_bytes = Path(file_path).read_bytes()
-        result = await ocr_client.extract_pdf("docling", pdf_bytes, Path(file_path).name)
-        return result.get("markdown", "") or result.get("text", "")
-    except Exception as e:
-        logger.warning("Docling service call failed",
-                       error=repr(e), exc_type=type(e).__name__)
+    import httpx
+
+    name = Path(file_path).name
+    size = DOCLING_PART_PAGES
+    parts = [(f, min(f + size - 1, page_count)) for f in range(1, page_count + 1, size)] or [(1, 0)]
+    texts: List[str] = []
+    worked = down = False
+
+    for number, (first, last) in enumerate(parts, 1):
+        if not Path(file_path).exists():
+            raise FileNotFoundError(file_path)  # deleted while it was being read
+        text, scores = "", []
+        if not down:
+            try:
+                data = (await asyncio.to_thread(_pdf_part, file_path, first, last, len(parts) == 1)
+                        if page_count else Path(file_path).read_bytes())
+                try:
+                    text, scores = await _docling_extract(data, name)
+                except (httpx.NetworkError, httpx.RemoteProtocolError, httpx.ConnectTimeout):
+                    if not worked:
+                        logger.warning("Docling service is not reachable")
+                        return ""
+                    down = not await _wait_for_docling()
+                    if not down:
+                        text, scores = await _docling_extract(data, name)
+            except Exception as e:
+                logger.warning("Docling could not read these pages",
+                               pages=f"{first}-{last}", error=repr(e))
+        worked = worked or bool(text)
+        texts.append(text)
+        if unclear is not None:
+            unclear.update(p for p, score in enumerate(scores, first)
+                           if score is not None and score < LOW_OCR_CONFIDENCE)
+        logger.info("Stage 1: Docling part done", part=f"{number}/{len(parts)}",
+                    pages=f"{first}-{last}", chars=len(text))
+
+    if not worked:
         return ""
+    for i, (first, last) in enumerate(parts):
+        if not texts[i]:
+            logger.info("Stage 1: OCR for pages Docling missed", pages=f"{first}-{last}")
+            texts[i] = await _ocr_pages(file_path, engine, first, last, unclear)
+    return "\n\n".join(t for t in texts if t.strip())
 
 
 async def _mineru_pdf(file_path: str) -> str:
@@ -393,7 +534,9 @@ async def _pandoc_md_to_plain(markdown_text: str) -> str:
 
 # ── Main Stage 1 entry point ──────────────────────────────────────────────────
 
-def _get_image_generator(file_path: str, dpi: int) -> Tuple[int, any]:
+def _get_image_generator(file_path: str, dpi: int, first: int = 1,
+                         last: Optional[int] = None) -> Tuple[int, any]:
+    """Page count and page images; first/last limit a PDF to those pages."""
     ext = Path(file_path).suffix.lower()
     if ext == ".pdf":
         from pdf2image import convert_from_path, pdfinfo_from_path
@@ -401,11 +544,11 @@ def _get_image_generator(file_path: str, dpi: int) -> Tuple[int, any]:
             info = pdfinfo_from_path(file_path)
             page_count = info["Pages"]
             def gen():
-                for i in range(1, page_count + 1):
+                for i in range(first, (last or page_count) + 1):
                     yield convert_from_path(file_path, dpi=dpi, first_page=i, last_page=i)[0]
             return page_count, gen()
         except Exception:
-            images = convert_from_path(file_path, dpi=dpi)
+            images = convert_from_path(file_path, dpi=dpi, first_page=first, last_page=last)
             return len(images), iter(images)
     else:
         from PIL import Image
@@ -416,7 +559,88 @@ def _get_image_generator(file_path: str, dpi: int) -> Tuple[int, any]:
             raise ValueError(f"Cannot open image file '{file_path}': {e}") from e
         return 1, iter([img])
 
-async def _ocr_with_kraken(file_path: str) -> Tuple[str, int]:
+async def _ocr_pages(file_path: str, engine: str, first: int = 1,
+                     last: Optional[int] = None, unclear: Optional[set] = None) -> str:
+    """OCR page by page with the selected engine; Surya, then Tesseract, as fallbacks.
+
+    Pages that could not be read, or only with low confidence, are added to unclear.
+    """
+    from app.services.scan_cleanup import has_ink
+    unclear = set() if unclear is None else unclear
+    page_count, images = _get_image_generator(file_path, 200, first, last)
+    page_texts: List[str] = []
+    page_engines: List[str] = []
+
+    for page_idx, img in enumerate(images, first - 1):
+        try:
+            img.load()  # verify the page image is decodable before OCR
+        except Exception as e:
+            logger.warning(
+                "Stage 1: skipping corrupt page",
+                page=page_idx + 1,
+                error=str(e),
+            )
+            page_texts.append("")
+            page_engines.append("skipped-corrupt")
+            unclear.add(page_idx + 1)
+            continue
+
+        img = await asyncio.to_thread(_clean_page, img, page_idx + 1) or img
+        scores: List[float] = []
+
+        page_type = _classify_page(img)
+        logger.info(
+            "Stage 1: page classified",
+            page=page_idx + 1,
+            total=page_count,
+            page_type=page_type,
+            engine=engine,
+        )
+
+        text = await _dispatch_ocr(img, engine, scores)
+        engine_used = engine
+
+        if not text.strip() and engine != "surya":
+            logger.warning(
+                "Stage 1: primary engine empty — Surya fallback",
+                page=page_idx + 1,
+                engine_attempted=engine,
+            )
+            text = await _call_ocr_service("surya", img, scores)
+            engine_used = engine + "+surya-fallback"
+
+        if not text.strip() and engine != "tesseract":
+            logger.warning(
+                "Stage 1: surya/primary empty — Tesseract fallback",
+                page=page_idx + 1,
+                engine_attempted=engine_used,
+            )
+            text = await _call_ocr_service("tesseract", img, scores)
+            engine_used = engine_used + "+tesseract-fallback"
+
+        page_texts.append(text)
+        page_engines.append(engine_used)
+        if (scores and scores[-1] < LOW_OCR_CONFIDENCE) if text.strip() else has_ink(img):
+            unclear.add(page_idx + 1)
+        logger.info(
+            "Stage 1: page done",
+            page=page_idx + 1,
+            engine=engine_used,
+            chars=len(text),
+        )
+
+    raw_text = "\n\n".join(page_texts)
+    engine_summary = ", ".join(f"p{i}:{e}" for i, e in enumerate(page_engines, first))
+    logger.info(
+        "Stage 1: all pages done",
+        pages=len(page_texts),
+        chars=len(raw_text),
+        engines=engine_summary,
+    )
+    return raw_text
+
+
+async def _ocr_with_kraken(file_path: str, unclear: Optional[set] = None) -> Tuple[str, int]:
     """
     Stage 1 — three-path pipeline:
 
@@ -434,6 +658,8 @@ async def _ocr_with_kraken(file_path: str) -> Tuple[str, int]:
 
     The OCR engine is read from the database at runtime so the admin can
     change it without restarting the worker.
+
+    unclear: receives the numbers of pages a person should check.
     """
     from app.core.runtime_config import runtime_cfg
 
@@ -443,26 +669,20 @@ async def _ocr_with_kraken(file_path: str) -> Tuple[str, int]:
     logger.info("Stage 1: starting", engine=engine, file=file_path)
 
     # ── Path A: Docling (PDFs — layout-aware, handles text-layer + scanned) ──
-    # Skip Docling for large PDFs: its internal OCR is thorough but slow on CPU
-    # (~5s/page). Above the threshold we fall straight to fast per-page OCR.
-    _DOCLING_MAX_PAGES = int(_os.getenv("DOCLING_MAX_PAGES", "80"))
-
+    # Long PDFs are processed in parts, see _docling_pdf.
     if ext == ".pdf":
         try:
             from pdf2image import pdfinfo_from_path as _pdfinfo
-            _quick_count = _pdfinfo(file_path)["Pages"]
+            page_count = _pdfinfo(file_path)["Pages"]
         except Exception:
-            _quick_count = 0
+            page_count = 0
 
-        if _quick_count <= _DOCLING_MAX_PAGES:
-            logger.info("Stage 1: trying Docling (layout-aware PDF extraction)", file=file_path)
-            docling_text = await _docling_pdf(file_path)
+        if not DOCLING_MAX_PAGES or page_count <= DOCLING_MAX_PAGES:
+            logger.info("Stage 1: trying Docling (layout-aware PDF extraction)",
+                        file=file_path, pages=page_count)
+            docling_text = await _docling_pdf(file_path, page_count, engine, unclear)
             if docling_text.strip():
-                try:
-                    from pdf2image import pdfinfo_from_path
-                    page_count = pdfinfo_from_path(file_path)["Pages"]
-                except Exception:
-                    page_count = max(1, docling_text.count("\f") + 1)
+                page_count = page_count or max(1, docling_text.count("\f") + 1)
                 logger.info(
                     "Stage 1: Docling succeeded",
                     chars=len(docling_text),
@@ -473,8 +693,8 @@ async def _ocr_with_kraken(file_path: str) -> Tuple[str, int]:
         else:
             logger.info(
                 "Stage 1: skipping Docling — PDF exceeds page limit",
-                pages=_quick_count,
-                limit=_DOCLING_MAX_PAGES,
+                pages=page_count,
+                limit=DOCLING_MAX_PAGES,
             )
 
         # ── Path B: MinerU txt-mode → Pandoc (text-layer PDFs fallback) ─────
@@ -497,71 +717,8 @@ async def _ocr_with_kraken(file_path: str) -> Tuple[str, int]:
         logger.info("Stage 1: MinerU also returned nothing — falling through to per-page OCR")
 
     # ── Path C: Per-page OCR (images + failed PDFs) ───────────────────────────
-    page_count, images = _get_image_generator(file_path, dpi=200)
-    page_texts: List[str] = []
-    page_engines: List[str] = []
-
-    for page_idx, img in enumerate(images):
-        try:
-            img.load()  # verify the page image is decodable before OCR
-        except Exception as e:
-            logger.warning(
-                "Stage 1: skipping corrupt page",
-                page=page_idx + 1,
-                error=str(e),
-            )
-            page_texts.append("")
-            page_engines.append("skipped-corrupt")
-            continue
-
-        page_type = _classify_page(img)
-        logger.info(
-            "Stage 1: page classified",
-            page=page_idx + 1,
-            total=page_count,
-            page_type=page_type,
-            engine=engine,
-        )
-
-        text = await _dispatch_ocr(img, engine)
-        engine_used = engine
-
-        if not text.strip() and engine != "surya":
-            logger.warning(
-                "Stage 1: primary engine empty — Surya fallback",
-                page=page_idx + 1,
-                engine_attempted=engine,
-            )
-            text = await _call_ocr_service("surya", img)
-            engine_used = engine + "+surya-fallback"
-
-        if not text.strip() and engine != "tesseract":
-            logger.warning(
-                "Stage 1: surya/primary empty — Tesseract fallback",
-                page=page_idx + 1,
-                engine_attempted=engine_used,
-            )
-            text = await _call_ocr_service("tesseract", img)
-            engine_used = engine_used + "+tesseract-fallback"
-
-        page_texts.append(text)
-        page_engines.append(engine_used)
-        logger.info(
-            "Stage 1: page done",
-            page=page_idx + 1,
-            engine=engine_used,
-            chars=len(text),
-        )
-
-    raw_text = "\n\n".join(page_texts)
-    engine_summary = ", ".join(f"p{i+1}:{e}" for i, e in enumerate(page_engines))
-    logger.info(
-        "Stage 1: all pages done",
-        pages=page_count,
-        chars=len(raw_text),
-        engines=engine_summary,
-    )
-    return raw_text, page_count
+    page_count, _ = _get_image_generator(file_path, dpi=200)
+    return await _ocr_pages(file_path, engine, unclear=unclear), page_count
 
 
 async def _ocr_with_paddle(file_path: str) -> Tuple[str, int]:

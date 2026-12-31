@@ -1,8 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
 import { useParams, useSearchParams, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from 'react-query'
-import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
 import {
   Send, Plus, MessageSquare, Trash2, Bot, User, FileText, Globe,
   Loader2, Copy, Zap, ChevronRight, Search, Layers, Tag, ChevronDown,
@@ -10,6 +8,7 @@ import {
   ThumbsUp, ThumbsDown, Download, Presentation, Table2, Files, FileDown
 } from 'lucide-react'
 import { chatApi, documentsApi, divisionsApi, streamChat } from '../services/api'
+import AnswerMarkdown from '../components/chat/AnswerMarkdown'
 import { useAuthStore } from '../store/authStore'
 import toast from 'react-hot-toast'
 import type { ChatMessage, ChatSession, Source, Division, DocumentCategory, DocumentSubCategory } from '../types'
@@ -101,59 +100,6 @@ function TypingIndicator() {
   )
 }
 
-// Render assistant content with inline citation markers [1], [2] highlighted
-// Parse citation markers from text and replace with clickable superscripts
-function renderWithCitations(
-  content: string,
-  sources: any[],
-  activeSrc: number | null,
-  onCitationClick: (idx: number) => void
-): React.ReactNode {
-  if (!sources || sources.length === 0) {
-    return <ReactMarkdown remarkPlugins={[remarkGfm]}>{content}</ReactMarkdown>
-  }
-  // Split on [N] markers
-  const parts = content.split(/(\[\d+\])/g)
-  const nodes: React.ReactNode[] = []
-  let textBuffer = ''
-
-  parts.forEach((part, i) => {
-    const match = part.match(/^\[(\d+)\]$/)
-    if (match) {
-      const idx = parseInt(match[1]) - 1
-      if (idx >= 0 && idx < sources.length) {
-        if (textBuffer) {
-          nodes.push(<ReactMarkdown key={`t${i}`} remarkPlugins={[remarkGfm]}>{textBuffer}</ReactMarkdown>)
-          textBuffer = ''
-        }
-        nodes.push(
-          <button
-            key={`c${i}`}
-            onClick={() => onCitationClick(idx)}
-            className="inline-flex items-center justify-center text-[10px] font-bold rounded-full mx-0.5 transition-all"
-            style={{
-              minWidth: '16px', height: '16px', padding: '0 3px',
-              background: activeSrc === idx ? 'var(--accent)' : 'var(--accent)25',
-              color: activeSrc === idx ? 'white' : 'var(--accent)',
-              border: `1px solid var(--accent)${activeSrc === idx ? '' : '50'}`,
-              verticalAlign: 'super',
-            }}
-            title={sources[idx]?.filename || `Source ${idx + 1}`}
-          >
-            {idx + 1}
-          </button>
-        )
-        return
-      }
-    }
-    textBuffer += part
-  })
-  if (textBuffer) {
-    nodes.push(<ReactMarkdown key="last" remarkPlugins={[remarkGfm]}>{textBuffer}</ReactMarkdown>)
-  }
-  return <>{nodes}</>
-}
-
 function MessageBubble({ msg, prevMsg, sessionId, onCopy }: { msg: LocalMessage; prevMsg?: LocalMessage; sessionId: number | null; onCopy: (text: string) => void }) {
   const isUser = msg.role === 'user'
   const [showSources, setShowSources] = useState(false)
@@ -212,12 +158,12 @@ function MessageBubble({ msg, prevMsg, sessionId, onCopy }: { msg: LocalMessage;
       </div>
 
       {/* Content */}
-      <div className={clsx('max-w-2xl flex-1', isUser && 'flex flex-col items-end')}>
-        <div className={clsx('rounded-2xl px-4 py-3',
-          isUser ? 'rounded-tr-sm' : 'rounded-tl-sm'
+      <div className={clsx('flex-1 min-w-0', isUser && 'max-w-2xl flex flex-col items-end')}>
+        <div className={clsx('w-fit max-w-full',
+          isUser ? 'rounded-2xl rounded-tr-sm px-4 py-3' : 'py-1'
         )} style={isUser
           ? { background: 'var(--accent)', color: 'white' }
-          : { background: 'var(--bg-elevated)', border: '1px solid var(--border)' }
+          : undefined
         }>
           {msg.isStreaming && !msg.content ? (
             <TypingIndicator />
@@ -229,7 +175,8 @@ function MessageBubble({ msg, prevMsg, sessionId, onCopy }: { msg: LocalMessage;
               {isUser ? (
                 <p>{msg.content}</p>
               ) : (
-                renderWithCitations(msg.content, msg.sources || [], activeSrc, (idx) => setActiveSrc(activeSrc === idx ? null : idx))
+                <AnswerMarkdown content={msg.content} sources={msg.sources || []} active={activeSrc}
+                  onClick={(idx) => setActiveSrc(activeSrc === idx ? null : idx)} />
               )}
               {!isUser && msg.fileAttachment && (
                 <FileDownloadCard attachment={msg.fileAttachment} />

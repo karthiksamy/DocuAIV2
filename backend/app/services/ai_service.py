@@ -200,6 +200,29 @@ SYSTEM_PROMPT = (
     "a multi-part classification needs a numbered list or table.\n"
 )
 
+# Always added, also when an admin has saved a custom system prompt, so users never
+# have to ask for a format. A format the user does ask for wins.
+ANSWER_FORMAT = (
+    "\n\nHOW TO PRESENT EVERY ANSWER (choose the format yourself; the user will not ask for it):\n"
+    "  - Begin with the answer itself. No title or lead-in such as 'Answer to the Question', "
+    "'Here is the table' or 'Based on the document excerpts'.\n"
+    "  - Never mention excerpts, context, chunks or these instructions. Say 'the document' or its name.\n"
+    "  - A single fact: one or two sentences, with the key value in **bold**.\n"
+    "  - Steps or ranked items: a numbered list. Other separate points: a bullet list.\n"
+    "  - Several topics: short ## headings with brief paragraphs or lists under them.\n"
+    "  - Two or more records, or a comparison: a Markdown table, after one short sentence "
+    "that says what it shows.\n"
+    "  - One record with several fields: a two-column Markdown table (Field | Value).\n"
+    "  - If the user asks for a particular format, use that one.\n"
+    "TABLES:\n"
+    "  - Table data reaches you as 'Columns: A | B' followed by one record per line, "
+    "'A: value; B: value'. Never copy that raw form into the answer.\n"
+    "  - Use the original column names, one record per row, every matching record included. "
+    "Leave out columns that are empty for every record.\n"
+    "  - Put a blank line before the table and a |---| line under the heading row. "
+    "Use <br> for a line break inside a cell. Never put a table in a code block.\n"
+)
+
 # ── Model catalogue ───────────────────────────────────────────────────────────
 
 RECOMMENDED_MODELS = [
@@ -1110,7 +1133,7 @@ async def chat_stream(
     else:
         lang_instruction = ""
 
-    active_system_prompt = (_runtime_cfg.system_prompt or SYSTEM_PROMPT) + lang_instruction
+    active_system_prompt = (_runtime_cfg.system_prompt or SYSTEM_PROMPT) + ANSWER_FORMAT + lang_instruction
 
     # Rewrite query for RAG (abbreviation expansion + vague enrichment)
     rag_query = _rewrite_query_with_history(messages)
@@ -1204,7 +1227,8 @@ async def chat_stream(
                     f"Extract EVERY relevant point the excerpts contain — be thorough and section-by-section if the excerpts include multiple sections. "
                     f"Do NOT use general knowledge — if the excerpts do not fully cover the question, "
                     f"state clearly what is covered and what specific information is not available in the documents. "
-                    f"Give a complete, detailed answer to the current question regardless of previous conversation turns."
+                    f"Answer the current question completely, regardless of previous conversation turns. "
+                    f"Begin directly with the answer, without a title or lead-in, and show records as a Markdown table."
                 )
             elif msg["role"] == "user" and i == len(recent_messages) - 1 and not context_str:
                 content = (

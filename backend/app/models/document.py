@@ -77,6 +77,8 @@ class Document(Base):
     is_public         = Column(Boolean, default=False)
     index_status      = Column(String(20), default="pending")
     index_error       = Column(Text, nullable=True)
+    # Pages OCR was unsure about, e.g. "3, 7, 12"
+    unclear_pages     = Column(Text, nullable=True)
     chroma_collection = Column(String(200), nullable=True)
     language          = Column(String(10), default="en")
     # Versioning

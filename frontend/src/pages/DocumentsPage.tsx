@@ -1161,6 +1161,13 @@ export default function DocumentsPage() {
                             <Clock size={12} /> {doc.index_status || 'Pending'}
                           </span>
                         )}
+                        {doc.is_indexed && doc.unclear_pages && (
+                          <span className="flex items-start gap-1 text-xs" style={{ color: 'var(--warning)', maxWidth: '14rem' }}
+                            title={`These pages were hard to read. Check important figures against the original.\nPages: ${doc.unclear_pages}`}>
+                            <AlertTriangle size={12} className="flex-shrink-0 mt-0.5" />
+                            <span className="line-clamp-2">Check pages {doc.unclear_pages}</span>
+                          </span>
+                        )}
                         {(doc as any).health_score != null && (
                           <span className="flex items-center gap-1 text-xs"
                             style={{ color: (doc as any).health_score >= 70 ? 'var(--success)' : (doc as any).health_score >= 40 ? '#f59e0b' : '#f87171' }}>

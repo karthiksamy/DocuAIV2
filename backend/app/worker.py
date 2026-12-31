@@ -52,6 +52,9 @@ celery_app.conf.update(
     result_expires=86400,
 
     broker_connection_retry_on_startup=True,
+    # Redis hands an unfinished task out again after this long (default 1 hour),
+    # which would process a long scanned PDF twice.
+    broker_transport_options={"visibility_timeout": 6 * 3600},
 
     # Defaults
     task_max_retries=3,
@@ -161,6 +164,27 @@ def _update_document_status(document_id: int, status: str, error: str = None, **
     except Exception as e:
         logger.error("Failed to update document status",
                      document_id=document_id, status=status, error=str(e))
+
+
+def _save_unclear_pages(document_id: int, pages: list):
+    """Pages OCR was unsure about, shown on the Documents page. Never fails the job."""
+    import psycopg2
+    try:
+        conn = psycopg2.connect(
+            host=settings.POSTGRES_HOST, port=int(settings.POSTGRES_PORT),
+            dbname=settings.POSTGRES_DB, user=settings.POSTGRES_USER,
+            password=settings.POSTGRES_PASSWORD,
+        )
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute("UPDATE documents SET unclear_pages=%s WHERE id=%s",
+                            (", ".join(map(str, pages)) or None, document_id))
+        conn.close()
+        if pages:
+            logger.warning("Pages to check against the original",
+                           document_id=document_id, pages=pages)
+    except Exception as e:
+        logger.warning("Could not save unclear pages", document_id=document_id, error=str(e))
 
 
 # ── Bulk reindex progress helpers ─────────────────────────────
@@ -295,7 +319,8 @@ def process_document(
 # PIPELINE STAGES
 # ─────────────────────────────────────────────────────────────
 
-@celery_app.task(bind=True, name="app.worker.stage_ocr", max_retries=2)
+@celery_app.task(bind=True, name="app.worker.stage_ocr", max_retries=2,
+                 time_limit=6 * 3600, soft_time_limit=6 * 3600 - 300)
 def stage_ocr(self, document_id, file_path, filename):
     from pathlib import Path
     from app.services.document_processor import (
@@ -310,6 +335,8 @@ def stage_ocr(self, document_id, file_path, filename):
     file_type = SUPPORTED_EXTENSIONS.get(ext, "unknown")
     is_ocr = file_type in _OCR_TYPES  # only pdf + image go through Kraken/Docling
 
+    unclear = set()  # pages a person should check against the original
+
     try:
         # Digital PDFs already contain their text: read it directly (seconds)
         # instead of sending every page through Docling/OCR (minutes).
@@ -322,7 +349,7 @@ def stage_ocr(self, document_id, file_path, filename):
             logger.info("Stage 1: SKIPPED OCR - PDF has embedded text",
                         document_id=document_id, pages=pages, chars=len(text))
         elif is_ocr:
-            text, pages = _run(_ocr_with_kraken(file_path))
+            text, pages = _run(_ocr_with_kraken(file_path, unclear))
             if not text.strip():
                 raise Exception("OCR produced no text")
         else:
@@ -339,6 +366,7 @@ def stage_ocr(self, document_id, file_path, filename):
             "filename":    filename,
             "file_type":   file_type,
             "is_ocr":      is_ocr,
+            "unclear_pages": sorted(unclear),
         }
 
     except Exception as e:
@@ -568,6 +596,7 @@ def stage_store(self, data, owner_id, division_id, category_id, subcategory_id, 
             page_count=data.get("pages", 0),
             doc_type=doc_type,
         )
+        _save_unclear_pages(data["document_id"], data.get("unclear_pages") or [])
 
         _cleanup()
 

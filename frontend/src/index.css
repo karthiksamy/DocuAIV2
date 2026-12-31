@@ -258,14 +258,24 @@
   margin: 1rem 0;
 }
 
-/* Tables */
+/* Text keeps a readable line length; only tables use the full width */
+.chat-content > * { max-width: 42rem; overflow-wrap: anywhere; }
+
+/* Tables: as wide as their content, scrolling inside the answer when too wide */
+.chat-content > .table-scroll { max-width: 100%; }
+.chat-content .table-scroll {
+  width: fit-content;
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 0.75rem 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
 .chat-content table {
-  width: 100%;
   border-collapse: collapse;
   font-size: 0.875rem;
-  margin: 0.75rem 0;
-  border-radius: 8px;
-  overflow: hidden;
+  overflow-wrap: break-word;
 }
 
 .chat-content thead {
@@ -278,17 +288,26 @@
   border: 1px solid var(--border);
   font-weight: 600;
   color: var(--text-primary);
-  white-space: nowrap;
+  vertical-align: bottom;
+  min-width: 5rem;
+  max-width: 14rem;
 }
 
 .chat-content td {
   padding: 0.5rem 0.75rem;
   border: 1px solid var(--border-subtle);
   vertical-align: top;
+  max-width: 24rem;
 }
 
+/* The wrapper draws the outer border */
+.chat-content tr > :first-child { border-left: none; }
+.chat-content tr > :last-child  { border-right: none; }
+.chat-content thead tr > *      { border-top: none; }
+.chat-content tbody tr:last-child > * { border-bottom: none; }
+
 .chat-content tbody tr:nth-child(even) {
-  background: var(--bg-elevated);
+  background: var(--bg-surface);
 }
 
 .chat-content tbody tr:hover {

@@ -56,6 +56,7 @@ export interface Document {
   is_indexed: boolean
   is_public: boolean
   index_status: string | null
+  unclear_pages?: string | null
   created_at: string
 }
 

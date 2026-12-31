@@ -117,8 +117,10 @@ FRONTEND_URL=http://localhost:3000
 
 HF_TOKEN=<HF_TOKEN>
 
-# In ~/DocuAI/.env — Docling only for PDFs ≤ this many pages (default: 80)
-DOCLING_MAX_PAGES=80
+# PDFs go to Docling in parts of DOCLING_PART_PAGES pages.
+# PDFs with more than DOCLING_MAX_PAGES pages skip Docling and lose their tables (0 = no limit).
+DOCLING_PART_PAGES=20
+DOCLING_MAX_PAGES=0
 
 # Stage 4 — LLM OCR correction size limit.
 # Documents larger than this (in characters) skip LLM correction — Ollama is serial

@@ -46,8 +46,12 @@ x-app-env: &app-env
   OCR_ENGINE:               ${OCR_ENGINE:-surya}
   # 1 = read embedded text from digital PDFs directly; 0 = always use Docling
   NATIVE_PDF_FAST_PATH:     ${NATIVE_PDF_FAST_PATH:-1}
-  # PDFs with more pages than this skip Docling
-  DOCLING_MAX_PAGES:        ${DOCLING_MAX_PAGES:-80}
+  # PDFs go to Docling this many pages at a time
+  DOCLING_PART_PAGES:       ${DOCLING_PART_PAGES:-20}
+  # PDFs with more pages than this skip Docling (0 = no limit)
+  DOCLING_MAX_PAGES:        ${DOCLING_MAX_PAGES:-0}
+  # 1 = straighten and clean old scanned pages before OCR; 0 = off
+  SCAN_CLEANUP:             ${SCAN_CLEANUP:-1}
   LLM_CORRECTION_MAX_CHARS: ${LLM_CORRECTION_MAX_CHARS:-40000}
 
 # Shared GPU resource block reused by all GPU OCR services

@@ -50,6 +50,7 @@ async def lifespan(app: FastAPI):
             _sl.get_logger().warning("create_all skipped (table already exists)", error=str(_e))
         # Safe ALTER TABLE migrations for new columns
         for stmt in [
+            "ALTER TABLE documents ADD COLUMN IF NOT EXISTS unclear_pages TEXT",
             "ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS is_archived BOOLEAN DEFAULT FALSE",
             "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS chunking_strategy VARCHAR(20) DEFAULT 'recursive'",
             "ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS ocr_engine VARCHAR(50) DEFAULT 'easyocr'",

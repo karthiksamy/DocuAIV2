@@ -47,6 +47,7 @@ class DocumentResponse(BaseModel):
     is_indexed: bool
     is_public: bool
     index_status: str | None
+    unclear_pages: str | None = None
     created_at: datetime
 
     class Config:
