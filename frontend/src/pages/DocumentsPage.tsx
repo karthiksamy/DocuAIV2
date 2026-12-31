@@ -850,6 +850,9 @@ function EmailImportModal({ onClose }: { onClose: () => void }) {
   )
 }
 
+const hasDocsInProgress = (docs?: Document[]) =>
+  (docs ?? []).some(d => !d.is_indexed && d.index_status !== 'failed')
+
 export default function DocumentsPage() {
   const { settings } = useSettingsStore()
   const currentUser = useAuthStore(s => s.user)
@@ -899,9 +902,17 @@ export default function DocumentsPage() {
       subcategory_id: subcategoryFilter || undefined,
       limit: 100,
     }).then(r => r.data),
-    { keepPreviousData: true }
+    {
+      keepPreviousData: true,
+      // Follow the indexing status live while any document is still processing
+      refetchInterval: (data) => hasDocsInProgress(data) ? 5000 : false,
+    }
   )
-  const { data: stats } = useQuery('doc-stats', () => documentsApi.stats().then(r => r.data))
+  const { data: stats } = useQuery(
+    'doc-stats',
+    () => documentsApi.stats().then(r => r.data),
+    { refetchInterval: hasDocsInProgress(docs) ? 5000 : false }
+  )
 
   const deleteMutation = useMutation({
     mutationFn: (id: number) => documentsApi.delete(id),

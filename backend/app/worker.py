@@ -3,6 +3,7 @@ import os
 import structlog
 
 from celery import Celery, chain
+from celery.exceptions import Ignore
 from celery.signals import worker_ready, setup_logging as celery_setup_logging
 
 from app.core.config import settings
@@ -82,6 +83,47 @@ def _run(coro):
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
     return loop.run_until_complete(coro)
+
+
+def _document_exists(document_id: int) -> bool:
+    """False only when the row is definitely gone; a DB error counts as existing."""
+    import psycopg2
+    try:
+        conn = psycopg2.connect(
+            host=settings.POSTGRES_HOST, port=int(settings.POSTGRES_PORT),
+            dbname=settings.POSTGRES_DB, user=settings.POSTGRES_USER,
+            password=settings.POSTGRES_PASSWORD,
+        )
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1 FROM documents WHERE id=%s", (document_id,))
+                return cur.fetchone() is not None
+        finally:
+            conn.close()
+    except Exception as e:
+        logger.warning("Document existence check failed", document_id=document_id, error=str(e))
+        return True
+
+
+def _stop_if_gone(document_id: int, file_path: str = None):
+    """
+    End the pipeline (no retry, no later stages) when the user deleted the
+    document while it was queued, or its file is missing from disk.
+    """
+    if not _document_exists(document_id):
+        logger.info("Document deleted - stopping pipeline", document_id=document_id)
+        raise Ignore()
+    if file_path and not os.path.exists(file_path):
+        logger.error("Uploaded file missing - stopping pipeline",
+                     document_id=document_id, path=file_path)
+        _update_document_status(document_id, "failed", error=f"File not found: {file_path}")
+        raise Ignore()
+
+
+def _fail_if_final_attempt(task, document_id: int, exc: Exception):
+    """Mark the document failed once retries run out, so it never sits in 'ocr'/'llm' forever."""
+    if task.request.retries >= task.max_retries:
+        _update_document_status(document_id, "failed", error=str(exc) or repr(exc))
 
 
 def _update_document_status(document_id: int, status: str, error: str = None, **kwargs):
@@ -236,10 +278,11 @@ def process_document(
             stage_layout.s(),
             stage_llm.s(),
             stage_categorize.s(auto_categorize),
-            stage_graph_extraction.s(),
+            # Graph extraction is queued by stage_store, after the document is searchable.
             stage_store.s(owner_id, division_id, category_id, subcategory_id, tags or []),
         )
-        return workflow.apply_async()
+        result = workflow.apply_async()
+        return {"queued": True, "document_id": document_id, "task_id": result.id}
 
     except Exception as exc:
         logger.error("Task exception: process_document",
@@ -255,9 +298,12 @@ def process_document(
 @celery_app.task(bind=True, name="app.worker.stage_ocr", max_retries=2)
 def stage_ocr(self, document_id, file_path, filename):
     from pathlib import Path
-    from app.services.document_processor import _ocr_with_kraken, _OCR_TYPES
+    from app.services.document_processor import (
+        _ocr_with_kraken, _is_pdf_text_native, _OCR_TYPES, NATIVE_PDF_FAST_PATH,
+    )
     from app.services.extractor import SUPPORTED_EXTENSIONS, extract_text as fallback_extract
 
+    _stop_if_gone(document_id, file_path)
     _update_document_status(document_id, "ocr")
 
     ext = Path(filename).suffix.lower()
@@ -265,7 +311,17 @@ def stage_ocr(self, document_id, file_path, filename):
     is_ocr = file_type in _OCR_TYPES  # only pdf + image go through Kraken/Docling
 
     try:
-        if is_ocr:
+        # Digital PDFs already contain their text: read it directly (seconds)
+        # instead of sending every page through Docling/OCR (minutes).
+        native = False
+        if file_type == "pdf" and NATIVE_PDF_FAST_PATH:
+            native, text, pages = _is_pdf_text_native(file_path)
+
+        if native:
+            is_ocr = False  # no OCR errors to correct, so stage_llm is skipped too
+            logger.info("Stage 1: SKIPPED OCR - PDF has embedded text",
+                        document_id=document_id, pages=pages, chars=len(text))
+        elif is_ocr:
             text, pages = _run(_ocr_with_kraken(file_path))
             if not text.strip():
                 raise Exception("OCR produced no text")
@@ -286,6 +342,8 @@ def stage_ocr(self, document_id, file_path, filename):
         }
 
     except Exception as e:
+        _stop_if_gone(document_id, file_path)  # deleted while OCR was running
+        _fail_if_final_attempt(self, document_id, e)
         raise self.retry(exc=e, countdown=30)
 
 
@@ -301,23 +359,27 @@ def stage_layout(self, data):
 
 @celery_app.task(bind=True, name="app.worker.stage_llm", max_retries=2)
 def stage_llm(self, data):
+    from app.core.runtime_config import runtime_cfg
     from app.services.document_processor import normalize_text, llm_correct_text
 
+    _stop_if_gone(data["document_id"])
     _update_document_status(data["document_id"], "llm")
 
     try:
         normalized = normalize_text(data["text"])
-        if data.get("is_ocr", True):
-            # Only OCR output needs character-level error correction
+        if data.get("is_ocr", True) and runtime_cfg.llm_correction_enabled:
+            # Only OCR output needs character-level error correction, and only
+            # when the admin has switched it on (Admin -> LLM correction).
             corrected = _run(llm_correct_text(normalized))
         else:
-            # Digital text (docx, csv, …) has no OCR errors to fix
+            # Digital text (docx, csv, native PDF, …) or correction disabled
             corrected = normalized
         data["text"] = corrected
 
         _cleanup()
         return data
     except Exception as e:
+        _fail_if_final_attempt(self, data["document_id"], e)
         raise self.retry(exc=e, countdown=60)
 
 
@@ -375,7 +437,7 @@ def stage_categorize(self, data, auto_categorize=False):
 
 @celery_app.task(bind=True, name="app.worker.stage_graph_extraction", max_retries=2)
 def stage_graph_extraction(self, data):
-    _update_document_status(data["document_id"], "extracting_graph")
+    # Runs after stage_store, so it must not overwrite the "indexed" status.
     try:
         from app.services.ai_service import chat_simple
         from app.core.runtime_config import runtime_cfg
@@ -437,6 +499,7 @@ def stage_graph_extraction(self, data):
 def stage_store(self, data, owner_id, division_id, category_id, subcategory_id, tags=None):
     from app.services.document_processor import _chunk_and_store, detect_document_type
 
+    _stop_if_gone(data["document_id"])  # never store chunks for a deleted document
     _update_document_status(data["document_id"], "storing")
 
     try:
@@ -513,11 +576,15 @@ def stage_store(self, data, owner_id, division_id, category_id, subcategory_id, 
             args=[data["document_id"], data["text"][:6000]],
             countdown=5,
         )
+        stage_graph_extraction.apply_async(
+            args=[{"document_id": data["document_id"], "text": data["text"][:3000]}],
+            countdown=5,
+        )
 
         return {"success": True, "chunks": chunks}
 
     except Exception as e:
-        _update_document_status(data["document_id"], "failed", str(e))
+        _fail_if_final_attempt(self, data["document_id"], e)
         raise self.retry(exc=e, countdown=30)
 
 
@@ -566,7 +633,7 @@ def reindex_document(
                        document_id=document_id, error=str(e))
 
     # 🔥 pipeline-safe (no nested execution)
-    return process_document.delay(
+    result = process_document.delay(
         document_id,
         file_path,
         filename,
@@ -577,6 +644,7 @@ def reindex_document(
         tags or [],
         False, # reindex doesn't trigger auto-categorize by default
     )
+    return {"queued": True, "document_id": document_id, "task_id": result.id}
 
 
 @celery_app.task(

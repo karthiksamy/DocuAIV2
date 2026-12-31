@@ -1043,6 +1043,14 @@ _MIN_CHARS_PER_PAGE  = 300   # fewer than this → probably scanned
 _MIN_WORDS_PER_PAGE  = 60    # fewer than this → probably scanned
 _MAX_GARBAGE_RATIO   = 0.05  # >5 % garbage chars → treat as scanned
 
+# A page with almost no text and an image over half its area is a scan.
+_SCANNED_PAGE_MAX_CHARS   = 50
+_SCANNED_PAGE_IMAGE_RATIO = 0.5
+
+# Set NATIVE_PDF_FAST_PATH=0 to send every PDF through Docling (slower, but
+# keeps table structure as markdown).
+NATIVE_PDF_FAST_PATH = _os.getenv("NATIVE_PDF_FAST_PATH", "1") != "0"
+
 
 def _is_pdf_text_native(file_path: str) -> tuple[bool, str, int]:
     """
@@ -1056,30 +1064,36 @@ def _is_pdf_text_native(file_path: str) -> tuple[bool, str, int]:
     is_native = False → PDF is scanned or has no/poor embedded text; run OCR.
     """
     try:
-        from pdfminer.high_level import extract_text_to_fp, extract_pages
-        from pdfminer.layout import LAParams, LTPage
-        from io import StringIO
+        from pdfminer.high_level import extract_pages
+        from pdfminer.layout import LAParams, LTFigure, LTImage, LTTextContainer
 
-        # ── Count pages ──────────────────────────────────────────────────────
-        page_count = 0
+        # Single pass: collect each page's text and stop at the first scanned
+        # page, so a mixed PDF (typed pages + scanned annexures) goes to OCR
+        # instead of silently losing the scanned pages.
         page_texts: list[str] = []
+        for page in extract_pages(file_path, laparams=LAParams()):
+            page_text = "".join(
+                el.get_text() for el in page if isinstance(el, LTTextContainer)
+            )
+            if len(page_text.strip()) < _SCANNED_PAGE_MAX_CHARS:
+                page_area = max(page.width * page.height, 1)
+                image_area = max(
+                    (el.width * el.height for el in page
+                     if isinstance(el, (LTFigure, LTImage))),
+                    default=0,
+                )
+                if image_area / page_area >= _SCANNED_PAGE_IMAGE_RATIO:
+                    logger.info("Native PDF probe: scanned page found, using OCR",
+                                path=file_path, page=len(page_texts) + 1)
+                    return False, "", len(page_texts) + 1
+            page_texts.append(page_text)
 
-        for page_layout in extract_pages(file_path, laparams=LAParams()):
-            page_count += 1
-            buf = StringIO()
-            # extract text for this single page index
-            from pdfminer.high_level import extract_text
-            # We'll batch extract below; just count here
-            page_texts.append(None)  # placeholder
-
+        page_count = len(page_texts)
         if page_count == 0:
             logger.warning("Native PDF probe: 0 pages found", path=file_path)
             return False, "", 0
 
-        # ── Extract full text in one call ────────────────────────────────────
-        from pdfminer.high_level import extract_text
-        full_text = extract_text(file_path, laparams=LAParams())
-        full_text = full_text or ""
+        full_text = "\n\n".join(page_texts)
 
         total_chars = len(full_text)
         total_words = len(full_text.split())
@@ -1088,13 +1102,14 @@ def _is_pdf_text_native(file_path: str) -> tuple[bool, str, int]:
         word_density  = total_words / page_count
 
         # ── Garbage ratio ────────────────────────────────────────────────────
-        import unicodedata
         garbage = sum(
             1 for ch in full_text
             if ch == "�"                   # replacement character
             or (ord(ch) <= 0x08)               # control chars (except tab/LF/CR)
             or (0x0E <= ord(ch) <= 0x1F)       # more control chars
         )
+        # pdfminer emits "(cid:123)" for glyphs whose font has no Unicode map
+        garbage += sum(len(m) for m in re.findall(r"\(cid:\d+\)", full_text))
         garbage_ratio = garbage / max(total_chars, 1)
 
         passes_chars   = char_density  >= _MIN_CHARS_PER_PAGE

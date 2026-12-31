@@ -1,6 +1,7 @@
 """
 Surya OCR microservice — works across all surya-ocr API generations:
 
+  foundation (0.16.x, pinned): RecognitionPredictor(FoundationPredictor())
   predictor  (0.13+): DetectionPredictor / RecognitionPredictor classes
   new        (0.5–0.12): surya.model.detection.segformer + batch_* functions
   old        (0.4.x): surya.model.detection.model + run_ocr
@@ -18,6 +19,20 @@ _api_version: str = ""
 
 def _init_models():
     global _api_version
+
+    # ── Strategy 0: foundation-model API (surya-ocr 0.16.x — pinned version) ─
+    try:
+        from surya.detection import DetectionPredictor
+        from surya.foundation import FoundationPredictor
+        from surya.recognition import RecognitionPredictor
+        det = DetectionPredictor()
+        rec = RecognitionPredictor(FoundationPredictor())
+        _models.update({"det": det, "rec": rec})
+        _api_version = "foundation"
+        print("[surya] loaded API=foundation", flush=True)
+        return
+    except Exception as e:
+        print(f"[surya] foundation API unavailable: {e!r}", flush=True)
 
     # ── Strategy 1: predictor-based API (surya-ocr ≥ 0.13) ──────────────────
     try:
@@ -76,6 +91,9 @@ def get_models():
 
 def _ocr_image(image: Image.Image):
     m = get_models()
+
+    if _api_version == "foundation":
+        return m["rec"]([image], det_predictor=m["det"], math_mode=False)[0]
 
     if _api_version == "predictor":
         det_results = m["det"]([image])

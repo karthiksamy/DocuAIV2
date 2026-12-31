@@ -42,6 +42,13 @@ x-app-env: &app-env
   MINERU_SERVICE_URL:    ${MINERU_SERVICE_URL:-http://svc-mineru:8000}
   DOCLING_SERVICE_URL:   ${DOCLING_SERVICE_URL:-http://svc-docling:8000}
   PANDOC_SERVICE_URL:    ${PANDOC_SERVICE_URL:-http://svc-pandoc:8000}
+  # ── OCR speed controls ───────────────────────────────────────────────────────
+  OCR_ENGINE:               ${OCR_ENGINE:-surya}
+  # 1 = read embedded text from digital PDFs directly; 0 = always use Docling
+  NATIVE_PDF_FAST_PATH:     ${NATIVE_PDF_FAST_PATH:-1}
+  # PDFs with more pages than this skip Docling
+  DOCLING_MAX_PAGES:        ${DOCLING_MAX_PAGES:-80}
+  LLM_CORRECTION_MAX_CHARS: ${LLM_CORRECTION_MAX_CHARS:-40000}
 
 # Shared GPU resource block reused by all GPU OCR services
 x-gpu: &gpu
@@ -209,45 +216,68 @@ services:
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
+        # Model choice: the one selected in the GUI (Admin → AI Backends), written by
+        # the backend to .active-embedding; otherwise the first embedding model found.
+        selected() {
+          name=$$(head -n 1 /models/.active-embedding 2>/dev/null)
+          [ -n "$$name" ] && [ -f "/models/$$name" ] && echo "/models/$$name"
+        }
+        pick() {
+          selected && return
+          for pattern in nomic bge mxbai minilm MiniLM e5 gte embed; do
+            m=$$(find /models -name "*$${pattern}*.gguf" 2>/dev/null | sort | head -n 1)
+            [ -n "$$m" ] && echo "$$m" && return
+          done
+          find /models -name "*.gguf" 2>/dev/null | sort | head -n 1
+        }
+        PID=""
+        trap '[ -n "$$PID" ] && kill "$$PID"; exit 0' TERM INT
         while true
         do
-          # Prefer a model whose name contains embedding keywords so that a chat
-          # GGUF in the same volume is not accidentally used for embeddings.
-          # Priority: nomic > bge > mxbai > minilm > e5 > gte > anything else.
-          MODEL=""
-          for pattern in nomic bge mxbai minilm MiniLM e5 gte embed; do
-            MODEL=$$(find /models -name "*$${pattern}*.gguf" ! -name "*.partial" 2>/dev/null | sort | head -1)
-            [ -n "$$MODEL" ] && break
-          done
-          # Fall back to any GGUF if no embedding model was found
-          [ -z "$$MODEL" ] && MODEL=$$(find /models -name "*.gguf" ! -name "*.partial" 2>/dev/null | sort | head -1)
-
-          if [ -n "$$MODEL" ]
+          MODEL=$$(pick)
+          if [ -z "$$MODEL" ]
           then
-            echo "Starting llama-server: $$MODEL"
-
-            /app/llama-server -m "$$MODEL" \
-              --host 0.0.0.0 \
-              --port 8081 \
-              --embedding \
-              --pooling mean \
-              -c 8192 \
-              -ngl 0 \
-              --parallel 4
-
-            echo "llama-server exited, restarting in 5 sec"
-            sleep 5
-          else
-            echo "No GGUF model found"
+            echo "Waiting for a model - install one in the GUI: Models > llama.cpp"
             sleep 15
+            continue
           fi
+
+          # Pooling is left to the model file: nomic uses mean, bge-m3 uses cls
+          echo "Starting llama-server: $$MODEL"
+          /app/llama-server -m "$$MODEL" \
+            --host 0.0.0.0 \
+            --port 8081 \
+            --embedding \
+            -c 8192 \
+            -b 2048 -ub 2048 \
+            -ngl 0 \
+            --parallel 4 &
+          PID=$$!
+
+          # Switch when another model is selected or the current file is deleted
+          while kill -0 "$$PID" 2>/dev/null
+          do
+            sleep 5
+            WANT=$$(selected)
+            if [ ! -f "$$MODEL" ] || { [ -n "$$WANT" ] && [ "$$WANT" != "$$MODEL" ]; }
+            then
+              echo "Model changed - restarting llama-server"
+              kill "$$PID" 2>/dev/null
+              break
+            fi
+          done
+          wait "$$PID"
+          PID=""
+          echo "llama-server stopped, restarting in 5 sec"
+          sleep 5
         done
     volumes:
       - ${DOCUAI_DATA_DIR:-/DocuAI}/llamacpp:/models
     ports:
       - "8081:8081"
     healthcheck:
-      test: ["CMD-SHELL", "curl -sf http://localhost:8081/v1/models || exit 1"]
+      # Healthy while waiting for a first model; after that the server must answer
+      test: ["CMD-SHELL", "[ -z \"$$(find /models -name '*.gguf' | head -n 1)\" ] || curl -sf http://localhost:8081/v1/models || exit 1"]
       interval: 15s
       timeout: 5s
       retries: 12
@@ -474,6 +504,13 @@ services:
     container_name: docuai_svc_surya
     restart: unless-stopped
     <<: *gpu
+    environment:
+      # Surya's GPU defaults (256 / 36) can use more VRAM than a 16 GB card
+      # shared with Ollama has free.
+      RECOGNITION_BATCH_SIZE: ${SURYA_RECOGNITION_BATCH_SIZE:-64}
+      DETECTOR_BATCH_SIZE: ${SURYA_DETECTOR_BATCH_SIZE:-4}
+      # Keep downloaded models inside the mounted volume below
+      MODEL_CACHE_DIR: /root/.cache/huggingface/datalab
     volumes:
       - ${DOCUAI_DATA_DIR:-/DocuAI}/surya:/root/.cache/huggingface
     extra_hosts: *app-hosts
@@ -509,6 +546,7 @@ services:
       context: ./services/docling
     container_name: docuai_svc_docling
     restart: unless-stopped
+    <<: *gpu
     volumes:
       - ${DOCUAI_DATA_DIR:-/DocuAI}/docling:/app/models
     extra_hosts: *app-hosts

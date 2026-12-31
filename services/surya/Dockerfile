@@ -13,15 +13,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN update-alternatives --install /usr/bin/python python /usr/bin/python3.10 1 \
  && update-alternatives --install /usr/bin/python3 python3 /usr/bin/python3.10 1
 
+# surya-ocr 0.16.7 requires torch >= 2.7
 RUN pip install --upgrade pip && \
-    pip install torch==2.6.0+cu124 torchvision==0.21.0+cu124 \
-        --index-url https://download.pytorch.org/whl/cu124 --no-deps
+    pip install torch==2.7.1+cu126 torchvision==0.22.1+cu126 \
+        --index-url https://download.pytorch.org/whl/cu126 --no-deps
 
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install -r requirements.txt && \
-    pip install torch==2.6.0+cu124 torchvision==0.21.0+cu124 \
-        --index-url https://download.pytorch.org/whl/cu124 \
+    pip install torch==2.7.1+cu126 torchvision==0.22.1+cu126 \
+        --index-url https://download.pytorch.org/whl/cu126 \
         --no-deps --force-reinstall
 
 COPY main.py .

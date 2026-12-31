@@ -386,7 +386,7 @@ def upsert_chunks(
     except Exception as e:
         logger.warning(
             "Concurrent embedding failed, falling back to serial",
-            error=str(e),
+            error=repr(e),
         )
         # Serial fallback with larger batch size
         from app.services.embedding import EMBED_BATCH_SIZE

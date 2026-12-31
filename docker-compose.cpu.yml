@@ -66,6 +66,12 @@ services:
         reservations:
           devices: []
 
+  svc-docling:
+    deploy:
+      resources:
+        reservations:
+          devices: []
+
   svc-localai:
     image: localai/localai:latest-aio-cpu
     deploy:
@@ -80,30 +86,3 @@ services:
       resources:
         reservations:
           devices: []
-    # CPU mode: disable GPU layers, keep the same discovery loop as the GPU variant
-    entrypoint: ["/bin/sh", "-c"]
-    command:
-      - |
-        while true
-        do
-          MODEL=$$(find /models -name "*.gguf" ! -name "*.partial" 2>/dev/null | sort | head -1)
-
-          if [ -n "$$MODEL" ]
-          then
-            echo "Starting llama-server: $$MODEL"
-
-            /app/llama-server -m "$$MODEL" \
-              --host 0.0.0.0 \
-              --port 8081 \
-              --embedding \
-              -c 8192 \
-              -ngl 0 \
-              --parallel 4
-
-            echo "llama-server exited, restarting in 5 sec"
-            sleep 5
-          else
-            echo "No GGUF model found"
-            sleep 15
-          fi
-        done

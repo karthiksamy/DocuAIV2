@@ -76,6 +76,12 @@ services:
         reservations:
           devices: []
 
+  svc-docling:
+    deploy:
+      resources:
+        reservations:
+          devices: []
+
   svc-localai:
     deploy:
       resources:

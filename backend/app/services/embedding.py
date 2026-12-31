@@ -314,8 +314,8 @@ async def _embed_batch_async_openai_compat(
     api_key: str = "",
 ) -> List[List[float]]:
     """Shared async batch embed for LocalAI, LM Studio, and llama.cpp.
-    Retries up to 3 times on transient connection errors (ConnectError,
-    RemoteProtocolError) which LocalAI and llama.cpp can produce under load.
+    Makes up to 5 attempts (about 30s of waiting) on dropped or refused
+    connections, long enough for a crashed llama-server to restart and reload.
     On context / physical-batch overflow (HTTP 500 with token-count message),
     halves all texts and retries — same pattern as the Ollama path.
     """
@@ -325,9 +325,9 @@ async def _embed_batch_async_openai_compat(
     base = _strip_api_version(host)
     current_batch = list(batch)
     last_err: Exception | None = None
-    for attempt in range(3):
+    for attempt in range(5):
         if attempt:
-            await asyncio.sleep(2 ** attempt)  # 2s, 4s back-off
+            await asyncio.sleep(2 ** attempt)  # 2s, 4s, 8s, 16s back-off
         try:
             # Inner loop: halve texts on context / physical-batch overflow (up to 4 halvings)
             for _halving in range(5):
@@ -357,11 +357,13 @@ async def _embed_batch_async_openai_compat(
             res.raise_for_status()
             data = res.json()["data"]
             return [item["embedding"] for item in sorted(data, key=lambda x: x["index"])]
-        except (httpx.ConnectError, httpx.RemoteProtocolError) as e:
+        except (httpx.NetworkError, httpx.RemoteProtocolError) as e:
+            # NetworkError covers ConnectError, ReadError (connection reset) and WriteError
             last_err = e
             logger.warning(
-                "OpenAI-compat embed connection error, retrying",
-                host=base, attempt=attempt + 1, error=str(e),
+                "OpenAI-compat embed connection error",
+                host=base, model=model, attempt=attempt + 1, error=repr(e),
+                texts=len(current_batch), longest_chars=max(map(len, current_batch), default=0),
             )
     raise last_err  # type: ignore[misc]
 

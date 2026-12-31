@@ -12,6 +12,7 @@ from app.core.database import get_db
 from app.core.security import get_current_admin, get_current_user
 from app.core.config import settings as app_config
 from app.core.runtime_config import runtime_cfg
+from app.services import llamacpp_models
 from app.models.settings import AppSettings
 from app.models.user import User
 from app.worker import reindex_all_documents
@@ -324,6 +325,7 @@ async def update_settings(
     # Snapshot values that affect reindex BEFORE applying any changes.
     # We compare post-update to decide whether reindex is actually needed.
     _pre_embedding   = s.embedding_model or app_config.EMBEDDING_MODEL
+    _pre_llamacpp    = s.llamacpp_embedding_model if s.embedding_backend == "llamacpp" else None
     _pre_chunk_size  = s.chunk_size
     _pre_chunk_overlap = s.chunk_overlap
     _pre_strategy    = s.chunking_strategy
@@ -574,11 +576,48 @@ async def update_settings(
     if data.pandoc_service_url is not None:
         s.pandoc_service_url = data.pandoc_service_url.strip() or None
 
+    # llama.cpp embeddings: selecting another model (or moving between llama.cpp and
+    # Ollama) changes the vectors, so the index must be resized and rebuilt.
+    _post_llamacpp = s.llamacpp_embedding_model if s.embedding_backend == "llamacpp" else None
+    llamacpp_embed_changed = False
+    if _post_llamacpp and _post_llamacpp != _pre_llamacpp:
+        spec = llamacpp_models.embed_spec(_post_llamacpp)
+        if not spec:
+            raise HTTPException(
+                400,
+                f"'{_post_llamacpp}' is not a supported embedding model. Choose BGE-M3, Nomic Embed, "
+                "MxBai Embed, BGE (small/base/large) or all-MiniLM.",
+            )
+        new_dim, new_ctx = spec
+        effective_chunk = s.chunk_size or 1000
+        if effective_chunk > new_ctx:
+            raise HTTPException(
+                400,
+                f"chunk_size ({effective_chunk}) is larger than {_post_llamacpp} can read "
+                f"({new_ctx} tokens). Lower the chunk size first, or choose BGE-M3.",
+            )
+        _host = s.llamacpp_host or app_config.LLAMACPP_HOST
+        if "svc-llamacpp" in _host and not llamacpp_models.is_installed(_post_llamacpp):
+            raise HTTPException(400, f"'{_post_llamacpp}' is not installed yet. Install it under Models → llama.cpp first.")
+        s.embed_dim, s.embed_context_length = new_dim, new_ctx
+        llamacpp_embed_changed = True
+    elif _pre_llamacpp and (s.embedding_backend or "ollama") == "ollama":
+        from app.services.ai_service import get_embed_context_length
+        _ollama_model = s.embedding_model or app_config.EMBEDDING_MODEL
+        s.embed_dim = runtime_cfg.dim_for_model(_ollama_model)
+        s.embed_context_length = get_embed_context_length(_ollama_model)
+        llamacpp_embed_changed = True
+
     s.updated_at = datetime.now(timezone.utc)
     await db.commit()
     await db.refresh(s)
 
     runtime_cfg.invalidate()
+    if _post_llamacpp:
+        try:
+            llamacpp_models.set_active(_post_llamacpp)
+        except OSError as e:
+            raise HTTPException(500, f"Settings saved, but llama.cpp could not be told to switch model: {e}")
     if reranker_changed:
         from app.services.pdf_service import reset_reranker
         reset_reranker()
@@ -592,7 +631,7 @@ async def update_settings(
     _post_chunk_overlap = s.chunk_overlap
     _post_strategy     = s.chunking_strategy
 
-    embedding_changed = _post_embedding != _pre_embedding
+    embedding_changed = _post_embedding != _pre_embedding or llamacpp_embed_changed
     chunk_changed = (
         _post_chunk_size   != _pre_chunk_size or
         _post_chunk_overlap != _pre_chunk_overlap or
@@ -604,7 +643,7 @@ async def update_settings(
     if needs_reindex:
         reindex_queued = True
         reindex_all_documents.delay(
-            new_embedding_model=_post_embedding if embedding_changed else None,
+            new_embedding_model=(_post_llamacpp or _post_embedding) if embedding_changed else None,
             new_embed_dim=s.embed_dim if embedding_changed else None,
             new_chunk_size=s.chunk_size if chunk_changed else None,
             new_chunk_overlap=s.chunk_overlap if chunk_changed else None,
@@ -656,7 +695,7 @@ async def detect_ollama(
 # because downloads only take minutes and the file persists on the volume).
 _install_jobs: dict[str, dict] = {}
 
-_LLAMACPP_MODELS_PATH = "/llamacpp-models"
+_LLAMACPP_MODELS_PATH = llamacpp_models.MODELS_PATH
 _LLAMACPP_DEFAULT_MODEL = "nomic-embed-text-v1.5.Q4_K_M.gguf"
 _LLAMACPP_DEFAULT_URL = (
     "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF"
@@ -743,6 +782,8 @@ async def install_model(payload: dict, _: User = Depends(get_current_user)):
             model = _LLAMACPP_DEFAULT_MODEL
         if not url:
             url = _LLAMACPP_DEFAULT_URL
+        if not llamacpp_models.is_valid_filename(model):
+            raise HTTPException(400, "Invalid model filename — it must be a plain .gguf file name")
         _install_jobs[task_id] = {"status": "downloading", "progress": 0, "model": model, "backend": "llamacpp"}
         asyncio.create_task(_download_llamacpp(task_id, model, url))
 
@@ -940,6 +981,9 @@ async def _download_llamacpp(task_id: str, model: str, url: str):
     import httpx as _httpx
 
     dest = os.path.join(_LLAMACPP_MODELS_PATH, model)
+    # Download under another name: the llama.cpp container loads any *.gguf it sees,
+    # so the final name must only appear once the file is complete.
+    partial = f"{dest}.{task_id}.partial"
     try:
         if os.path.isfile(dest):
             _install_jobs[task_id] = {"status": "done", "progress": 100, "model": model, "backend": "llamacpp"}
@@ -951,7 +995,7 @@ async def _download_llamacpp(task_id: str, model: str, url: str):
                 r.raise_for_status()
                 total = int(r.headers.get("content-length", 0))
                 downloaded = 0
-                with open(dest, "wb") as f:
+                with open(partial, "wb") as f:
                     async for chunk in r.aiter_bytes(1024 * 1024):
                         f.write(chunk)
                         downloaded += len(chunk)
@@ -960,11 +1004,15 @@ async def _download_llamacpp(task_id: str, model: str, url: str):
                                 100 * downloaded / total
                             )
 
+        with open(partial, "rb") as f:
+            if f.read(4) != b"GGUF":
+                raise ValueError("The downloaded file is not a GGUF model")
+        os.replace(partial, dest)
         _install_jobs[task_id] = {"status": "done", "progress": 100, "model": model, "backend": "llamacpp"}
     except Exception as e:
         _install_jobs[task_id] = {"status": "error", "error": str(e), "model": model, "backend": "llamacpp"}
         try:
-            os.remove(dest)
+            os.remove(partial)
         except OSError:
             pass
 
