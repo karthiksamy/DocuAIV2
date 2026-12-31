@@ -63,7 +63,7 @@ import httpx
 
 from app.core.config import settings
 from app.core.runtime_config import runtime_cfg
-from app.services import ocr_client
+from app.services import ocr_client, table_chunker
 from app.services.extractor import SUPPORTED_EXTENSIONS, extract_text as _fallback_extract
 from app.services.vector_store import DOC_TABLE, delete_by_metadata
 
@@ -914,11 +914,17 @@ async def llm_correct_text(text: str) -> str:
         )
         return text
 
-    chunks = _split_for_llm(text)
-    if not chunks:
+    # Tables are left alone: splitting them breaks rows, and an LLM may "fix" figures.
+    pieces = []   # (needs_correction, text)
+    for kind, block in table_chunker.split_blocks(text):
+        if kind == "table":
+            pieces.append((False, block))
+        else:
+            pieces.extend((True, c) for c in _split_for_llm(block))
+    if not any(fix for fix, _ in pieces):
         return text
 
-    logger.info("Stage 4: LLM correction start", chunks=len(chunks))
+    logger.info("Stage 4: LLM correction start", chunks=sum(fix for fix, _ in pieces))
     # Ollama processes one request at a time; semaphore=2 pipelines the next
     # HTTP handshake while the current chunk is generating, without wasteful queuing.
     sem = asyncio.Semaphore(2)
@@ -928,7 +934,12 @@ async def llm_correct_text(text: str) -> str:
             return await _correct_chunk(client, chunk)
 
     async with httpx.AsyncClient(timeout=120) as client:
-        results = await asyncio.gather(*[_limited(client, c) for c in chunks])
+        async def _keep(piece: str) -> str:
+            return piece
+
+        results = await asyncio.gather(*[
+            _limited(client, piece) if fix else _keep(piece) for fix, piece in pieces
+        ])
 
     corrected = "\n\n".join(results)
     logger.info("Stage 4: LLM correction done",
@@ -963,10 +974,18 @@ def _chunk_and_store(
     from app.services.vector_store import upsert_chunks
 
     from app.core.runtime_config import runtime_cfg
-    nodes  = SentenceSplitter(chunk_size=runtime_cfg.chunk_size, chunk_overlap=runtime_cfg.chunk_overlap).get_nodes_from_documents(
-        [LlamaDocument(text=text)]
+    from llama_index.core.utils import get_tokenizer
+
+    splitter = SentenceSplitter(chunk_size=runtime_cfg.chunk_size, chunk_overlap=runtime_cfg.chunk_overlap)
+    tokenize = get_tokenizer()
+
+    def _split_prose(part: str) -> List[str]:
+        nodes = splitter.get_nodes_from_documents([LlamaDocument(text=part)])
+        return [n.text.strip() for n in nodes if n.text.strip()]
+
+    chunks = table_chunker.chunk_document(
+        text, _split_prose, lambda t: len(tokenize(t)), runtime_cfg.chunk_size,
     )
-    chunks = [n.text.strip() for n in nodes if n.text.strip()]
 
     if not chunks:
         logger.warning("Stage 5: no chunks produced", document_id=document_id)
@@ -1047,9 +1066,47 @@ _MAX_GARBAGE_RATIO   = 0.05  # >5 % garbage chars → treat as scanned
 _SCANNED_PAGE_MAX_CHARS   = 50
 _SCANNED_PAGE_IMAGE_RATIO = 0.5
 
-# Set NATIVE_PDF_FAST_PATH=0 to send every PDF through Docling (slower, but
-# keeps table structure as markdown).
+# PDFs with tables always go through Docling. Set NATIVE_PDF_FAST_PATH=0 to send
+# every PDF there, e.g. if a table layout is not being recognised.
 NATIVE_PDF_FAST_PATH = _os.getenv("NATIVE_PDF_FAST_PATH", "1") != "0"
+
+
+def _page_has_table(page) -> bool:
+    """
+    Spot a table on a pdfminer page, so the PDF goes to Docling, which keeps rows
+    and columns together. Either sign is enough:
+      - ruled:   lines at 3+ heights and 3+ horizontal positions (a 2x2 grid)
+      - aligned: 4+ text rows in a row, each with 3+ separate pieces that start at
+                 the same horizontal positions
+    """
+    from pdfminer.layout import LTCurve, LTTextContainer, LTTextLine
+
+    h_lines, v_lines = set(), set()
+    rows: dict = {}
+    for el in page:
+        if isinstance(el, LTCurve):          # LTLine and LTRect are LTCurves
+            if el.width >= 20:
+                h_lines.update({round(el.y0 / 3), round(el.y1 / 3)})
+            if el.height >= 8:
+                v_lines.update({round(el.x0 / 3), round(el.x1 / 3)})
+        elif isinstance(el, LTTextContainer):
+            for line in el:
+                if isinstance(line, LTTextLine) and line.get_text().strip():
+                    rows.setdefault(round((line.y0 + line.y1) / 6), []).append(line.x0)
+    if len(h_lines) >= 3 and len(v_lines) >= 3:
+        return True
+
+    run, previous = 0, []
+    for _, starts in sorted(rows.items(), reverse=True):
+        if len(starts) < 3:
+            run, previous = 0, []
+            continue
+        shared = sum(any(abs(x - p) <= 6 for p in previous) for x in starts)
+        run = run + 1 if shared >= 3 else 1
+        previous = starts
+        if run >= 4:
+            return True
+    return False
 
 
 def _is_pdf_text_native(file_path: str) -> tuple[bool, str, int]:
@@ -1061,7 +1118,8 @@ def _is_pdf_text_native(file_path: str) -> tuple[bool, str, int]:
     (is_native, extracted_text, page_count)
 
     is_native = True  → PDF already has good text; skip OCR stages.
-    is_native = False → PDF is scanned or has no/poor embedded text; run OCR.
+    is_native = False → PDF is scanned, has no/poor embedded text, or contains
+                        tables (which need Docling to keep their structure).
     """
     try:
         from pdfminer.high_level import extract_pages
@@ -1086,6 +1144,10 @@ def _is_pdf_text_native(file_path: str) -> tuple[bool, str, int]:
                     logger.info("Native PDF probe: scanned page found, using OCR",
                                 path=file_path, page=len(page_texts) + 1)
                     return False, "", len(page_texts) + 1
+            if _page_has_table(page):
+                logger.info("Native PDF probe: table found, using Docling",
+                            path=file_path, page=len(page_texts) + 1)
+                return False, "", len(page_texts) + 1
             page_texts.append(page_text)
 
         page_count = len(page_texts)
