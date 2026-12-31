@@ -10,9 +10,10 @@ import html
 import re
 from typing import Callable, List, Tuple
 
-# Small enough that the reranker (2 000 chars) and the chat context (4 000 chars)
-# always see a whole chunk.
-TABLE_CHUNK_TOKENS = 400
+# Bigger chunks hold more rows, so lists come out more complete. The character limit
+# is what the reranker reads of a chunk; rows past it would not count in the ranking.
+TABLE_CHUNK_TOKENS = 800
+TABLE_CHUNK_CHARS = 2000
 # Prose shorter than this between tables is kept with the following prose.
 _MIN_PROSE_TOKENS = 40
 
@@ -84,6 +85,48 @@ def _format_row(headers: List[str], cells: List[str]) -> List[str]:
     return out
 
 
+def _is_numbering(cells: List[str]) -> bool:
+    """The "(1) | (2) | (3)" line under the headings of many official tables."""
+    numbers = [re.sub(r"[().\s]", "", c) for c in cells]
+    return len(cells) > 2 and numbers == [str(i) for i in range(1, len(cells) + 1)]
+
+
+def _section_name(cells: List[str]) -> str:
+    """Text of a group row ("Air Force" across the table), a heading for the rows below.
+
+    A merged cell arrives either repeated in every column or in the first column only.
+    """
+    if len(cells) < 3 or not (len(set(cells)) == 1 or not any(cells[1:])):
+        return ""
+    name = cells[0]
+    return name if sum(c.isalpha() for c in name) > 3 and "total" not in name.lower() else ""
+
+
+def _merge_subheadings(header: List[str], rows: List[List[str]]) -> List[str]:
+    """Join a second heading row, left as the first data row by older Docling versions.
+
+    Recognised by a merged heading above it (the same text in neighbouring columns)
+    with different, non-numeric texts below. The row is removed from rows.
+    """
+    if not rows or len(rows[0]) != len(header):
+        return header
+    second = rows[0]
+    split = any(
+        a and a == b and x and y and x != y
+        for a, b, x, y in zip(header, header[1:], second, second[1:])
+    )
+    if not split or any(map(_is_value, second)):
+        return header
+    # Every other column must be a heading that spans both rows, or have nothing below it
+    for i, (top, low) in enumerate(zip(header, second)):
+        merged = top in (header[i - 1] if i else None, header[i + 1] if i + 1 < len(header) else None)
+        if not merged and low and top and low != top:
+            return header
+    rows.pop(0)
+    return [top if not low or low == top else f"{top} - {low}" if top else low
+            for top, low in zip(header, second)]
+
+
 def _title_from(prose: str) -> str:
     """The last line before a table is normally its caption or section heading."""
     for line in reversed(prose.split("\n")):
@@ -93,7 +136,7 @@ def _title_from(prose: str) -> str:
     return ""
 
 
-def _chunk_rows(title: str, headers: List[str], rows: List[List[str]],
+def _chunk_rows(title: str, headers: List[str], rows: List[Tuple[str, List[str]]],
                 limit: int, count: Callable[[str], int]) -> List[str]:
     named = [h for i, h in enumerate(headers) if h and (i == 0 or h != headers[i - 1])]
     prefix_lines = [f"Table: {title}"] if title else []
@@ -108,10 +151,12 @@ def _chunk_rows(title: str, headers: List[str], rows: List[List[str]],
     # repeats the first cell so it still says which row it belongs to.
     budget = max(limit - count(prefix), limit // 2)
     lines: List[str] = []
-    for cells in rows:
+    for section, cells in rows:
         parts = _format_row(headers, cells)
         if not parts:
             continue
+        if section:
+            parts[0] = f"Section: {section}; {parts[0]}"
         line = parts[0]
         for part in parts[1:]:
             if count(f"{line}; {part}") > budget and line != parts[0]:
@@ -122,14 +167,15 @@ def _chunk_rows(title: str, headers: List[str], rows: List[List[str]],
 
     chunks: List[str] = []
     current: List[str] = []
-    used = 0
+    used, chars = 0, len(prefix)
     for line in lines:
         size = count(line) + 1
-        if current and used + size > budget:
+        if current and (used + size > budget or chars + len(line) + 1 > TABLE_CHUNK_CHARS):
             chunks.append("\n".join(filter(None, [prefix, *current])))
-            current, used = [], 0
+            current, used, chars = [], 0, len(prefix)
         current.append(line)
         used += size
+        chars += len(line) + 1
     if current:
         chunks.append("\n".join(filter(None, [prefix, *current])))
     return chunks
@@ -151,6 +197,7 @@ def chunk_document(text: str, split_prose: Callable[[str], List[str]],
     since_table = ""         # prose since the previous table
     headers: List[str] = []
     title = ""
+    section = ""             # carried over when a table continues on the next page
 
     for kind, block in blocks:
         if kind == "prose":
@@ -164,6 +211,7 @@ def chunk_document(text: str, split_prose: Callable[[str], List[str]],
 
         lines = block.split("\n")
         header, rows = _cells(lines[0]), [_cells(line) for line in lines[2:]]
+        header = _merge_subheadings(header, rows)
         # Only a page number or running header may sit between two halves of a table
         adjacent = bool(headers) and count_tokens(since_table) < _MIN_PROSE_TOKENS \
             and "#" not in since_table
@@ -171,7 +219,7 @@ def chunk_document(text: str, split_prose: Callable[[str], List[str]],
             rows.insert(0, header)
         elif not (adjacent and header == headers):
             filled = [h for h in header if h]
-            title = _title_from(since_table)
+            title, section = _title_from(since_table), ""
             if filled and sum(map(_is_value, filled)) > len(filled) / 2:
                 rows.insert(0, header)          # table without a heading row
                 headers = [""] * len(header)
@@ -179,8 +227,17 @@ def chunk_document(text: str, split_prose: Callable[[str], List[str]],
                 headers = header
         since_table = ""
 
-        if rows:
-            chunks.extend(_chunk_rows(title, headers, rows, limit, count_tokens))
+        labelled = []
+        for i, cells in enumerate(rows):
+            if _section_name(cells) and i + 1 < len(rows):
+                section = _section_name(cells)
+            elif not _is_numbering(cells):
+                if "grand total" in " ".join(cells).lower():
+                    section = ""        # covers the whole table, not the last group
+                labelled.append((section, cells))
+
+        if labelled:
+            chunks.extend(_chunk_rows(title, headers, labelled, limit, count_tokens))
         else:                                   # heading-only table: keep its text
             pending = f"{pending}\n\n{' | '.join(filter(None, header))}".strip()
 

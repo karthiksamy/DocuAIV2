@@ -219,6 +219,11 @@ ANSWER_FORMAT = (
     "'A: value; B: value'. Never copy that raw form into the answer.\n"
     "  - Use the original column names, one record per row, every matching record included. "
     "Leave out columns that are empty for every record.\n"
+    "  - Rows under a different 'Table:' title belong to a different table: give each its own "
+    "table with a short heading, never mix them.\n"
+    "  - Copy values exactly. If a record has no value for a column write '-', never 0.\n"
+    "  - If several rows share the same name, add the column that tells them apart "
+    "(serial number, survey number, location, section). Put total rows last.\n"
     "  - Put a blank line before the table and a |---| line under the heading row. "
     "Use <br> for a line break inside a cell. Never put a table in a code block.\n"
 )
@@ -882,25 +887,31 @@ async def _unified_search(
     return doc_chunks, web_chunks, sources
 
 
+# System prompt, answer rules and question
+_PROMPT_TOKENS = 2000
+
+
+def _estimate_tokens(text: str) -> int:
+    """Rough and on the high side. Tables need far more tokens per character than
+    prose, because many models spend one token on every digit and separator."""
+    return len(re.findall(r"[A-Za-z]{1,6}|[0-9]|[^\sA-Za-z0-9]", text))
+
+
 def _build_context_string(doc_chunks: List[Dict], web_chunks: List[Dict]) -> str:
     """
     Assemble ranked chunks into the context block injected into the prompt.
 
-    Two guardrails prevent context overflow and noise:
-      1. Top-K cap     — at most 15 doc chunks; RRF already ranks by relevance so
-                         low-relevance chunks are naturally at the tail of the list.
-      2. Char budget   — total context is capped at (num_ctx - 1800) * 3 chars
-                         so the full block always fits inside the model's context window.
+    At most 15 document chunks are used (best first), and only as many as fit the
+    model's context window next to the prompt and the answer. Anything beyond that
+    would make the model silently lose part of the excerpts.
     """
-    # Reserve ~1800 tokens for system prompt + question + response headroom.
-    # Remaining tokens × 3 chars/token gives a safe character budget.
     num_ctx = _runtime_cfg.llm_context_size
-    char_budget = max(8000, (num_ctx - 1800) * 3)
+    token_budget = max(2000, num_ctx - _PROMPT_TOKENS - max(1000, num_ctx // 5))
 
     parts: List[str] = []
-    used_chars = 0
+    used_tokens = used_docs = 0
 
-    # Doc chunks — already sorted by RRF score (best first); take top 15 then apply char budget
+    # Doc chunks — already sorted by RRF score (best first); take top 15 then apply token budget
     relevant_docs = doc_chunks[:15]
     if relevant_docs:
         parts.append("=== DOCUMENT EXCERPTS ===")
@@ -909,12 +920,13 @@ def _build_context_string(doc_chunks: List[Dict], web_chunks: List[Dict]) -> str
             fname = c["metadata"].get("filename", "Unknown document")
             score = c.get("score", 0)
             header = f"\n[Excerpt {i} — {fname} (relevance: {score:.2f})]"
-            entry_chars = len(header) + len(chunk_text)
-            if used_chars + entry_chars > char_budget:
+            entry_tokens = _estimate_tokens(header + chunk_text)
+            if used_tokens + entry_tokens > token_budget:
                 break
             parts.append(header)
             parts.append(chunk_text)
-            used_chars += entry_chars
+            used_tokens += entry_tokens
+            used_docs += 1
 
     # Web chunks — filtered by source threshold, same budget pool
     relevant_web = [c for c in web_chunks if c.get("score", 0) >= SOURCE_SCORE_THRESHOLD]
@@ -926,22 +938,22 @@ def _build_context_string(doc_chunks: List[Dict], web_chunks: List[Dict]) -> str
             label = f"{title} ({url})" if title else url
             chunk_text = c["content"]
             header = f"\n[Web {i}: {label}]"
-            entry_chars = len(header) + len(chunk_text)
-            if used_chars + entry_chars > char_budget:
+            entry_tokens = _estimate_tokens(header + chunk_text)
+            if used_tokens + entry_tokens > token_budget:
                 break
             parts.append(header)
             parts.append(chunk_text)
-            used_chars += entry_chars
+            used_tokens += entry_tokens
 
     if not parts:
         return ""
 
     logger.info(
         "Context built",
-        doc_chunks_used=len(relevant_docs) if relevant_docs else 0,
-        doc_chunks_filtered=len(doc_chunks) - len(relevant_docs),
-        total_chars=used_chars,
-        char_budget=char_budget,
+        doc_chunks_used=used_docs,
+        doc_chunks_left_out=len(doc_chunks) - used_docs,
+        tokens=used_tokens,
+        token_budget=token_budget,
     )
     return "\n---CONTEXT START---\n" + "\n".join(parts) + "\n---CONTEXT END---"
 
