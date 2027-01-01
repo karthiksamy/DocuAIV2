@@ -20,6 +20,7 @@ from sqlalchemy import or_, func as sqlfunc
 from app.models.document import Document, ChatSession, ChatMessage, KnowledgeGap
 from app.api._sse import err_event as _err_event
 from app.services.ai_service import chat_stream, get_model_names
+from app.services import full_report
 from app.services.doc_generator import generate_document, EXPORT_FORMATS
 
 router = APIRouter()
@@ -601,6 +602,22 @@ async def stream_chat(
     db.add(user_msg)
     await db.commit()
 
+    # ── Requests about a whole report read all of it, not only the best matches ─
+    report_doc, scope_note = None, ""
+    if full_report.wants_full_report(request.message) and not request.image:
+        from app.api.documents import _doc_access_filter
+        chosen = list(dict.fromkeys(request.document_ids or [])) or \
+            [d for d in (request.document_id or session.document_id,) if d]
+        if len(chosen) == 1:
+            report_doc = (await db.execute(_doc_access_filter(
+                select(Document).where(Document.id == chosen[0], Document.is_indexed == True), current_user,
+            ))).scalar_one_or_none()
+        if report_doc is None:
+            scope_note = ("\n\n---\n**This answer uses only the best-matching parts of your documents, not a whole "
+                          "report.** To have a report read in full, select that one document for the chat "
+                          "and send the request again.")
+    report_args = (report_doc.id, report_doc.original_filename) if report_doc else None
+
     # ── SSE event generator ───────────────────────────────────────────────────
     async def event_generator() -> AsyncGenerator[str, None]:
         full_response = ""
@@ -622,6 +639,10 @@ async def stream_chat(
 
             async def _fill_queue():
                 try:
+                    if report_args:
+                        async for chunk in full_report.full_report_stream(user_content, *report_args, model=model):
+                            await queue.put(chunk)
+                        return
                     async for chunk in chat_stream(
                         messages=messages,
                         model=model,
@@ -664,6 +685,9 @@ async def stream_chat(
                         elif data["type"] == "status":
                             yield f"data: {chunk}\n\n"
                         elif data["type"] == "done":
+                            if scope_note and not export_fmt:
+                                full_response += scope_note
+                                yield f"data: {json.dumps({'type': 'token', 'content': scope_note})}\n\n"
                             sources       = data.get("sources", [])
                             response_time = data.get("response_time_ms", 0)
                         elif data["type"] == "error":

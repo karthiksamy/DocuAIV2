@@ -881,6 +881,7 @@ export const streamChat = (
   onError: (err: string) => void,
   onFileReady?: (data: { format: string; filename: string; mime: string; data: string; size: number }) => void,
   onGeneratingDocument?: (data: { format: string; title: string }) => void,
+  onStatus?: (text: string) => void,
 ): AbortController => {
   const token = useAuthStore.getState().accessToken
   const baseUrl = import.meta.env.VITE_API_URL || ''
@@ -937,6 +938,8 @@ export const streamChat = (
           sessionId = data.session_id
         } else if (data.type === 'token') {
           onToken(data.content)
+        } else if (data.type === 'status') {
+          onStatus?.(data.content)
         } else if (data.type === 'generating_document') {
           onGeneratingDocument?.({ format: data.format, title: data.title })
         } else if (data.type === 'building_file') {

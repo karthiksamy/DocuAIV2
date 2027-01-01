@@ -411,6 +411,12 @@ def stage_llm(self, data):
         raise self.retry(exc=e, countdown=60)
 
 
+def strip_pages(text: str) -> str:
+    """Text without the page markers that only chunking uses."""
+    from app.services.table_chunker import strip_pages as _strip
+    return _strip(text)
+
+
 @celery_app.task(bind=True, name="app.worker.stage_categorize", max_retries=2)
 def stage_categorize(self, data, auto_categorize=False):
     if not auto_categorize:
@@ -431,7 +437,7 @@ def stage_categorize(self, data, auto_categorize=False):
             "- confidence: a number 0.0-1.0 indicating how confident you are in the classification\n"
             "Return ONLY a valid JSON object in the exact format below, with no other text:\n"
             '{"title": "...", "summary": "...", "tags": ["tag1", "tag2"], "classification": "Report", "confidence": 0.85}\n\n'
-            f"Document Text:\n{data['text'][:3000]}"
+            f"Document Text:\n{strip_pages(data['text'])[:3000]}"
         )
 
         result = _run(chat_simple([{"role": "user", "content": prompt}], model=None, document_id=None, owner_id=None))
@@ -531,7 +537,7 @@ def stage_store(self, data, owner_id, division_id, category_id, subcategory_id, 
     _update_document_status(data["document_id"], "storing")
 
     try:
-        doc_type  = detect_document_type(data["filename"], data["text"])
+        doc_type  = detect_document_type(data["filename"], strip_pages(data["text"]))
         file_type = data.get("file_type", "pdf")   # actual type, not hardcoded
         
         # Merge auto_tags into tags
@@ -602,11 +608,11 @@ def stage_store(self, data, owner_id, division_id, category_id, subcategory_id, 
 
         # ── Auto-summarize (fire-and-forget, non-blocking) ───────────────────
         summarize_document.apply_async(
-            args=[data["document_id"], data["text"][:6000]],
+            args=[data["document_id"], strip_pages(data["text"])[:6000]],
             countdown=5,
         )
         stage_graph_extraction.apply_async(
-            args=[{"document_id": data["document_id"], "text": data["text"][:3000]}],
+            args=[{"document_id": data["document_id"], "text": strip_pages(data["text"])[:3000]}],
             countdown=5,
         )
 

@@ -29,6 +29,17 @@ def page_scores(result) -> list:
         return []
 
 
+def page_texts(doc, whole: str) -> list:
+    """[[page number, markdown], ...]; [] if that would lose any of the text."""
+    try:
+        pages = [[n, doc.export_to_markdown(page_no=n)] for n in sorted(doc.pages)]
+        size = lambda text: sum(c.isalnum() for c in text)
+        return pages if sum(size(t) for _, t in pages) >= size(whole) else []
+    except Exception as e:
+        print(f"[docling] page numbers unavailable: {e!r}", flush=True)
+        return []
+
+
 @app.get("/health")
 def health():
     return {"status": "ok", "service": "docling"}
@@ -52,7 +63,8 @@ async def extract(file: UploadFile = File(...)):
         markdown   = doc.export_to_markdown()
         structured = doc.export_to_dict()
 
-        return {"markdown": markdown, "content": structured, "page_scores": page_scores(result)}
+        return {"markdown": markdown, "content": structured, "page_scores": page_scores(result),
+                "pages": page_texts(doc, markdown)}
     except Exception as e:
         raise HTTPException(status_code=500, detail=repr(e))
     finally:

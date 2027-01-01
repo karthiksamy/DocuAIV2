@@ -22,6 +22,27 @@ _SEPARATOR_RE = re.compile(r"^\s*\|(\s*:?-+:?\s*\|)+\s*$")
 _YEAR_RE = re.compile(r"^(19|20)\d\d([-/–]\d{2,4})?$")
 
 
+# Written into the text before each page so chunks know their page; never stored
+_PAGE_RE = re.compile(r"\[\[page:(\d+)\]\]")
+
+
+def mark_page(number: int, text: str) -> str:
+    return f"[[page:{number}]]\n\n{text}" if text.strip() else ""
+
+
+def strip_pages(text: str) -> str:
+    return _PAGE_RE.sub("", text).strip()
+
+
+def split_pages(text: str) -> List[str]:
+    """Text cut at the page markers, with the markers as separate items."""
+    return [part for part in re.split(r"(\[\[page:\d+\]\])", text) if part.strip()]
+
+
+def is_page_mark(text: str) -> bool:
+    return bool(_PAGE_RE.fullmatch(text.strip()))
+
+
 def split_blocks(text: str) -> List[Tuple[str, str]]:
     """Split markdown into ("prose", text) and ("table", text) blocks, in order."""
     blocks: List[Tuple[str, str]] = []
@@ -183,6 +204,38 @@ def _chunk_rows(title: str, headers: List[str], rows: List[Tuple[str, List[str]]
 
 def chunk_document(text: str, split_prose: Callable[[str], List[str]],
                    count_tokens: Callable[[str], int], chunk_size: int) -> List[str]:
+    return [chunk for chunk, _ in chunk_with_pages(text, split_prose, count_tokens, chunk_size)]
+
+
+def chunk_with_pages(text: str, split_prose: Callable[[str], List[str]],
+                     count_tokens: Callable[[str], int], chunk_size: int) -> List[Tuple[str, str]]:
+    """Chunks with their page ("12", "12-13", or "" when the text has no page markers)."""
+    order = [int(n) for n in _PAGE_RE.findall(text)]
+    out: List[Tuple[str, str]] = []
+    current = None
+    for chunk in _chunk_marked(text, split_prose, count_tokens, chunk_size):
+        marks = [int(n) for n in _PAGE_RE.findall(chunk)]
+        first = current
+        if marks:
+            at = order.index(marks[0])
+            # Text before the first marker belongs to the page before it
+            first = marks[0] if at == 0 or _PAGE_RE.match(chunk.strip()) else order[at - 1]
+            current = marks[-1]
+            if _PAGE_RE.search(chunk.strip()[-16:]) and chunk.strip().endswith("]]") and len(marks) > 1:
+                last = marks[-2]        # nothing of the last page is in this chunk yet
+            else:
+                last = marks[-1]
+        else:
+            last = current
+        body = strip_pages(chunk)
+        if body:
+            page = "" if first is None else str(first) if first >= last else f"{first}-{last}"
+            out.append((body, page))
+    return out
+
+
+def _chunk_marked(text: str, split_prose: Callable[[str], List[str]],
+                  count_tokens: Callable[[str], int], chunk_size: int) -> List[str]:
     """
     Chunk a document: prose through split_prose, tables row by row.
     split_prose must itself respect chunk_size.
@@ -197,15 +250,18 @@ def chunk_document(text: str, split_prose: Callable[[str], List[str]],
     since_table = ""         # prose since the previous table
     headers: List[str] = []
     title = ""
+    page = ""                # marker of the page being read
     section = ""             # carried over when a table continues on the next page
 
     for kind, block in blocks:
         if kind == "prose":
             pending = f"{pending}\n\n{block}".strip()
-            since_table = block
+            since_table = strip_pages(block)
+            marks = _PAGE_RE.findall(block)
+            page = f"[[page:{marks[-1]}]]\n" if marks else page
             continue
 
-        if pending and count_tokens(pending) >= _MIN_PROSE_TOKENS:
+        if pending and count_tokens(strip_pages(pending)) >= _MIN_PROSE_TOKENS:
             chunks.extend(split_prose(pending))
             pending = ""
 
@@ -237,7 +293,7 @@ def chunk_document(text: str, split_prose: Callable[[str], List[str]],
                 labelled.append((section, cells))
 
         if labelled:
-            chunks.extend(_chunk_rows(title, headers, labelled, limit, count_tokens))
+            chunks.extend(page + c for c in _chunk_rows(title, headers, labelled, limit, count_tokens))
         else:                                   # heading-only table: keep its text
             pending = f"{pending}\n\n{' | '.join(filter(None, header))}".strip()
 

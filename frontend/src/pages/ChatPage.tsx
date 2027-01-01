@@ -28,6 +28,7 @@ interface LocalMessage {
   content: string
   sources?: Source[]
   isStreaming?: boolean
+  status?: string   // what the server is doing before the first word arrives
   created_at?: string
   image?: string
   fileAttachment?: FileAttachment
@@ -166,7 +167,10 @@ function MessageBubble({ msg, prevMsg, sessionId, onCopy }: { msg: LocalMessage;
           : undefined
         }>
           {msg.isStreaming && !msg.content ? (
-            <TypingIndicator />
+            <div className="flex items-center gap-2 text-sm" style={{ color: 'var(--text-muted)' }}>
+              <TypingIndicator />
+              {msg.status && <span>{msg.status}</span>}
+            </div>
           ) : (
             <div className={clsx('chat-content text-sm', isUser && 'text-white')}>
               {isUser && msg.image && (
@@ -489,7 +493,12 @@ export default function ChatPage() {
           const updated = [...prev]
           const last = updated[updated.length - 1]
           if (last?.role === 'assistant') {
-            updated[updated.length - 1] = { ...last, content: 'Sorry, an error occurred.', isStreaming: false }
+            updated[updated.length - 1] = {
+              ...last,
+              // keep what was already written
+              content: last.content ? `${last.content}\n\n**Stopped:** ${err}` : `Sorry, an error occurred. ${err}`,
+              isStreaming: false,
+            }
           }
           return updated
         })
@@ -506,6 +515,13 @@ export default function ChatPage() {
             updated[lastIdx] = { ...updated[lastIdx], fileAttachment: fileData }
           }
           return updated
+        })
+      },
+      undefined,
+      (status) => {
+        setMessages(prev => {
+          const last = prev[prev.length - 1]
+          return last?.role === 'assistant' ? [...prev.slice(0, -1), { ...last, status }] : prev
         })
       },
     )

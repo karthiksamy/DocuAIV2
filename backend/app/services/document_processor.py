@@ -435,12 +435,18 @@ def _pdf_part(file_path: str, first: int, last: int, whole: bool = False) -> byt
         return _images_to_pdf(images, 200)
 
 
-async def _docling_extract(pdf_bytes: bytes, name: str) -> Tuple[str, list]:
-    """(markdown, OCR confidence per page); "" when it found pictures only. Raises on failure."""
+async def _docling_extract(pdf_bytes: bytes, name: str, first: int = 1) -> Tuple[str, list]:
+    """first: page number of the PDF's first page in the whole document.
+
+    (markdown, OCR confidence per page); "" when it found pictures only. Raises on failure."""
     result = await ocr_client.extract_pdf("docling", pdf_bytes, name)
     text = result.get("markdown", "") or result.get("text", "")
     if not text.replace("<!-- image -->", "").strip():
         return "", []
+    pages = result.get("pages") or []       # [[page number within this PDF, markdown], ...]
+    if pages:
+        text = "\n\n".join(filter(None, (
+            table_chunker.mark_page(first + number - 1, page) for number, page in pages)))
     return text, result.get("page_scores") or []
 
 
@@ -480,14 +486,14 @@ async def _docling_pdf(file_path: str, page_count: int, engine: str,
                 data = (await asyncio.to_thread(_pdf_part, file_path, first, last, len(parts) == 1)
                         if page_count else Path(file_path).read_bytes())
                 try:
-                    text, scores = await _docling_extract(data, name)
+                    text, scores = await _docling_extract(data, name, first)
                 except (httpx.NetworkError, httpx.RemoteProtocolError, httpx.ConnectTimeout):
                     if not worked:
                         logger.warning("Docling service is not reachable")
                         return ""
                     down = not await _wait_for_docling()
                     if not down:
-                        text, scores = await _docling_extract(data, name)
+                        text, scores = await _docling_extract(data, name, first)
             except Exception as e:
                 logger.warning("Docling could not read these pages",
                                pages=f"{first}-{last}", error=repr(e))
@@ -629,7 +635,8 @@ async def _ocr_pages(file_path: str, engine: str, first: int = 1,
             chars=len(text),
         )
 
-    raw_text = "\n\n".join(page_texts)
+    raw_text = "\n\n".join(filter(None, (
+        table_chunker.mark_page(n, t) for n, t in enumerate(page_texts, first))))
     engine_summary = ", ".join(f"p{i}:{e}" for i, e in enumerate(page_engines, first))
     logger.info(
         "Stage 1: all pages done",
@@ -1077,7 +1084,11 @@ async def llm_correct_text(text: str) -> str:
         if kind == "table":
             pieces.append((False, block))
         else:
-            pieces.extend((True, c) for c in _split_for_llm(block))
+            for part in table_chunker.split_pages(block):
+                if table_chunker.is_page_mark(part):
+                    pieces.append((False, part))
+                else:
+                    pieces.extend((True, c) for c in _split_for_llm(part))
     if not any(fix for fix, _ in pieces):
         return text
 
@@ -1140,9 +1151,10 @@ def _chunk_and_store(
         nodes = splitter.get_nodes_from_documents([LlamaDocument(text=part)])
         return [n.text.strip() for n in nodes if n.text.strip()]
 
-    chunks = table_chunker.chunk_document(
+    paged = table_chunker.chunk_with_pages(
         text, _split_prose, lambda t: len(tokenize(t)), runtime_cfg.chunk_size,
     )
+    chunks = [chunk for chunk, _ in paged]
 
     if not chunks:
         logger.warning("Stage 5: no chunks produced", document_id=document_id)
@@ -1161,6 +1173,8 @@ def _chunk_and_store(
             "total_chunks": str(len(chunks)),
             "pipeline":     "docling+surya+normalize+llm+pgvector",
         }
+        if paged[i][1]:
+            meta["page"] = paged[i][1]
         if division_id is not None:
             meta["division_id"] = str(division_id)
         if category_id is not None:
@@ -1350,7 +1364,10 @@ def _is_pdf_text_native(file_path: str) -> tuple[bool, str, int]:
             is_native=is_native,
         )
 
-        return is_native, full_text if is_native else "", page_count
+        if not is_native:
+            return False, "", page_count
+        marked = (table_chunker.mark_page(n, t) for n, t in enumerate(page_texts, 1))
+        return True, "\n\n".join(filter(None, marked)), page_count
 
     except ImportError:
         logger.warning(
@@ -1487,7 +1504,7 @@ async def process_and_index_document(
 
     # ── Stage 5: Chunk + store ───────────────────────── worker CPU ──────────
     logger.info("Stage 5: LlamaIndex chunk → pgvector store")
-    doc_type = detect_document_type(filename, corrected)
+    doc_type = detect_document_type(filename, table_chunker.strip_pages(corrected))
 
     try:
         deleted = delete_by_metadata(DOC_TABLE, "document_id", str(document_id))

@@ -897,7 +897,23 @@ def _estimate_tokens(text: str) -> int:
     return len(re.findall(r"[A-Za-z]{1,6}|[0-9]|[^\sA-Za-z0-9]", text))
 
 
-def _build_context_string(doc_chunks: List[Dict], web_chunks: List[Dict], question: str = "") -> str:
+def _fit_history(messages: List[Dict], token_budget: int) -> List[Dict]:
+    """The last message plus as many earlier ones, newest first, as fit the budget."""
+    kept = [messages[-1]] if messages else []
+    for msg in reversed(messages[:-1]):
+        size = _estimate_tokens(msg["content"])
+        if size > token_budget:
+            if token_budget > 100:      # keep the start of a long message
+                share = token_budget / size
+                kept.insert(0, {**msg, "content": msg["content"][:int(len(msg["content"]) * share)] + " ..."})
+            break
+        token_budget -= size
+        kept.insert(0, msg)
+    return kept
+
+
+def _build_context_string(doc_chunks: List[Dict], web_chunks: List[Dict], question: str = "",
+                          history_tokens: int = 0) -> str:
     """
     Assemble ranked chunks into the context block injected into the prompt.
 
@@ -907,7 +923,7 @@ def _build_context_string(doc_chunks: List[Dict], web_chunks: List[Dict], questi
     """
     num_ctx = _runtime_cfg.llm_context_size
     long_question = max(0, _estimate_tokens(question) - 300)
-    token_budget = max(2000, num_ctx - _PROMPT_TOKENS - long_question - max(1000, num_ctx // 5))
+    token_budget = max(2000, num_ctx - _PROMPT_TOKENS - long_question - history_tokens - max(1000, num_ctx // 5))
 
     parts: List[str] = []
     used_tokens = used_docs = 0
@@ -920,7 +936,9 @@ def _build_context_string(doc_chunks: List[Dict], web_chunks: List[Dict], questi
             chunk_text = c["content"][:4000]
             fname = c["metadata"].get("filename", "Unknown document")
             score = c.get("score", 0)
-            header = f"\n[Excerpt {i} — {fname} (relevance: {score:.2f})]"
+            page = c["metadata"].get("page")
+            page = f", page {page}" if page else ""
+            header = f"\n[Excerpt {i} — {fname}{page} (relevance: {score:.2f})]"
             entry_tokens = _estimate_tokens(header + chunk_text)
             if used_tokens + entry_tokens > token_budget:
                 break
@@ -1017,8 +1035,11 @@ async def _stream_openai_compat_chat(
     temperature: float,
     max_tokens: int,
     api_key: str = "",
+    report_finish: bool = False,
 ) -> AsyncGenerator[str, None]:
     """
+    report_finish: also yield {"type": "finish", "reason": ...} at the end.
+
     Stream SSE tokens from any /v1/chat/completions compatible endpoint.
     Applies TCP keepalive, per-operation timeouts, and connect-error retry so
     that all backends (vLLM, LocalAI, LM Studio, llama.cpp, AnythingLLM) are
@@ -1030,6 +1051,7 @@ async def _stream_openai_compat_chat(
 
     last_err: Exception | None = None
     tokens_yielded = False
+    reason = ""
     for attempt in range(3):
         if attempt:
             await asyncio.sleep(2 ** attempt)   # 2 s → 4 s backoff
@@ -1059,9 +1081,12 @@ async def _stream_openai_compat_chat(
                             continue
                         raw = line[6:]
                         if raw.strip() == "[DONE]":
+                            if report_finish:
+                                yield json.dumps({"type": "finish", "reason": reason or "stop"})
                             return
                         try:
                             data = json.loads(raw)
+                            reason = data["choices"][0].get("finish_reason") or reason
                             token = data["choices"][0].get("delta", {}).get("content", "")
                             if token:
                                 tokens_yielded = True
@@ -1069,6 +1094,8 @@ async def _stream_openai_compat_chat(
                         except (json.JSONDecodeError, KeyError, IndexError):
                             continue
             last_err = None
+            if report_finish:
+                yield json.dumps({"type": "finish", "reason": reason or "interrupted"})
             break   # success
         except httpx.ConnectError as exc:
             last_err = exc
@@ -1091,6 +1118,187 @@ async def _stream_openai_compat_chat(
         yield json.dumps({"type": "error",
             "content": f"Cannot reach AI backend at {url} after 3 attempts. "
                        "Check that the service is running and try again."})
+
+
+async def generate(model: str, messages: List[Dict], temperature: float,
+                   max_tokens: int) -> AsyncGenerator[Dict, None]:
+    """
+    Stream one reply from the configured chat backend, without any document search.
+    Events: token, status, error and, last, finish with its reason: "stop" (complete),
+    "length" (out of space) or "interrupted".
+    """
+    chat_backend = _runtime_cfg.chat_backend
+
+    try:
+        if chat_backend in ("vllm", "localai", "lmstudio", "llamacpp"):
+            # ── OpenAI-compatible /v1/chat/completions backends ──────────────
+            if chat_backend == "vllm":
+                _host = _runtime_cfg.vllm_host
+                _chat_model = _runtime_cfg.vllm_chat_model or model
+                _api_key = ""
+            elif chat_backend == "localai":
+                _host = _runtime_cfg.localai_host
+                _chat_model = _runtime_cfg.localai_chat_model or model
+                _api_key = _runtime_cfg.localai_api_key
+            elif chat_backend == "lmstudio":
+                _host = _runtime_cfg.lmstudio_host
+                _chat_model = _runtime_cfg.lmstudio_chat_model or model
+                _api_key = _runtime_cfg.lmstudio_api_key
+            else:  # llamacpp
+                _host = _runtime_cfg.llamacpp_host
+                _chat_model = _runtime_cfg.llamacpp_chat_model or model
+                _api_key = ""
+            url = f"{_strip_api_version(_host)}/v1/chat/completions"
+            async for chunk in _stream_openai_compat_chat(
+                url, _chat_model, messages, temperature, max_tokens, _api_key, report_finish=True
+            ):
+                yield json.loads(chunk)
+            return
+        elif chat_backend == "anythingllm":
+            # ── AnythingLLM — host already includes the API prefix ────────────
+            # e.g. http://svc-anythingllm:3001/api/openai  → .../chat/completions
+            any_model = _runtime_cfg.anythingllm_chat_model or model
+            host = _runtime_cfg.anythingllm_host.rstrip('/')
+            url = f"{host}/chat/completions"
+            async for chunk in _stream_openai_compat_chat(
+                url, any_model, messages, temperature, max_tokens,
+                _runtime_cfg.anythingllm_api_key, report_finish=True
+            ):
+                yield json.loads(chunk)
+            return
+        else:
+            # ── Ollama streaming ─────────────────────────────────────────────
+            # Emit a status ping immediately so the browser/Nginx connection
+            # doesn't time out during model loading or KV-cache prefill.
+            yield {"type": "status", "content": "Thinking..."}
+
+            # Pre-warm: if the model isn't yet loaded, a streaming request sits
+            # idle for several seconds (load_duration).  That idle gap can be
+            # killed by Docker's conntrack or WSL2's NAT before our keepalive
+            # probes fire.  A quick non-streaming generate with an empty prompt
+            # blocks here until the model is resident in VRAM, so the
+            # subsequent streaming request sees the first token almost instantly.
+            try:
+                async with httpx.AsyncClient(
+                    timeout=httpx.Timeout(120, connect=5),
+                ) as wc:
+                    ps_resp = await wc.get(f"{_eff_ollama_host()}/api/ps")
+                    loaded = {m.get("name", "") for m in ps_resp.json().get("models", [])} \
+                             if ps_resp.status_code == 200 else set()
+                if model not in loaded:
+                    async with httpx.AsyncClient(
+                        timeout=httpx.Timeout(120, connect=5),
+                        transport=_make_streaming_transport(),
+                    ) as wc:
+                        await wc.post(
+                            f"{_eff_ollama_host()}/api/generate",
+                            json={"model": model, "prompt": "", "keep_alive": -1, "stream": False,
+                                  # same size as the chat below, or the model is loaded twice
+                                  "options": {"num_ctx": _runtime_cfg.llm_context_size}},
+                        )
+            except Exception as e:  # best-effort — proceed even if warmup fails
+                logger.warning("Model pre-load failed", model=model, error=repr(e))
+
+            url = f"{_eff_ollama_host()}/api/chat"
+            last_err: Exception | None = None
+            tokens_yielded = False
+            for attempt in range(3):
+                if attempt:
+                    await asyncio.sleep(2 ** attempt)
+                try:
+                    async with httpx.AsyncClient(
+                        timeout=httpx.Timeout(connect=10, read=300, write=30, pool=10),
+                        transport=_make_streaming_transport(),
+                    ) as client:
+                        async with client.stream(
+                            "POST", url,
+                            json={
+                                "model":      model,
+                                "messages":   messages,
+                                "stream":     True,
+                                "keep_alive": -1,
+                                "options":  {
+                                    "temperature": temperature,
+                                    "top_p":       0.9,
+                                    "num_predict": max_tokens,
+                                    "num_ctx":     _runtime_cfg.llm_context_size,
+                                },
+                            },
+                        ) as response:
+                            if response.status_code == 404:
+                                logger.error("Ollama model not found", model=model)
+                                yield {"type": "error",
+                                    "content": f"Model '{model}' is not installed. Go to Models page to pull it."}
+                                return
+                            if response.status_code != 200:
+                                body = await response.aread()
+                                logger.error("Ollama returned error status",
+                                             status=response.status_code, body=body[:300].decode(errors="replace"))
+                                yield {"type": "error",
+                                    "content": f"Ollama returned HTTP {response.status_code}."}
+                                return
+                            async for line in response.aiter_lines():
+                                if line:
+                                    try:
+                                        data = json.loads(line)
+                                        if "message" in data and "content" in data["message"]:
+                                            token = data["message"]["content"]
+                                            tokens_yielded = True
+                                            yield {"type": "token", "content": token}
+                                        if data.get("done"):
+                                            reason = data.get("done_reason") or "stop"
+                                            logger.info("LLM reply finished", model=model, reason=reason,
+                                                        prompt_tokens=data.get("prompt_eval_count"),
+                                                        reply_tokens=data.get("eval_count"),
+                                                        context=_runtime_cfg.llm_context_size)
+                                            yield {"type": "finish", "reason": reason}
+                                            return
+                                    except json.JSONDecodeError:
+                                        continue
+                    # The stream ended without Ollama's closing message
+                    logger.warning("Ollama ended the reply early", model=model)
+                    yield {"type": "finish", "reason": "interrupted"}
+                    return
+                except httpx.ConnectError as exc:
+                    last_err = exc
+                    logger.warning("Ollama connect error, retrying",
+                                   attempt=attempt + 1, error=str(exc))
+                    continue
+                except httpx.RemoteProtocolError as exc:
+                    logger.warning("Ollama dropped connection mid-stream", error=str(exc))
+                    if not tokens_yielded:
+                        last_err = exc
+                        continue
+                    yield {"type": "error",
+                        "content": "Ollama dropped the connection mid-generation. "
+                                   "The partial response above is what was received. "
+                                   "Try again or ask for the rest explicitly."}
+                    return
+            if last_err is not None:
+                yield {"type": "error",
+                    "content": f"Cannot reach Ollama at {_eff_ollama_host()} after 3 attempts. "
+                               "Check that Ollama is running and try again."}
+                return
+
+    except httpx.ConnectError as e:
+        _backend_map = {
+            "vllm":        ("vLLM",        _runtime_cfg.vllm_host),
+            "anythingllm": ("AnythingLLM", _runtime_cfg.anythingllm_host),
+            "localai":     ("LocalAI",     _runtime_cfg.localai_host),
+            "lmstudio":    ("LM Studio",   _runtime_cfg.lmstudio_host),
+            "llamacpp":    ("llama.cpp",   _runtime_cfg.llamacpp_host),
+        }
+        backend_label, host_label = _backend_map.get(chat_backend, ("Ollama", _eff_ollama_host()))
+        logger.error("Chat backend unreachable", backend=backend_label, host=host_label, error=str(e))
+        yield {"type": "error",
+            "content": f"Cannot reach {backend_label} at {host_label}. Make sure the service is running."}
+    except httpx.TimeoutException as e:
+        logger.error("Chat backend timeout", backend=chat_backend, error=str(e))
+        yield {"type": "error",
+            "content": "Request timed out. The model may still be loading — try again."}
+    except Exception as e:
+        logger.error("Chat stream error", error=str(e))
+        yield {"type": "error", "content": f"An error occurred: {str(e)}"}
 
 
 # ── Main streaming chat ───────────────────────────────────────────────────────
@@ -1218,13 +1426,17 @@ async def chat_stream(
         except Exception as e:
             logger.warning("RAG search failed — answering without context", error=str(e))
 
-    context_str = _build_context_string(doc_chunks, web_chunks, user_message)
+    # Earlier messages get a share of the context window; a translation needs the whole previous answer
+    history_tokens = 0
+    if len(messages) > 1:
+        history_tokens = _runtime_cfg.llm_context_size // (3 if translation_target else 8)
+    context_str = _build_context_string(doc_chunks, web_chunks, user_message, history_tokens)
     if graph_context:
         context_str += "\n\n---KNOWLEDGE GRAPH RELATIONSHIPS---\n" + "\n".join(graph_context)
 
-    # Build Ollama message list — cap history to last 20 messages to keep prompt small and fast
+    # Build Ollama message list — cap history to last 20 messages, as far as they fit
     _MAX_HISTORY = 20
-    recent_messages = messages[-_MAX_HISTORY:] if len(messages) > _MAX_HISTORY else messages
+    recent_messages = _fit_history(messages[-_MAX_HISTORY:], history_tokens)
 
     ollama_messages = [{"role": "system", "content": active_system_prompt}]
     for i, msg in enumerate(recent_messages):
@@ -1268,208 +1480,37 @@ async def chat_stream(
         })
         return
 
-    # ── Backend-aware streaming ────────────────────────────────────────────────
     full_response = ""
-    done_payload = {
+    reason = ""
+    async for event in generate(model, ollama_messages, temperature, max_tokens):
+        if event["type"] == "finish":
+            reason = event["reason"]
+            continue
+        if event["type"] == "token":
+            full_response += event["content"]
+        yield json.dumps(event)
+        if event["type"] == "error":
+            return
+
+    # Never stop mid-answer without saying why
+    note = {
+        "length": "**The answer stopped here because the model ran out of space.** Start a new chat, "
+                  "ask for fewer sections at a time, or raise LLM Context Size in Admin.",
+        "interrupted": "**The answer was interrupted** because the AI service stopped responding. Please try again.",
+    }.get(reason) or ("" if full_response.strip() else
+                      "The model returned an empty answer. Try again or choose another chat model.")
+    if note:
+        note = f"\n\n{note}"
+        full_response += note
+        yield json.dumps({"type": "token", "content": note})
+    yield json.dumps({
+        "type": "done",
+        "response_time_ms": int((time.time() - start_time) * 1000),
+        "total_content": full_response,
         "sources":   sources,
         "doc_count": len(doc_chunks),
         "web_count": len(web_chunks),
-    }
-
-    chat_backend = _runtime_cfg.chat_backend
-
-    try:
-        if chat_backend in ("vllm", "localai", "lmstudio", "llamacpp"):
-            # ── OpenAI-compatible /v1/chat/completions backends ──────────────
-            if chat_backend == "vllm":
-                _host = _runtime_cfg.vllm_host
-                _chat_model = _runtime_cfg.vllm_chat_model or model
-                _api_key = ""
-            elif chat_backend == "localai":
-                _host = _runtime_cfg.localai_host
-                _chat_model = _runtime_cfg.localai_chat_model or model
-                _api_key = _runtime_cfg.localai_api_key
-            elif chat_backend == "lmstudio":
-                _host = _runtime_cfg.lmstudio_host
-                _chat_model = _runtime_cfg.lmstudio_chat_model or model
-                _api_key = _runtime_cfg.lmstudio_api_key
-            else:  # llamacpp
-                _host = _runtime_cfg.llamacpp_host
-                _chat_model = _runtime_cfg.llamacpp_chat_model or model
-                _api_key = ""
-            url = f"{_strip_api_version(_host)}/v1/chat/completions"
-            async for chunk in _stream_openai_compat_chat(
-                url, _chat_model, ollama_messages, temperature, max_tokens, _api_key
-            ):
-                data = json.loads(chunk)
-                if data["type"] == "error":
-                    yield chunk
-                    return
-                full_response += data["content"]
-                yield chunk
-            elapsed_ms = int((time.time() - start_time) * 1000)
-            yield json.dumps({
-                "type": "done",
-                "response_time_ms": elapsed_ms,
-                "total_content": full_response,
-                **done_payload,
-            })
-            return
-        elif chat_backend == "anythingllm":
-            # ── AnythingLLM — host already includes the API prefix ────────────
-            # e.g. http://svc-anythingllm:3001/api/openai  → .../chat/completions
-            any_model = _runtime_cfg.anythingllm_chat_model or model
-            host = _runtime_cfg.anythingllm_host.rstrip('/')
-            url = f"{host}/chat/completions"
-            async for chunk in _stream_openai_compat_chat(
-                url, any_model, ollama_messages, temperature, max_tokens,
-                _runtime_cfg.anythingllm_api_key
-            ):
-                data = json.loads(chunk)
-                if data["type"] == "error":
-                    yield chunk
-                    return
-                full_response += data["content"]
-                yield chunk
-            elapsed_ms = int((time.time() - start_time) * 1000)
-            yield json.dumps({
-                "type": "done",
-                "response_time_ms": elapsed_ms,
-                "total_content": full_response,
-                **done_payload,
-            })
-            return
-        else:
-            # ── Ollama streaming ─────────────────────────────────────────────
-            # Emit a status ping immediately so the browser/Nginx connection
-            # doesn't time out during model loading or KV-cache prefill.
-            yield json.dumps({"type": "status", "content": "Thinking..."})
-
-            # Pre-warm: if the model isn't yet loaded, a streaming request sits
-            # idle for several seconds (load_duration).  That idle gap can be
-            # killed by Docker's conntrack or WSL2's NAT before our keepalive
-            # probes fire.  A quick non-streaming generate with an empty prompt
-            # blocks here until the model is resident in VRAM, so the
-            # subsequent streaming request sees the first token almost instantly.
-            try:
-                async with httpx.AsyncClient(
-                    timeout=httpx.Timeout(connect=5, read=120),
-                ) as wc:
-                    ps_resp = await wc.get(f"{_eff_ollama_host()}/api/ps")
-                    loaded = {m.get("name", "") for m in ps_resp.json().get("models", [])} \
-                             if ps_resp.status_code == 200 else set()
-                if model not in loaded:
-                    async with httpx.AsyncClient(
-                        timeout=httpx.Timeout(connect=5, read=120),
-                        transport=_make_streaming_transport(),
-                    ) as wc:
-                        await wc.post(
-                            f"{_eff_ollama_host()}/api/generate",
-                            json={"model": model, "prompt": "", "keep_alive": -1, "stream": False},
-                        )
-            except Exception:
-                pass  # best-effort — proceed even if warmup fails
-
-            url = f"{_eff_ollama_host()}/api/chat"
-            last_err: Exception | None = None
-            tokens_yielded = False
-            for attempt in range(3):
-                if attempt:
-                    await asyncio.sleep(2 ** attempt)
-                try:
-                    async with httpx.AsyncClient(
-                        timeout=httpx.Timeout(connect=10, read=300, write=30, pool=10),
-                        transport=_make_streaming_transport(),
-                    ) as client:
-                        async with client.stream(
-                            "POST", url,
-                            json={
-                                "model":      model,
-                                "messages":   ollama_messages,
-                                "stream":     True,
-                                "keep_alive": -1,
-                                "options":  {
-                                    "temperature": temperature,
-                                    "top_p":       0.9,
-                                    "num_predict": max_tokens,
-                                    "num_ctx":     _runtime_cfg.llm_context_size,
-                                },
-                            },
-                        ) as response:
-                            if response.status_code == 404:
-                                logger.error("Ollama model not found", model=model)
-                                yield json.dumps({"type": "error",
-                                    "content": f"Model '{model}' is not installed. Go to Models page to pull it."})
-                                return
-                            if response.status_code != 200:
-                                body = await response.aread()
-                                logger.error("Ollama returned error status",
-                                             status=response.status_code, body=body[:300].decode(errors="replace"))
-                                yield json.dumps({"type": "error",
-                                    "content": f"Ollama returned HTTP {response.status_code}."})
-                                return
-                            async for line in response.aiter_lines():
-                                if line:
-                                    try:
-                                        data = json.loads(line)
-                                        if "message" in data and "content" in data["message"]:
-                                            token = data["message"]["content"]
-                                            full_response += token
-                                            tokens_yielded = True
-                                            yield json.dumps({"type": "token", "content": token})
-                                        if data.get("done"):
-                                            elapsed_ms = int((time.time() - start_time) * 1000)
-                                            yield json.dumps({
-                                                "type": "done",
-                                                "response_time_ms": elapsed_ms,
-                                                "total_content": full_response,
-                                                **done_payload,
-                                            })
-                                            return
-                                    except json.JSONDecodeError:
-                                        continue
-                    last_err = None
-                    break
-                except httpx.ConnectError as exc:
-                    last_err = exc
-                    logger.warning("Ollama connect error, retrying",
-                                   attempt=attempt + 1, error=str(exc))
-                    continue
-                except httpx.RemoteProtocolError as exc:
-                    logger.warning("Ollama dropped connection mid-stream", error=str(exc))
-                    if not tokens_yielded:
-                        last_err = exc
-                        continue
-                    yield json.dumps({"type": "error",
-                        "content": "Ollama dropped the connection mid-generation. "
-                                   "The partial response above is what was received. "
-                                   "Try again or ask for the rest explicitly."})
-                    return
-            if last_err is not None:
-                yield json.dumps({"type": "error",
-                    "content": f"Cannot reach Ollama at {_eff_ollama_host()} after 3 attempts. "
-                               "Check that Ollama is running and try again."})
-                return
-
-    except httpx.ConnectError as e:
-        _backend_map = {
-            "vllm":        ("vLLM",        _runtime_cfg.vllm_host),
-            "anythingllm": ("AnythingLLM", _runtime_cfg.anythingllm_host),
-            "localai":     ("LocalAI",     _runtime_cfg.localai_host),
-            "lmstudio":    ("LM Studio",   _runtime_cfg.lmstudio_host),
-            "llamacpp":    ("llama.cpp",   _runtime_cfg.llamacpp_host),
-        }
-        backend_label, host_label = _backend_map.get(chat_backend, ("Ollama", _eff_ollama_host()))
-        logger.error("Chat backend unreachable", backend=backend_label, host=host_label, error=str(e))
-        yield json.dumps({"type": "error",
-            "content": f"Cannot reach {backend_label} at {host_label}. Make sure the service is running."})
-    except httpx.TimeoutException as e:
-        logger.error("Chat backend timeout", backend=chat_backend, error=str(e))
-        yield json.dumps({"type": "error",
-            "content": "Request timed out. The model may still be loading — try again."})
-    except Exception as e:
-        logger.error("Chat stream error", error=str(e))
-        yield json.dumps({"type": "error", "content": f"An error occurred: {str(e)}"})
+    })
 
 
 async def chat_simple(
