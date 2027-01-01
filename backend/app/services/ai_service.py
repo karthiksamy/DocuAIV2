@@ -829,55 +829,37 @@ def _rewrite_query_with_history(messages: List[Dict]) -> str:
             query = query + f" {dot_form}"
             logger.info("Reference number dot-notation appended", number=ref_num, query=query[:80])
 
-    # Stage 3 — enrich follow-up queries with conversation context.
-    # A "follow-up" is any query that references the conversation without being
-    # fully self-contained: short queries, pronoun references (this/that/it/they),
-    # or queries missing the topic subject that was established earlier.
-    words = query.strip().split()
-    is_specific_reference = bool(extract_reference_number(query))
-
-    FOLLOW_UP_SIGNALS = {
-        "this", "that", "it", "they", "them", "he", "she", "its",
-        "these", "those", "above", "previous", "mentioned", "same",
-        "more", "also", "other", "else", "another", "rest",
-        "what about", "how about", "and", "also tell", "what is",
-        "elaborate", "explain more", "expand", "continue", "go on",
-        "tell me more", "give more", "any more",
-    }
-
-    lower_query = query.lower()
-    has_follow_up_signal = any(sig in lower_query for sig in FOLLOW_UP_SIGNALS)
-    # Only treat as "short" if genuinely brief (≤6 words). Queries like
-    # "Which section of the Cantonment Act, 2006 covers Prevention of fire?"
-    # are 11 words but fully self-contained — enriching them with history
-    # changes the embedding and can cause inconsistent retrieval.
-    is_short = len(words) <= 6
-    is_vague = is_short or has_follow_up_signal
-
-    # Don't enrich queries that are already self-contained specific references
-    if not is_vague or is_specific_reference:
+    # Stage 3 — a follow-up ("explain more", "and Kannur?") is searched together
+    # with the question it follows. A question that names its own subject is not:
+    # the added words would pull in chunks about the previous topic.
+    if extract_reference_number(query) or not _is_follow_up(user_message):
         return query
 
-    # Look back through conversation for the most recent assistant answer
-    # and the most recent user topics to build a context hint
-    snippets: List[str] = []
     for msg in reversed(messages[:-1]):
-        if len(snippets) >= 3:
-            break
-        if msg["role"] == "assistant" and msg.get("content"):
-            # Take the first sentence of the assistant's last answer
-            first_line = msg["content"].strip().split("\n")[0][:200]
-            snippets.append(f"assistant said: {first_line}")
-        elif msg["role"] == "user" and msg.get("content"):
-            snippets.append(f"user asked: {msg['content'][:120]}")
+        previous = (msg.get("content") or "").strip()
+        if msg.get("role") != "user" or not previous or _is_follow_up(previous):
+            continue
+        if len(previous.split()) > 40:
+            break       # a long instruction, not a topic: it would drown the question
+        rewritten = f"{query} {previous}"
+        logger.info("Follow-up searched with the previous question",
+                    original=user_message, rewritten=rewritten[:150])
+        return rewritten
+    return query
 
-    if not snippets:
-        return query
 
-    context_hint = " | ".join(reversed(snippets))
-    rewritten    = f"{query} [context: {context_hint}]"
-    logger.info("Query enriched with conversation context", original=user_message, rewritten=rewritten[:150])
-    return rewritten
+_REFERS_BACK = re.compile(
+    r"\b(this|these|those|it|its|they|them|above|previous|mentioned|same|more|else|"
+    r"another|rest|elaborate|continue|go on)\b"
+    r"|^(and|also|that|what about|how about)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_follow_up(text: str) -> bool:
+    """True when a question needs the one before it to make sense."""
+    words = text.split()
+    return len(words) <= 2 or (len(words) <= 15 and bool(_REFERS_BACK.search(text.strip())))
 
 
 # ── Unified RAG search ────────────────────────────────────────────────────────
