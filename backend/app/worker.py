@@ -440,7 +440,8 @@ def stage_categorize(self, data, auto_categorize=False):
             f"Document Text:\n{strip_pages(data['text'])[:3000]}"
         )
 
-        result = _run(chat_simple([{"role": "user", "content": prompt}], model=None, document_id=None, owner_id=None))
+        result = _run(chat_simple([{"role": "user", "content": prompt}], model=None, document_id=None, owner_id=None,
+                                  max_tokens=600))
         result_text = result.get("content", "{}")
 
         # Clean up possible markdown code blocks around JSON
@@ -487,7 +488,9 @@ def stage_graph_extraction(self, data):
             f"Document Text:\n{data['text'][:3000]}"
         )
         
-        result = _run(chat_simple([{"role": "user", "content": prompt}], model=None, document_id=None, owner_id=None))
+        # The limit keeps background work from holding up users' chats
+        result = _run(chat_simple([{"role": "user", "content": prompt}], model=None, document_id=None, owner_id=None,
+                                  max_tokens=1500))
         result_text = result.get("content", "{}").strip()
         
         if result_text.startswith("```json"): result_text = result_text[7:]

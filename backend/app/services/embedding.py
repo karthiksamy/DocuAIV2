@@ -44,6 +44,8 @@ logger = structlog.get_logger()
 # Configurable batch size — Ollama and vLLM both handle 128+ texts per call.
 # Larger batches = fewer HTTP round-trips = faster embedding.
 EMBED_BATCH_SIZE = int(os.getenv("EMBED_BATCH_SIZE", "64"))
+# llama.cpp embeds on the CPU, and a chat question waits for the batch in progress
+LLAMACPP_BATCH_SIZE = min(8, EMBED_BATCH_SIZE)
 
 # Max concurrent embedding requests (avoid overwhelming the GPU)
 EMBED_CONCURRENCY = int(os.getenv("EMBED_CONCURRENCY", "2"))
@@ -403,7 +405,8 @@ async def embed_texts_concurrent(texts: List[str]) -> List[List[float]]:
     async with httpx.AsyncClient(timeout=180) as client:
         if backend in ("vllm", "anythingllm", "localai", "lmstudio", "llamacpp"):
             # Batch-based concurrency for OpenAI-compatible servers
-            batches = [texts[i:i + EMBED_BATCH_SIZE] for i in range(0, len(texts), EMBED_BATCH_SIZE)]
+            size = LLAMACPP_BATCH_SIZE if backend == "llamacpp" else EMBED_BATCH_SIZE
+            batches = [texts[i:i + size] for i in range(0, len(texts), size)]
             batch_results: List[List[List[float]]] = [None] * len(batches)  # type: ignore
 
             async def _process_batch(b_idx: int, batch: List[str]):

@@ -1265,6 +1265,8 @@ async def generate(model: str, messages: List[Dict], temperature: float,
                 logger.warning("Model pre-load failed", model=model, error=repr(e))
 
             url = f"{_eff_ollama_host()}/api/chat"
+            sent_at = time.time()
+            first_token_at = 0.0
             last_err: Exception | None = None
             tokens_yielded = False
             for attempt in range(3):
@@ -1312,10 +1314,18 @@ async def generate(model: str, messages: List[Dict], temperature: float,
                                         if "message" in data and "content" in data["message"]:
                                             token = data["message"]["content"]
                                             tokens_yielded = True
+                                            first_token_at = first_token_at or time.time()
                                             yield {"type": "token", "content": token}
                                         if data.get("done"):
                                             reason = data.get("done_reason") or "stop"
+                                            # waited: queue, loading and reading the prompt. A GPU writes
+                                            # 20+ tokens a second; under 10 means part of it is on the CPU.
+                                            write_seconds = (data.get("eval_duration") or 0) / 1e9
                                             logger.info("LLM reply finished", model=model, reason=reason,
+                                                        waited_seconds=round((first_token_at or time.time()) - sent_at, 1),
+                                                        load_seconds=round((data.get("load_duration") or 0) / 1e9, 1),
+                                                        tokens_per_second=round((data.get("eval_count") or 0) / write_seconds, 1)
+                                                        if write_seconds else None,
                                                         prompt_tokens=data.get("prompt_eval_count"),
                                                         reply_tokens=data.get("eval_count"),
                                                         context=_runtime_cfg.llm_context_size)
@@ -1432,6 +1442,7 @@ async def chat_stream(
     graph_context = []
     rag_error: str = ""
     if rag_query and owner_id:
+        yield json.dumps({"type": "status", "content": "Searching your documents..."})
         try:
             # Multi-doc focused chat: run one search per pinned document and merge
             if document_ids and len(document_ids) > 1:
@@ -1487,7 +1498,8 @@ async def chat_stream(
             except Exception:
                 pass
 
-            logger.info("RAG context ready", doc_chunks=len(doc_chunks), web_chunks=len(web_chunks), graph_edges=len(graph_context))
+            logger.info("RAG context ready", doc_chunks=len(doc_chunks), web_chunks=len(web_chunks), graph_edges=len(graph_context),
+                        search_seconds=round(time.time() - start_time, 1))
         except ValueError as e:
             rag_error = str(e)
             logger.error("RAG search config error", error=rag_error)
@@ -1586,10 +1598,11 @@ async def chat_simple(
     model: str,
     document_id: Optional[int] = None,
     owner_id: Optional[int] = None,
+    max_tokens: Optional[int] = None,
 ) -> Dict:
     """Non-streaming wrapper around chat_stream."""
     full_text, sources, response_time_ms = "", [], 0
-    async for chunk in chat_stream(messages, model, document_id, owner_id):
+    async for chunk in chat_stream(messages, model, document_id, owner_id=owner_id, max_tokens=max_tokens):
         try:
             data = json.loads(chunk)
             if data["type"] == "token":
