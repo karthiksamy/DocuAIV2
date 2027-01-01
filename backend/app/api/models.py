@@ -20,6 +20,7 @@ from app.services.ai_service import (
     browse_ollama_hub,
     browse_huggingface_hub,
     get_model_defaults,
+    is_installed,
     RECOMMENDED_MODELS,
 )
 
@@ -111,16 +112,14 @@ async def list_recommended_models(
     """Return curated catalogue of recommended models, annotated with install status."""
     installed = await get_available_models()
     installed_names = {m["name"] for m in installed}
-    installed_base = {n.split(":")[0] for n in installed_names}
 
     recommended = get_recommended_models(hub=hub)
     result = []
     for m in recommended:
         if category and m.get("category") != category:
             continue
-        base = m["name"].split(":")[0]
         m_copy = dict(m)
-        m_copy["installed"] = m["name"] in installed_names or base in installed_base
+        m_copy["installed"] = is_installed(m["name"], installed_names)
         result.append(m_copy)
 
     return {"models": result, "count": len(result)}

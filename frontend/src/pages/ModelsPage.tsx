@@ -9,11 +9,14 @@ import {
 } from 'lucide-react'
 import { api, settingsApi, vllmApi } from '../services/api'
 import { useAuthStore } from '../store/authStore'
+import Pagination from '../components/Pagination'
 import { useSettingsStore } from '../store/settingsStore'
 import toast from 'react-hot-toast'
 import clsx from 'clsx'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
+const MODELS_PER_PAGE = 10
+
 interface ModelMeta {
   name: string
   display_name: string
@@ -30,6 +33,8 @@ interface ModelMeta {
   hub?: string
   hf_repo?: string
   installed: boolean
+  live?: boolean             // from ollama.com, not the built-in list
+  size_estimated?: boolean
 }
 
 interface PullState {
@@ -734,7 +739,7 @@ function FamilyCard({
                     {vInstalled && <CheckCircle2 size={9} style={{ color: 'var(--success)' }} />}
                     {vPulling && <Loader2 size={9} className="animate-spin" />}
                     {label}
-                    <span className="opacity-60 ml-0.5">{formatSize(v.size_gb)}</span>
+                    <span className="opacity-60 ml-0.5">{v.size_estimated && '~'}{formatSize(v.size_gb)}</span>
                   </button>
                 )
               })}
@@ -769,7 +774,7 @@ function FamilyCard({
         <div className="flex flex-col items-end gap-1.5 flex-shrink-0">
           <span className="text-xs px-2 py-1 rounded-lg"
             style={{ background: 'var(--bg-overlay)', color: 'var(--text-muted)' }}>
-            {formatSize(selected.size_gb)}
+            {selected.size_estimated && '~'}{formatSize(selected.size_gb)}
           </span>
 
           {!selected.installed && !isPulling && (
@@ -1699,6 +1704,9 @@ export default function ModelsPage() {
   const [search, setSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const [categoryFilter, setCategoryFilter] = useState('all')
+  const [page, setPage] = useState(1)
+  const listTopRef = useRef<HTMLDivElement>(null)
+  useEffect(() => setPage(1), [activeHub, search, categoryFilter])
   const [showCustom, setShowCustom] = useState(false)
   const [pullTarget, setPullTarget] = useState<'chat' | 'embedding'>('chat')
   
@@ -1732,7 +1740,7 @@ export default function ModelsPage() {
 
   const { data: ollamaModels = [], isLoading: loadingOllama } =
     useQuery(['models-hub', 'ollama', debouncedSearch], () =>
-      api.get(`/models/hub/ollama?query=${encodeURIComponent(debouncedSearch)}&limit=100`).then(r => r.data.models as ModelMeta[]),
+      api.get(`/models/hub/ollama?query=${encodeURIComponent(debouncedSearch)}&limit=2000`).then(r => r.data.models as ModelMeta[]),
       { keepPreviousData: true })
 
   const { data: hfModels = [], isLoading: loadingHF } =
@@ -1752,12 +1760,12 @@ export default function ModelsPage() {
 
   const installedList = installed as ModelMeta[]
   const installedNames = new Set(installedList.map(m => m.name))
-  const installedBase = new Set(installedList.map(m => m.name.split(':')[0]))
 
   const markInstalled = (models: ModelMeta[]) =>
     models.map(m => ({
       ...m,
-      installed: installedNames.has(m.name) || installedBase.has(m.name.split(':')[0]),
+      // exact size only: qwen3:8b does not count as qwen3:14b
+      installed: installedNames.has(m.name) || installedNames.has(`${m.name}:latest`),
     }))
 
   const chatModels = installedList.filter(m => m.category !== 'embedding')
@@ -1981,13 +1989,20 @@ export default function ModelsPage() {
   const activeModels: ModelMeta[] = (activeHub === 'vllm' || isGgufTab) ? [] : sourceMap[activeHub as Exclude<HubTab, 'vllm' | 'localai' | 'llamacpp'>]
   const filtered = activeModels.filter((m: ModelMeta) => {
     const matchCat = categoryFilter === 'all' || m.category === categoryFilter
-    const q = search.toLowerCase()
-    const matchSearch = !q ||
-      m.name.toLowerCase().includes(q) ||
-      m.display_name.toLowerCase().includes(q) ||
-      m.description.toLowerCase().includes(q)
+    const text = `${m.name} ${m.display_name} ${m.description}`.toLowerCase()
+    const matchSearch = search.toLowerCase().split(/\s+/).every(word => text.includes(word))
     return matchCat && matchSearch
   })
+
+  // Ollama and HuggingFace lists: ten models per page, each with all its sizes
+  const families = groupIntoFamilies(filtered)
+  const pageCount = Math.max(1, Math.ceil(families.length / MODELS_PER_PAGE))
+  const currentPage = Math.min(page, pageCount)   // the list may have become shorter
+  const pageStart = (currentPage - 1) * MODELS_PER_PAGE
+  const changePage = (n: number) => {
+    setPage(n)
+    listTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
 
   const isLoading = activeHub === 'ollama' ? loadingOllama
     : activeHub === 'huggingface' ? loadingHF
@@ -2933,10 +2948,10 @@ export default function ModelsPage() {
       {/* Filters + Model grid — hidden on vLLM and GGUF tabs */}
       {activeHub !== 'vllm' && !isGgufTab && (
         <>
-          <div className="flex flex-wrap gap-3">
+          <div ref={listTopRef} className="flex flex-wrap gap-3">
             <div className="relative flex-1 min-w-48">
               <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--text-muted)' }} />
-              <input className="input-field pl-9 text-sm" placeholder="Search models…"
+              <input className="input-field pl-9 text-sm" aria-label="Search models" placeholder="Search by name, size or use, e.g. qwen 14b"
                 value={search} onChange={e => setSearch(e.target.value)} />
             </div>
             <div className="flex gap-1.5 flex-wrap">
@@ -3037,7 +3052,16 @@ export default function ModelsPage() {
                     )}
                   </>
                 )
-                : groupIntoFamilies(filtered).map(family => (
+                : <>
+                  {families.length > 0 && (
+                    <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                      Showing {pageStart + 1}–{Math.min(pageStart + MODELS_PER_PAGE, families.length)} of {families.length} models.
+                      {activeHub === 'ollama' && (filtered.some(m => m.live)
+                        ? ' Live from the Ollama library. Installed sizes are on the Installed tab.'
+                        : ' The Ollama website cannot be reached from the server, so this is the short built-in list. Other models can still be added with Pull Custom.')}
+                    </p>
+                  )}
+                  {families.slice(pageStart, pageStart + MODELS_PER_PAGE).map(family => (
                     <FamilyCard
                       key={family.key}
                       family={family}
@@ -3047,7 +3071,9 @@ export default function ModelsPage() {
                       isAdmin={user?.role === 'admin'}
                       hubColor={hubCfg.color}
                     />
-                  ))
+                  ))}
+                    <Pagination page={currentPage} pageCount={pageCount} onChange={changePage} />
+                  </>
               }
             </div>
           )}

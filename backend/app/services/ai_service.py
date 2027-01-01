@@ -437,50 +437,111 @@ def get_model_defaults(model_name: str) -> Dict:
 
 # ── Live Hub browsing ─────────────────────────────────────────────────────────
 
+def is_installed(name: str, installed_names: set) -> bool:
+    """Exact match: qwen3:8b does not count as qwen3:14b. No tag means ":latest"."""
+    return name in installed_names or (":" not in name and f"{name}:latest" in installed_names) \
+        or (name.endswith(":latest") and name[:-len(":latest")] in installed_names)
+
+
+_OLLAMA_LIBRARY_TTL = 6 * 3600
+_ollama_library: Dict = {"at": 0.0, "models": []}
+_SIZE_TAG = re.compile(r"^(?:(\d+)x)?(\d+(?:\.\d+)?)(b|m)$")
+
+
+def parse_ollama_library(page: str) -> List[Dict]:
+    """
+    Every locally runnable model and size on ollama.com/library, most popular first.
+
+    Models offered only in Ollama's cloud are left out: using one would send the
+    documents to an outside service.
+    """
+    from bs4 import BeautifulSoup
+    known = {m["name"]: m for m in RECOMMENDED_MODELS if m.get("hub") == "ollama"}
+    models: List[Dict] = []
+    for link in BeautifulSoup(page, "html.parser").select('a[href^="/library/"]'):
+        base = link["href"].removeprefix("/library/").strip("/").lower()
+        if not base or ":" in base or "/" in base:
+            continue
+        text = link.find("p")
+        description = text.get_text(" ", strip=True) if text else ""
+        badges = [b.get_text(strip=True).lower() for b in link.select("span.rounded-md")]
+        sizes = [b for b in badges if b[:1].isdigit() or re.match(r"^e\d", b)]
+        abilities = [b for b in badges if b not in sizes]
+        if "cloud" in abilities and not sizes:
+            continue
+        pulls = next((n.find_previous_sibling("span").get_text(strip=True)
+                      for n in link.find_all("span")
+                      if n.get_text(strip=True) == "Pulls" and n.find_previous_sibling("span")), "")
+        for size in sizes or [""]:
+            name = f"{base}:{size}" if size else base
+            meta = known.get(name, {})
+            # Billions of parameters, and from that the usual 4-bit download size
+            m = _SIZE_TAG.match(size)
+            billions = (int(m[1] or 1) * float(m[2]) / (1000 if m[3] == "m" else 1)) if m else 0
+            if "embedding" in abilities:
+                category = "embedding"
+            elif "vision" in abilities:
+                category = "vision"
+            elif billions and _infer_category(base, []) == "balanced":
+                category = "fast" if billions <= 4 else "balanced" if billions <= 14 else "powerful"
+            else:
+                category = _infer_category(name, [])
+            estimated = not meta.get("size_gb") and billions >= 1 and category != "embedding"
+            models.append({
+                "hub": "ollama",
+                "name": name,
+                "display_name": meta.get("display_name") or (f"{base} ({size.upper()})" if size else base),
+                "description": description or meta.get("description", ""),
+                "size_gb": meta.get("size_gb") or (round(billions * 0.63, 1) if estimated else 0),
+                "size_estimated": estimated,
+                "category": meta.get("category") or category,
+                "tags": abilities,
+                "recommended_for": meta.get("recommended_for", []),
+                "context_length": meta.get("context_length"),
+                "pull_count": pulls,
+                "live": True,
+            })
+    return models
+
+
+async def _get_ollama_library() -> List[Dict]:
+    """The live library, kept for a few hours; the last good copy if the site is down."""
+    if _ollama_library["models"] and time.time() - _ollama_library["at"] < _OLLAMA_LIBRARY_TTL:
+        return _ollama_library["models"]
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(20, connect=5), follow_redirects=True) as client:
+            r = await client.get("https://ollama.com/library", params={"sort": "popular"})
+            r.raise_for_status()
+        models = await asyncio.to_thread(parse_ollama_library, r.text)
+        if models:
+            _ollama_library.update(at=time.time(), models=models)
+        else:
+            logger.warning("Ollama library page could not be read: its layout may have changed")
+    except Exception as e:
+        logger.warning("Ollama library not reachable", error=repr(e))
+    return _ollama_library["models"]
+
+
 async def browse_ollama_hub(
     query: str = "",
     page: int = 1,
     limit: int = 30,
     installed_names: Optional[set] = None,
 ) -> List[Dict]:
-    """Fetch live models from ollama.com search API; falls back to static list."""
+    """Models from the live Ollama library; the built-in list when it cannot be reached."""
     installed_names = installed_names or set()
-    installed_base = {n.split(":")[0] for n in installed_names}
-    try:
-        async with httpx.AsyncClient(timeout=10, follow_redirects=True) as client:
-            r = await client.get(
-                "https://ollama.com/search",
-                params={"q": query, "p": page, "o": "popular"},
-                headers={"Accept": "application/json", "User-Agent": "DocuAI/1.0"},
-            )
-            if r.status_code == 200:
-                try:
-                    data = r.json()
-                    models = data if isinstance(data, list) else data.get("models", [])
-                    result = []
-                    for m in models[:limit]:
-                        name = m.get("name", "")
-                        base = name.split(":")[0]
-                        is_installed = name in installed_names or base in installed_base
-                        result.append({
-                            "hub": "ollama",
-                            "name": name,
-                            "display_name": m.get("display_name") or name,
-                            "description": m.get("description", ""),
-                            "size_gb": m.get("size_gb", 0),
-                            "category": _infer_category(name, m.get("tags", [])),
-                            "tags": m.get("tags", []),
-                            "recommended_for": [],
-                            "context_length": m.get("context_length"),
-                            "installed": is_installed,
-                            "pull_count": m.get("pull_count", 0),
-                        })
-                    if result:
-                        return result
-                except Exception:
-                    pass
-    except Exception as e:
-        logger.info("Ollama hub live fetch failed, using static", error=str(e))
+    library = await _get_ollama_library()
+    if library:
+        q = query.strip().lower()
+        words = q.split()       # "qwen 14b" finds qwen3:14b
+        found = [m for m in library
+                 if all(w in f'{m["name"]} {m["description"].lower()}' for w in words)]
+        if words:   # names before descriptions, popular first within each
+            found.sort(key=lambda m: (not m["name"].startswith(words[0]),
+                                      not all(w in m["name"] for w in words)))
+        start = (max(page, 1) - 1) * limit
+        return [{**m, "installed": is_installed(m["name"], installed_names)}
+                for m in found[start:start + limit]]
 
     # Fallback: static list filtered by hub
     static = [m for m in RECOMMENDED_MODELS if m.get("hub") == "ollama"]
@@ -489,9 +550,8 @@ async def browse_ollama_hub(
         static = [m for m in static if q in m["name"].lower() or q in m.get("display_name", "").lower()]
     result = []
     for m in static:
-        base = m["name"].split(":")[0]
         m_copy = dict(m)
-        m_copy["installed"] = m_copy["name"] in installed_names or base in installed_base
+        m_copy["installed"] = is_installed(m["name"], installed_names)
         result.append(m_copy)
     return result[:limit]
 
