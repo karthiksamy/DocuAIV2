@@ -306,6 +306,7 @@ async def _stream_gen(
                                 "model":    model,
                                 "messages": messages,
                                 "stream":   True,
+                                "think":    False,
                                 "options":  {
                                     "temperature": temperature,
                                     "num_predict": max_tokens,

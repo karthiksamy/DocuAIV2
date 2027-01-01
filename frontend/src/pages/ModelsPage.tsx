@@ -1881,10 +1881,10 @@ export default function ModelsPage() {
   // Recommended settings for the models currently chosen in the form
   const embedModelName = embedBackend === 'ollama' ? modelConfig.embedding_model : embedBackendModel
   const chatModelName = chatBackend === 'ollama' ? modelConfig.default_model : chatBackendModel
-  const { data: embedDefaults } = useQuery({
+  const { data: embedDefaults, isError: embedDefaultsFailed, refetch: refetchEmbedDefaults } = useQuery({
     ...modelDefaultsQuery(embedModelName, embedBackend, 'embedding'), enabled: !!embedModelName,
   })
-  const { data: chatDefaults } = useQuery({
+  const { data: chatDefaults, isError: chatDefaultsFailed, refetch: refetchChatDefaults } = useQuery({
     ...modelDefaultsQuery(chatModelName, chatBackend, 'chat'), enabled: !!chatModelName,
   })
   const embedMaxChunkSize = embedDefaults?.max_chunk_size ?? null
@@ -2535,17 +2535,33 @@ export default function ModelsPage() {
                 Models download automatically from HuggingFace on first use. Restart server after changing.
               </p>
             </div>
-            <div className="flex items-center justify-between gap-3 flex-wrap">
-              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                These values are filled in when you choose a model. Changing the chunk size or overlap reindexes all documents when you save.
-              </p>
-              {differsFromRecommended && (
-                <button type="button" onClick={() => setModelConfig(c => ({ ...c, ...recommended }))}
-                  className="px-3 py-1.5 rounded-lg text-xs font-medium"
-                  style={{ background: 'var(--bg-overlay)', color: 'var(--accent)', border: '1px solid var(--border)' }}>
-                  Use recommended values
-                </button>
-              )}
+            <div className="rounded-xl p-3 flex items-start justify-between gap-3 flex-wrap"
+              style={{ background: 'var(--bg-overlay)', border: '1px solid var(--border)' }}>
+              <div className="text-xs space-y-1 flex-1 min-w-48" style={{ color: 'var(--text-secondary)' }}>
+                <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>Recommended values</p>
+                {embedDefaults && (
+                  <p>Chunk size {embedDefaults.chunk_size}, overlap {embedDefaults.chunk_overlap}, embed context {embedDefaults.context_length} <span style={{ color: 'var(--text-muted)' }}>for {embedModelName}</span></p>
+                )}
+                {!embedModelName && <p>Choose an embedding model to see its chunk size.</p>}
+                {chatDefaults?.llm_context_size && (
+                  <p>Context size {chatDefaults.llm_context_size} <span style={{ color: 'var(--text-muted)' }}>for {chatModelName}</span></p>
+                )}
+                {rerankerMax && <p>Reranker context {rerankerMax}</p>}
+                {(embedDefaultsFailed || chatDefaultsFailed) && (
+                  <p style={{ color: 'var(--danger)' }}>
+                    Some recommended values could not be loaded from the server.{' '}
+                    <button type="button" className="underline"
+                      onClick={() => { refetchEmbedDefaults(); refetchChatDefaults() }}>Try again</button>
+                  </p>
+                )}
+                <p style={{ color: 'var(--text-muted)' }}>Changing the chunk size or overlap reindexes all documents when you save.</p>
+              </div>
+              <button type="button" disabled={!differsFromRecommended}
+                onClick={() => setModelConfig(c => ({ ...c, ...recommended }))}
+                className="btn-primary text-xs px-3 py-1.5 disabled:opacity-50">
+                {differsFromRecommended || !embedDefaults
+                  ? 'Use recommended values' : 'Recommended values in use'}
+              </button>
             </div>
             <div className="grid grid-cols-3 gap-3">
               <div>

@@ -470,6 +470,7 @@ async def _stream_letter(
                                 "model":    model,
                                 "messages": messages,
                                 "stream":   True,
+                                "think":    False,
                                 "options":  _ollama_opts,
                             },
                         ) as response:

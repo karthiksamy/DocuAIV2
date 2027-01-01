@@ -1033,6 +1033,7 @@ async def _correct_chunk(client: httpx.AsyncClient, chunk: str) -> str:
                     "model":      runtime_cfg.default_model,
                     "prompt":     _CORRECTION_PROMPT + chunk,
                     "stream":     False,
+                    "think":      False,
                     "keep_alive": -1,   # keep model in GPU memory between chunks
                     "options": {
                         "temperature": 0.0,

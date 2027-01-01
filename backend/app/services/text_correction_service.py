@@ -172,6 +172,7 @@ async def _call_once(client: httpx.AsyncClient, backend: str, host: str, model: 
                 "model": model,
                 "prompt": prompt,
                 "stream": False,
+                "think": False,
                 "keep_alive": -1,
                 "options": {
                     "temperature": 0.0,

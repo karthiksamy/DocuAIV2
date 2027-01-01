@@ -1086,8 +1086,10 @@ def summarize_document(document_id: int, text_sample: str):
 
         if backend == "ollama":
             url = f"{settings.OLLAMA_HOST}/api/generate"
-            r = httpx.post(url, json={"model": model, "prompt": prompt, "stream": False,
-                                       "options": {"temperature": 0.2, "num_predict": 300}}, timeout=120)
+            r = httpx.post(url, json={"model": model, "prompt": prompt, "stream": False, "think": False,
+                                       # same context as chat, or Ollama reloads the model
+                                       "options": {"temperature": 0.2, "num_predict": 300,
+                                                   "num_ctx": runtime_cfg.llm_context_size}}, timeout=120)
             r.raise_for_status()
             summary = r.json().get("response", "").strip()
         else:

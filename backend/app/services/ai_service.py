@@ -1281,6 +1281,9 @@ async def generate(model: str, messages: List[Dict], temperature: float,
                                 "model":      model,
                                 "messages":   messages,
                                 "stream":     True,
+                                # Hidden reasoning counts against num_predict: a reply could end
+                                # before its first visible word. Models without it ignore this.
+                                "think":      False,
                                 "keep_alive": -1,
                                 "options":  {
                                     "temperature": temperature,

@@ -292,6 +292,8 @@ async def analyze_dataset(
             "model": model,
             "messages": [{"role": "user", "content": prompt}],
             "stream": True,
+            "think": False,     # hidden reasoning would use up the reply and the time limit
+            "options": {"num_ctx": runtime_cfg.llm_context_size},
         }
         try:
             async with httpx.AsyncClient(timeout=300) as client:
@@ -412,6 +414,8 @@ async def query_dataset(
             "model": model,
             "messages": [{"role": "user", "content": prompt}],
             "stream": False,
+            "think": False,     # hidden reasoning would use up the reply and the time limit
+            "options": {"num_ctx": runtime_cfg.llm_context_size},
         }
         try:
             async with httpx.AsyncClient(timeout=60) as client:
@@ -472,6 +476,8 @@ async def execute_dataset(
             "model": model,
             "messages": [{"role": "user", "content": prompt}],
             "stream": False,
+            "think": False,     # hidden reasoning would use up the reply and the time limit
+            "options": {"num_ctx": runtime_cfg.llm_context_size},
         }
         try:
             async with httpx.AsyncClient(timeout=90) as client:
@@ -667,6 +673,8 @@ async def aggregate_query(
             "model": model,
             "messages": [{"role": "user", "content": prompt}],
             "stream": False,
+            "think": False,     # hidden reasoning would use up the reply and the time limit
+            "options": {"num_ctx": runtime_cfg.llm_context_size},
         }
         try:
             async with httpx.AsyncClient(timeout=60) as client:
