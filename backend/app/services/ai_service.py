@@ -887,7 +887,7 @@ async def _unified_search(
     return doc_chunks, web_chunks, sources
 
 
-# System prompt, answer rules and question
+# System prompt, answer rules and a normal question
 _PROMPT_TOKENS = 2000
 
 
@@ -897,7 +897,7 @@ def _estimate_tokens(text: str) -> int:
     return len(re.findall(r"[A-Za-z]{1,6}|[0-9]|[^\sA-Za-z0-9]", text))
 
 
-def _build_context_string(doc_chunks: List[Dict], web_chunks: List[Dict]) -> str:
+def _build_context_string(doc_chunks: List[Dict], web_chunks: List[Dict], question: str = "") -> str:
     """
     Assemble ranked chunks into the context block injected into the prompt.
 
@@ -906,7 +906,8 @@ def _build_context_string(doc_chunks: List[Dict], web_chunks: List[Dict]) -> str
     would make the model silently lose part of the excerpts.
     """
     num_ctx = _runtime_cfg.llm_context_size
-    token_budget = max(2000, num_ctx - _PROMPT_TOKENS - max(1000, num_ctx // 5))
+    long_question = max(0, _estimate_tokens(question) - 300)
+    token_budget = max(2000, num_ctx - _PROMPT_TOKENS - long_question - max(1000, num_ctx // 5))
 
     parts: List[str] = []
     used_tokens = used_docs = 0
@@ -1217,7 +1218,7 @@ async def chat_stream(
         except Exception as e:
             logger.warning("RAG search failed — answering without context", error=str(e))
 
-    context_str = _build_context_string(doc_chunks, web_chunks)
+    context_str = _build_context_string(doc_chunks, web_chunks, user_message)
     if graph_context:
         context_str += "\n\n---KNOWLEDGE GRAPH RELATIONSHIPS---\n" + "\n".join(graph_context)
 

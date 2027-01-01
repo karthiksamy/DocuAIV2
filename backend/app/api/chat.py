@@ -66,29 +66,46 @@ Generate well-structured, complete content now:
 """
 
 
-def detect_export_format(message: str) -> Optional[str]:
-    """Return format key if user is asking to generate a document."""
-    lower = message.lower()
-    for fmt, keywords in FORMAT_KEYWORDS.items():
-        if any(kw in lower for kw in keywords):
-            return fmt
-    return None
-
-
-def detect_export_intent(message: str) -> bool:
-    """Return True if user message contains a generation verb."""
-    lower = message.lower()
-    return any(verb in lower for verb in GENERATE_VERBS)
+# What counts as naming a file type. Words such as "tabular" or "report" do not:
+# they describe the answer on screen.
+_FILE_TYPES: dict[str, str] = {
+    "pptx": r"(?:pptx?|power\s?point|presentation|slide\s?(?:s|deck|show)|slides?)",
+    "docx": r"(?:docx|(?:ms|microsoft)[\s-]?word|word\s(?:document|doc|file|format|report))",
+    "xlsx": r"(?:excel|xlsx?|spread\s?sheet)",
+    "pdf":  r"pdf",
+}
+_MAKE = (r"(?:generate|create|make|prepare|produce|build|draft|write|give|send|provide|export|"
+         r"download|convert|save|turn|put|format|need|want|get)")
+# Words that show the file is the source or the audience, not the thing to make
+_NOT_BETWEEN = (r"(?:from|of|about|on|using|this|that|these|uploaded|attached|entire|complete|"
+                r"whole|for|suitable|and|based|in|as|to|into)")
+_NEGATION = re.compile(r"(?:\bnot|n['’]t|\bdont|\bno|\bnever|\bwithout|\bavoid)\b[^.;:\n]{0,40}$")
 
 
 def should_generate_document(message: str) -> Optional[str]:
     """
-    Returns the export format key if the user wants a document generated,
-    None otherwise.
+    Export format key if the user clearly asks for a file ("prepare a PPT on ...",
+    "give this in Excel"), None for everything else, which is answered in the chat.
     """
-    fmt = detect_export_format(message)
-    if fmt and detect_export_intent(message):
-        return fmt
+    for sentence in re.split(r"[.;:!?\n]+\s", message.lower()):
+        for fmt, name in _FILE_TYPES.items():
+            # "in word" is a file request, "in pdf" usually means the uploaded PDF
+            target = {"docx": rf"(?:{name}|word)", "pdf": r"pdf"}.get(fmt, name)
+            into = r"(?:as|to|into)" if fmt == "pdf" else r"(?:in|as|to|into)"
+            patterns = [
+                # "create an excel", "prepare a short ppt"
+                rf"\b{_MAKE}\s+(?:(?!{_NOT_BETWEEN}\b)[\w'-]+\s+){{0,4}}{name}\b",
+                # "export the list to excel", "save it as pdf"
+                rf"\b{_MAKE}\b.{{0,120}}?\b{into}\s+(?:an?\s+)?{target}\b",
+            ]
+            if fmt == "pdf":
+                patterns.append(rf"\b{_MAKE}\b.{{0,120}}?\bin\s+pdf\s+(?:format|file)\b")
+            for pattern in patterns:
+                match = re.search(pattern, sentence)
+                # "do not create an excel", "give a table, not in excel"
+                if match and not _NEGATION.search(sentence[:match.start()]) \
+                        and not re.search(r"\b(?:not|no|never|without)\b", match.group()):
+                    return fmt
     return None
 
 
