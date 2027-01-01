@@ -58,6 +58,8 @@ class AppSettingsResponse(BaseModel):
     embed_dim: int
     chunking_strategy: str = "recursive"
     ocr_engine: str = "easyocr"
+    embed_context_length: Optional[int] = None
+    reranker_context_length: Optional[int] = None
     llm_context_size: int = 8192
     system_prompt: Optional[str] = None
     llm_correction_enabled: bool = False
@@ -395,6 +397,7 @@ async def update_settings(
                 s.embed_dim = runtime_cfg.dim_for_model(effective_model)
             s.embed_context_length = get_embed_context_length(effective_model)
 
+    reranker_length_changed = False
     # Allow admin to override context lengths manually (takes precedence over auto-populate)
     if data.embed_context_length is not None:
         if data.embed_context_length < 64 or data.embed_context_length > 131072:
@@ -403,6 +406,7 @@ async def update_settings(
     if data.reranker_context_length is not None:
         if data.reranker_context_length < 64 or data.reranker_context_length > 131072:
             raise HTTPException(400, "reranker_context_length must be between 64 and 131072")
+        reranker_length_changed = s.reranker_context_length != data.reranker_context_length
         s.reranker_context_length = data.reranker_context_length
 
     if data.chunk_size is not None:
@@ -425,6 +429,10 @@ async def update_settings(
         if data.chunk_overlap < 0 or data.chunk_overlap > 2000:
             raise HTTPException(400, "chunk_overlap must be between 0 and 2000")
         s.chunk_overlap = data.chunk_overlap
+    if data.chunk_size is not None or data.chunk_overlap is not None:
+        _size, _overlap = s.chunk_size or 1000, 200 if s.chunk_overlap is None else s.chunk_overlap
+        if _overlap >= _size:
+            raise HTTPException(400, f"chunk_overlap ({_overlap}) must be smaller than chunk_size ({_size})")
     if data.chunking_strategy is not None:
         if data.chunking_strategy not in VALID_STRATEGIES:
             raise HTTPException(400, f"chunking_strategy must be one of: {', '.join(VALID_STRATEGIES)}")
@@ -497,13 +505,15 @@ async def update_settings(
     if data.llamacpp_embedding_model is not None:
         s.llamacpp_embedding_model = data.llamacpp_embedding_model.strip() or None
 
-    reranker_changed = False
+    reranker_changed = reranker_length_changed
     if data.reranker_model is not None:
         new_reranker = data.reranker_model.strip() or None
-        s.reranker_model = new_reranker
-        from app.services.ai_service import get_reranker_context_length
-        s.reranker_context_length = get_reranker_context_length(new_reranker) if new_reranker else None
-        reranker_changed = True
+        if new_reranker != s.reranker_model:
+            s.reranker_model = new_reranker
+            if data.reranker_context_length is None:    # a length sent along with it wins
+                from app.services.ai_service import get_reranker_context_length
+                s.reranker_context_length = get_reranker_context_length(new_reranker) if new_reranker else None
+            reranker_changed = True
 
     # Text Corrector backend
     if data.text_correction_enabled is not None:

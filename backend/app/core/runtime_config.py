@@ -309,7 +309,8 @@ class _RuntimeConfig:
         if v:
             return int(v)
         from app.services.ai_service import get_embed_context_length
-        return get_embed_context_length(self.embedding_model)
+        return get_embed_context_length(
+            self.llamacpp_embedding_model if self.embedding_backend == "llamacpp" else self.embedding_model)
 
     @property
     def reranker_context_length(self) -> int:

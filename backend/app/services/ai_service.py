@@ -371,6 +371,10 @@ def get_embed_context_length(model_name: str) -> int:
     """Return the context-window size (tokens) for an embedding model from RECOMMENDED_MODELS."""
     if not model_name:
         return 512
+    from app.services.llamacpp_models import embed_spec
+    spec = embed_spec(model_name)
+    if spec:
+        return spec[1]
     base = model_name.split(":")[0]
     meta = next(
         (r for r in RECOMMENDED_MODELS if r.get("name") == model_name or r.get("name") == base), {}
@@ -386,8 +390,19 @@ def get_reranker_context_length(model_name: str) -> int:
     return meta.get("context_length") or 512
 
 
-def get_model_defaults(model_name: str) -> Dict:
-    """Return recommended chunk_size, chunk_overlap, chunking_strategy, and context_length for a model."""
+# Larger chunks dilute the search and are cut by the reranker; table chunks use the same limit
+_BEST_CHUNK_TOKENS = 800
+
+
+def get_model_defaults(model_name: str, role: str = "", live_context: Optional[int] = None,
+                       billions: float = 0) -> Dict:
+    """
+    Recommended settings for a model.
+
+    role: "embedding" or "chat"; worked out from the name when empty.
+    live_context / billions: context length and parameter count reported by Ollama.
+    """
+    from app.services.llamacpp_models import embed_spec
     if not model_name:
         return {"chunk_size": 1000, "chunk_overlap": 200, "chunking_strategy": "recursive", "context_length": None}
 
@@ -395,44 +410,52 @@ def get_model_defaults(model_name: str) -> Dict:
     meta = next(
         (r for r in RECOMMENDED_MODELS if r.get("name") == model_name or r.get("name") == base), {}
     )
+    spec = embed_spec(model_name)
 
-    # ── Embedding model: derive chunk settings from its context window ────────
-    if meta.get("category") == "embedding":
-        ctx = meta.get("context_length") or 512
-        # English/Latin ratio (conservative safe baseline for chunk size suggestion).
-        # embedding.py _safe_truncate adapts further per-text based on detected script.
-        chars_per_tok = 2.0 if ctx <= 512 else 2.5
-        max_safe_chars = int(ctx * chars_per_tok)
-        # Suggest 60% of the safe char budget converted to approximate LLM tokens (÷4)
-        chunk_size    = max(64,  int(max_safe_chars * 0.60 / 4))
-        chunk_overlap = max(16,  int(chunk_size * 0.15))
+    # ── Embedding model: chunk settings follow from what it can read ──────────
+    if role == "embedding" or (not role and (spec or meta.get("category") == "embedding")):
+        ctx = (spec[1] if spec else None) or live_context or meta.get("context_length") or 512
+        # Same character budget as embedding.py; text past it would not be searchable
+        max_chunk = int(ctx * (2.0 if ctx <= 512 else 2.5) / 4)
+        chunk_size = max(64, min(_BEST_CHUNK_TOKENS, int(max_chunk * 0.8)))
         return {
-            "chunk_size":       chunk_size,
-            "chunk_overlap":    chunk_overlap,
+            "chunk_size":        chunk_size,
+            "chunk_overlap":     int(chunk_size * 0.15),
             "chunking_strategy": "recursive",
-            "context_length":   ctx,
-            "max_chunk_size":   int(max_safe_chars / 4),
-            "note": (
-                "For Indian/non-Latin documents use smaller chunk sizes — "
-                "the embedding service auto-truncates per script type."
-            ),
+            "context_length":    ctx,
+            "max_chunk_size":    max_chunk,
         }
 
-    # ── Chat / LLM model: use existing size-based heuristics ─────────────────
-    name = model_name.lower()
+    # ── Chat model: only its context size; chunks depend on the embedding model ─
+    ctx = live_context or meta.get("context_length")
     chunk_size, chunk_overlap = _runtime_cfg.chunk_settings_for_model(model_name)
-    if any(t in name for t in ["1b", "2b", "mini", "tiny", "gemma2:2b", "phi3"]):
-        strategy = "sentence"
-    else:
-        strategy = "recursive"
-    ctx = meta.get("context_length")
+    small = any(t in model_name.lower() for t in ["1b", "2b", "mini", "tiny", "gemma2:2b", "phi3"])
     return {
-        "chunk_size":       chunk_size,
-        "chunk_overlap":    chunk_overlap,
-        "chunking_strategy": strategy,
-        "context_length":   ctx,
-        "max_chunk_size":   None,
+        "chunk_size":        chunk_size,
+        "chunk_overlap":     chunk_overlap,
+        "chunking_strategy": "sentence" if small else "recursive",
+        "context_length":    ctx,
+        "max_chunk_size":    None,
+        # More context needs more GPU memory, so big models get less
+        "llm_context_size":  min(ctx, 8192 if billions > 16 else 16384) if ctx else None,
     }
+
+
+async def get_live_model_defaults(model_name: str, role: str = "", backend: str = "ollama") -> Dict:
+    """get_model_defaults(), using what Ollama reports about an installed model."""
+    context, billions = None, 0.0
+    if backend == "ollama" and model_name:
+        host = (_runtime_cfg.ollama_embed_host if role == "embedding" else None) or _runtime_cfg.ollama_host
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(8, connect=3)) as client:
+                r = await client.post(f"{host}/api/show", json={"model": model_name})
+            if r.status_code == 200:
+                info = r.json().get("model_info") or {}
+                context = next((int(v) for k, v in info.items() if k.endswith(".context_length")), None)
+                billions = (info.get("general.parameter_count") or 0) / 1e9
+        except Exception as e:
+            logger.warning("Model details not available", model=model_name, error=repr(e))
+    return get_model_defaults(model_name, role, context, billions)
 
 
 # ── Live Hub browsing ─────────────────────────────────────────────────────────

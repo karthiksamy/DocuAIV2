@@ -15,6 +15,23 @@ import toast from 'react-hot-toast'
 import clsx from 'clsx'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
+interface ModelDefaults {
+  chunk_size: number
+  chunk_overlap: number
+  context_length: number | null
+  max_chunk_size: number | null
+  llm_context_size?: number | null
+}
+
+/** Query for the recommended settings of a model; shared by the form and the pickers. */
+const modelDefaultsQuery = (model: string, backend: string, role: 'chat' | 'embedding') => ({
+  queryKey: ['model-defaults', role, backend, model],
+  queryFn: () => api.get(`/models/defaults/${encodeURIComponent(model)}?role=${role}&backend=${backend}`)
+    .then(r => r.data as ModelDefaults),
+  staleTime: 60000,
+  retry: false as const,
+})
+
 const MODELS_PER_PAGE = 10
 
 interface ModelMeta {
@@ -1861,31 +1878,52 @@ export default function ModelsPage() {
     })
   }, [settings, installedList.length, activeReranker])
 
-  const [embedMaxChunkSize, setEmbedMaxChunkSize] = useState<number | null>(null)
+  // Recommended settings for the models currently chosen in the form
+  const embedModelName = embedBackend === 'ollama' ? modelConfig.embedding_model : embedBackendModel
+  const chatModelName = chatBackend === 'ollama' ? modelConfig.default_model : chatBackendModel
+  const { data: embedDefaults } = useQuery({
+    ...modelDefaultsQuery(embedModelName, embedBackend, 'embedding'), enabled: !!embedModelName,
+  })
+  const { data: chatDefaults } = useQuery({
+    ...modelDefaultsQuery(chatModelName, chatBackend, 'chat'), enabled: !!chatModelName,
+  })
+  const embedMaxChunkSize = embedDefaults?.max_chunk_size ?? null
+  const rerankerMax = rerankerModels.find(m => m.name === modelConfig.reranker_model)?.context_length ?? null
 
-  // Auto-fill chunk params when chat model changes
+  const recommended: Partial<ModelConfig> = {
+    ...(embedDefaults && {
+      chunk_size: embedDefaults.chunk_size,
+      chunk_overlap: embedDefaults.chunk_overlap,
+      embed_context_length: embedDefaults.context_length,
+    }),
+    ...(chatDefaults?.llm_context_size && { llm_context_size: chatDefaults.llm_context_size }),
+    ...(rerankerMax && { reranker_context_length: rerankerMax }),
+  }
+  const differsFromRecommended = (Object.keys(recommended) as (keyof ModelConfig)[])
+    .some(key => modelConfig[key] !== null && modelConfig[key] !== recommended[key])
+
+  // Choosing a model fills in the settings that suit it; nothing is saved yet
   const handleDefaultModelChange = async (modelName: string) => {
     setModelConfig(c => ({ ...c, default_model: modelName }))
-  }
-
-  // Fetch max chunk size for validation when embedding model changes
-  const handleEmbeddingModelChange = async (modelName: string) => {
-    setModelConfig(c => ({ ...c, embedding_model: modelName }))
     if (!modelName) return
     try {
-      const res = await api.get(`/models/defaults/${encodeURIComponent(modelName)}`)
-      const maxContext = res.data.max_chunk_size ?? null
-      setEmbedMaxChunkSize(maxContext)
-      setModelConfig(c => {
-        let newChunkSize = c.chunk_size
-        if (maxContext && newChunkSize > maxContext) {
-          newChunkSize = maxContext
-        }
-        return {
-          ...c,
-          embedding_model: modelName,
-          chunk_size: newChunkSize,
-        }
+      const d = await qc.fetchQuery(modelDefaultsQuery(modelName, 'ollama', 'chat'))
+      const size = d.llm_context_size
+      if (size) setModelConfig(c => c.default_model === modelName ? { ...c, llm_context_size: size } : c)
+    } catch { /* keep current */ }
+  }
+
+  const handleEmbeddingModelChange = async (modelName: string) => {
+    // The previous model's limit must not be saved with the new model
+    setModelConfig(c => ({ ...c, embedding_model: modelName, embed_context_length: null }))
+    if (!modelName) return
+    try {
+      const d = await qc.fetchQuery(modelDefaultsQuery(modelName, 'ollama', 'embedding'))
+      setModelConfig(c => c.embedding_model !== modelName ? c : {
+        ...c,
+        chunk_size: d.chunk_size,
+        chunk_overlap: d.chunk_overlap,
+        embed_context_length: d.context_length,
       })
     } catch { /* keep current */ }
   }
@@ -1918,6 +1956,23 @@ export default function ModelsPage() {
       if (b === 'ollama') updates.text_correction_model = model
       else if (b === 'localai') updates.localai_chat_model = model
       else if (b === 'llamacpp') updates.llamacpp_chat_model = model
+    }
+    // A newly assigned model also gets the settings that suit it
+    const isEmbedding = fn === 'embedding'
+    const unchanged = isEmbedding
+      ? b === embedBackend && model === (b === 'ollama' ? settings.embedding_model : embedBackendModel)
+      : b === chatBackend && model === (b === 'ollama' ? settings.default_model : chatBackendModel)
+    if ((isEmbedding || fn === 'chat') && !unchanged) {
+      try {
+        const d = await qc.fetchQuery(modelDefaultsQuery(model, b, isEmbedding ? 'embedding' : 'chat'))
+        if (isEmbedding) {
+          updates.chunk_size = d.chunk_size
+          updates.chunk_overlap = d.chunk_overlap
+          if (d.context_length) updates.embed_context_length = d.context_length
+        } else if (d.llm_context_size) {
+          updates.llm_context_size = d.llm_context_size
+        }
+      } catch { /* keep the current settings */ }
     }
     const res = await settingsApi.update(updates)
     setSettings(res.data)
@@ -2437,7 +2492,7 @@ export default function ModelsPage() {
               <div className="space-y-2">
                 {rerankerModels.map(m => (
                   <button key={m.name} type="button"
-                    onClick={() => setModelConfig(c => ({ ...c, reranker_model: m.name }))}
+                    onClick={() => setModelConfig(c => ({ ...c, reranker_model: m.name, reranker_context_length: m.context_length }))}
                     className="w-full flex items-center gap-3 p-3 rounded-xl text-left transition-all border"
                     style={modelConfig.reranker_model === m.name
                       ? { background: 'rgba(96,165,250,0.1)', borderColor: '#60a5fa80', color: 'var(--text-primary)' }
@@ -2480,6 +2535,18 @@ export default function ModelsPage() {
                 Models download automatically from HuggingFace on first use. Restart server after changing.
               </p>
             </div>
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                These values are filled in when you choose a model. Changing the chunk size or overlap reindexes all documents when you save.
+              </p>
+              {differsFromRecommended && (
+                <button type="button" onClick={() => setModelConfig(c => ({ ...c, ...recommended }))}
+                  className="px-3 py-1.5 rounded-lg text-xs font-medium"
+                  style={{ background: 'var(--bg-overlay)', color: 'var(--accent)', border: '1px solid var(--border)' }}>
+                  Use recommended values
+                </button>
+              )}
+            </div>
             <div className="grid grid-cols-3 gap-3">
               <div>
                 <label className="flex items-center gap-1.5 flex-wrap text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
@@ -2517,8 +2584,13 @@ export default function ModelsPage() {
                   type="number" min={0} max={2000} step={50}
                   className="input-field text-sm"
                   value={modelConfig.chunk_overlap}
-                  onChange={(e: any) => setModelConfig({ ...modelConfig, chunk_overlap: parseInt(e.target.value) || 200 })}
+                  onChange={(e: any) => setModelConfig({ ...modelConfig, chunk_overlap: parseInt(e.target.value) || 0 })}
                 />
+                {modelConfig.chunk_overlap > modelConfig.chunk_size / 2 && (
+                  <p className="text-xs mt-1" style={{ color: 'var(--danger)' }}>
+                    Too high: chunks would mostly repeat each other
+                  </p>
+                )}
               </div>
               <div>
                 <label className="flex items-center gap-1.5 text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
@@ -2531,6 +2603,11 @@ export default function ModelsPage() {
                   value={modelConfig.llm_context_size}
                   onChange={(e: any) => setModelConfig({ ...modelConfig, llm_context_size: parseInt(e.target.value) || 8192 })}
                 />
+                {chatDefaults?.context_length && (
+                  <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
+                    Model maximum: {chatDefaults.context_length.toLocaleString()}. Higher values use more GPU memory.
+                  </p>
+                )}
               </div>
             </div>
             <div className="grid grid-cols-2 gap-3">
@@ -2541,7 +2618,7 @@ export default function ModelsPage() {
                 </label>
                 <input
                   type="number" min={64} max={131072} step={64}
-                  placeholder="e.g. 512"
+                  placeholder={`Auto: ${embedDefaults?.context_length ?? 512}`}
                   className="input-field text-sm"
                   value={modelConfig.embed_context_length ?? ''}
                   onChange={(e: any) => setModelConfig({ ...modelConfig, embed_context_length: e.target.value ? parseInt(e.target.value) : null })}
@@ -2557,7 +2634,7 @@ export default function ModelsPage() {
                 </label>
                 <input
                   type="number" min={64} max={131072} step={64}
-                  placeholder="e.g. 512"
+                  placeholder={`Auto: ${rerankerMax ?? 512}`}
                   className="input-field text-sm"
                   value={modelConfig.reranker_context_length ?? ''}
                   onChange={(e: any) => setModelConfig({ ...modelConfig, reranker_context_length: e.target.value ? parseInt(e.target.value) : null })}
@@ -2619,8 +2696,8 @@ export default function ModelsPage() {
                     chunking_strategy: modelConfig.chunking_strategy,
                     llm_context_size: modelConfig.llm_context_size,
                     system_prompt: modelConfig.system_prompt || undefined,
-                    embed_context_length: modelConfig.embed_context_length ?? undefined,
-                    reranker_context_length: modelConfig.reranker_context_length ?? undefined,
+                    embed_context_length: modelConfig.embed_context_length ?? embedDefaults?.context_length ?? undefined,
+                    reranker_context_length: modelConfig.reranker_context_length ?? rerankerMax ?? undefined,
                     text_correction_model: modelConfig.text_correction_model || undefined,
                   })
                   setSettings(res.data)

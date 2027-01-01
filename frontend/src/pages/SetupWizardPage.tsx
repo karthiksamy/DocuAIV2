@@ -158,14 +158,14 @@ export default function SetupWizardPage() {
 
   // Auto-fill defaults when models are selected
   useEffect(() => {
-    if (selectedChat) {
-      modelsApi.getDefaults(selectedChat).then(res => {
+    if (selectedEmbed) {    // chunks must fit the embedding model
+      modelsApi.getDefaults(selectedEmbed).then(res => {
         setChunkSize(res.data.chunk_size)
         setChunkOverlap(res.data.chunk_overlap)
         setStrategy(res.data.chunking_strategy)
       }).catch(() => {})
     }
-  }, [selectedChat])
+  }, [selectedEmbed])
 
   async function handlePull(modelName: string) {
     setPullStates(prev => ({ ...prev, [modelName]: { pulling: true, percent: 0, status: 'Starting…' } }))

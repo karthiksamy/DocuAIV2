@@ -19,7 +19,7 @@ from app.services.ai_service import (
     delete_model,
     browse_ollama_hub,
     browse_huggingface_hub,
-    get_model_defaults,
+    get_live_model_defaults,
     is_installed,
     RECOMMENDED_MODELS,
 )
@@ -159,10 +159,12 @@ async def browse_huggingface(
 @router.get("/defaults/{model_name:path}")
 async def get_defaults_for_model(
     model_name: str,
+    role: str = Query("", pattern="^(|chat|embedding)$"),
+    backend: str = "ollama",
     current_user: User = Depends(get_current_user),
 ):
-    """Return recommended chunk_size, chunk_overlap, chunking_strategy for a model."""
-    return get_model_defaults(model_name)
+    """Return the recommended chunk and context settings for a model."""
+    return await get_live_model_defaults(model_name, role, backend)
 
 
 @router.post("/pull")
